@@ -4,6 +4,7 @@
 # 출력: 저장한 제목 · 사용자 이름 · 웹사이트 · 메모와 암호 길이. 암호는 출력하지 않는다
 set -u
 dir=${0:A:h}
+source "$dir/autosync.zsh"
 title=${1:-env/}
 name=${title#env/}
 
@@ -64,3 +65,4 @@ print "사용자 이름: $user"
 print "웹사이트: $site"
 print "메모: $memo"
 print "암호 길이: $(security find-generic-password -a "$user" -s "$title" -w | tr -d '\n' | wc -c | tr -d ' ')"
+ks_autosync

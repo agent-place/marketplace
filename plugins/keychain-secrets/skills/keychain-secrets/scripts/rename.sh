@@ -4,6 +4,7 @@
 # 새 이름이 이미 있으면 멈춘다. 새 항목 저장을 확인한 뒤에만 기존 항목을 지운다
 set -u
 dir=${0:A:h}
+source "$dir/autosync.zsh"
 old=${1:?OLD 이름 필요}
 new=${2:?NEW 이름 필요}
 
@@ -23,3 +24,4 @@ unset pw cmd
 security find-generic-password -a "$user" -s "env/$new" > /dev/null 2>&1 || { print "새 이름 저장 실패, 기존 항목 유지"; exit 1; }
 security delete-generic-password -a "$user" -s "env/$old" > /dev/null 2>&1
 print "변경됨: env/$old -> env/$new (사용자 이름 $user)"
+ks_autosync
