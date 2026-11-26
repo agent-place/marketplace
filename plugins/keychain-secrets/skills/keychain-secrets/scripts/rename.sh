@@ -9,9 +9,9 @@ new=${2:?NEW 이름 필요}
 
 [[ $new =~ '^[A-Z0-9_]+$' ]] || { print "이름 규칙에 맞지 않음: $new"; exit 1; }
 security find-generic-password -s "env/$new" > /dev/null 2>&1 && { print "이미 있음: $new"; exit 1; }
-user=$(python3 "$dir/kc.py" get "$old" user) || { print "없음: $old"; exit 1; }
-site=$(python3 "$dir/kc.py" get "$old" site)
-memo=$(python3 "$dir/kc.py" get "$old" memo)
+user=$(osascript -l JavaScript "$dir/kc.js" get "$old" user) || { print "없음: $old"; exit 1; }
+site=$(osascript -l JavaScript "$dir/kc.js" get "$old" site)
+memo=$(osascript -l JavaScript "$dir/kc.js" get "$old" memo)
 pw=$(security find-generic-password -a "$user" -s "env/$old" -w 2>/dev/null) || { print "읽기 실패: $old"; exit 1; }
 
 cmd="add-generic-password -a \"$user\" -s \"env/$new\" -l \"env/$new\""

@@ -4,7 +4,7 @@
 () {
   local dir=${${(%):-%x}:A:h}
   local name user site memo pw
-  python3 "$dir/kc.py" list 2>/dev/null | while IFS=$'\t' read -r name user site memo; do
+  osascript -l JavaScript "$dir/kc.js" list 2>/dev/null | while IFS=$'\t' read -r name user site memo; do
     [[ $name =~ '^[A-Z0-9_]+$' ]] || continue
     pw=$(security find-generic-password -a "$user" -s "env/$name" -w 2>/dev/null) || continue
     export "${name}_USER=$user" "${name}_PW=$pw"

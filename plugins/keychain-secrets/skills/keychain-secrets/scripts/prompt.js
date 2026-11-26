@@ -3,6 +3,7 @@
 // 저장을 누르면 stdout 에 제목 · 사용자 이름 · 웹사이트 · 메모 · 암호를 한 줄씩 쓰고 종료 코드 0.
 // 암호를 마지막 줄에 두어 앞 칸에 무엇이 들어가도 암호 줄 위치가 바뀌지 않게 함. 취소하면 출력 없이 종료 코드 1
 ObjC.import('Cocoa');
+ObjC.import('stdlib');
 
 function run(argv) {
   const app = $.NSApplication.sharedApplication;

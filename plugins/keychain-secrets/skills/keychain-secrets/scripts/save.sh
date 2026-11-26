@@ -12,18 +12,18 @@ user=${2:-}
 site=${3:-}
 memo=${4:-}
 if [[ -n $name ]] && security find-generic-password -s "env/$name" > /dev/null 2>&1; then
-  [[ -z $user ]] && user=$(python3 "$dir/kc.py" get "$name" user)
-  [[ -z $site ]] && site=$(python3 "$dir/kc.py" get "$name" site)
-  [[ -z $memo ]] && memo=$(python3 "$dir/kc.py" get "$name" memo)
+  [[ -z $user ]] && user=$(osascript -l JavaScript "$dir/kc.js" get "$name" user)
+  [[ -z $site ]] && site=$(osascript -l JavaScript "$dir/kc.js" get "$name" site)
+  [[ -z $memo ]] && memo=$(osascript -l JavaScript "$dir/kc.js" get "$name" memo)
 fi
 
 out=$(osascript -l JavaScript "$dir/prompt.js" "$title" "$user" "$site" "$memo" 2>/dev/null) || { print "취소됨"; exit 1; }
 lines=("${(@f)out}")
 unset out
-title=${lines[1]}
-user=${lines[2]}
-site=${lines[3]}
-memo=${lines[4]}
+title=${lines[1]:-}
+user=${lines[2]:-}
+site=${lines[3]:-}
+memo=${lines[4]:-}
 pw=${lines[5]:-}
 unset lines
 
@@ -44,7 +44,7 @@ if [[ "$title$user$site$memo$pw" == *[\"\\]* ]]; then
   exit 1
 fi
 
-old_user=$(python3 "$dir/kc.py" get "${title#env/}" user 2>/dev/null)
+old_user=$(osascript -l JavaScript "$dir/kc.js" get "${title#env/}" user 2>/dev/null)
 cmd="add-generic-password -U -a \"$user\" -s \"$title\" -l \"$title\""
 [[ -n $site ]] && cmd+=" -G \"$site\""
 [[ -n $memo ]] && cmd+=" -j \"$memo\""
