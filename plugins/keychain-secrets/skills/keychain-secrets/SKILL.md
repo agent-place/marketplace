@@ -45,6 +45,19 @@ $PS $D/windows/setup.ps1             # Windows
 - 설정 파일(비밀 없음): macOS `~/.config/keychain-secrets/config.json`, Windows `%APPDATA%\keychain-secrets\config.json`
 - `KS_` 로 시작하는 이름은 스킬 내부용이다. 환경 변수 · 동기화 대상이 아니고, 사용자 항목 이름으로 쓰지 않는다
 
+## 동기화
+"동기화해줘" 요청에 실행한다. 셋업에서 고른 방식(비공개 git · 구글 드라이브 · iCloud 폴더)으로 다른 PC 와 항목을 맞춘다. timeout 을 넉넉히(180000) 준다.
+```bash
+$D/sync.sh                     # macOS
+$PS $D/windows/sync.ps1        # Windows
+```
+- 동기화 위치에는 `secrets.json.age`(전체 항목을 모든 PC 공개 키로 암호화)와 `recipients.txt`(PC 별 공개 키)만 둔다
+- 병합: 마지막 동기화본(base) 기준. 한쪽만 바뀌면 그쪽을 따르고, 양쪽이 다르게 바뀌면 최근 수정 값을 쓴다(삭제보다 남은 값 우선). 항목 단위로 병합한다
+- 새 PC 는 첫 동기화에서 공개 키만 올린다. 기존 PC 가 한 번 동기화하면 새 PC 도 읽도록 다시 암호화되므로, 그 뒤 새 PC 에서 다시 동기화한다
+- 자동 동기화를 켰으면 저장 · 이름 변경 · 삭제 뒤 백그라운드로 실행되고, 결과는 설정 폴더의 `last-sync.log` 에 남는다
+- 비공개 저장소 · 개인 폴더만 쓴다. 공개 저장소에 올리지 않는다 (암호문이어도 노출 범위를 넓히지 않음)
+- 출력의 "충돌", "받기 실패" 줄은 사용자에게 그대로 알린다
+
 ## 목록
 이름 · 사용자 이름 · 웹사이트 · 메모를 탭으로 구분해 보여 준다. 암호는 읽지 않는다.
 ```bash
@@ -117,6 +130,7 @@ $PS $D/windows/kc.ps1 rename JIRA JIRA_CLOUD    # Windows
 ## 삭제
 삭제할 항목의 목록 줄을 보여 주고 확인을 받은 뒤 실행한다.
 ```bash
-security delete-generic-password -s env/NAME    # macOS
+$D/delete.sh NAME                               # macOS
 $PS $D/windows/kc.ps1 delete NAME               # Windows
 ```
+자동 동기화를 켰으면 삭제도 다른 PC 에 전파된다.

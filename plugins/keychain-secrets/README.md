@@ -58,7 +58,21 @@ powershell -ExecutionPolicy Bypass -File <같은 폴더>\scripts\windows\setup.p
 
 - 셸 연동(위 로드 줄을 자동으로 넣거나 뺌), 동기화 방식(비공개 git · 구글 드라이브 폴더 · iCloud Drive 폴더), 자동 동기화를 고른다
 - 동기화를 켜면 PC 마다 age 키를 만든다. age 설치: macOS `brew install age`, Windows `winget install FiloSottile.age`
-- 동기화 자체(올리기 · 받기)는 다음 버전에서 추가한다
+
+## 동기화
+
+여러 PC(macOS · Windows)에서 같은 항목을 쓰려면 셋업에서 동기화 방식을 고르고, Claude Code 에 "동기화해줘" 라고 요청한다.
+
+| 방식 | 동기화 위치 | 인증 |
+|---|---|---|
+| 비공개 git | 저장소의 지정 브랜치 | 토큰을 `env/` 항목으로 저장해 셋업에서 고름 |
+| 구글 드라이브 | 데스크톱 앱이 동기화하는 로컬 폴더 | 앱 로그인 |
+| iCloud Drive | 데스크톱 앱이 동기화하는 로컬 폴더 | 앱 로그인 (Windows 는 iCloud 앱 필요) |
+
+- 동기화 위치에는 암호문(`secrets.json.age`)과 PC 별 공개 키(`recipients.txt`)만 올라간다. 비밀 키는 각 PC 의 OS 저장소(`env/KS_AGE_KEY`)에 있다
+- 병합은 마지막 동기화본 기준 3방향 병합이다. 한쪽만 바뀐 항목은 그쪽을, 양쪽이 다르게 바뀐 항목은 최근 수정 값을 쓴다. 삭제도 전파한다
+- PC 를 추가하면: 새 PC 에서 셋업 → 동기화(공개 키만 올라감) → 기존 PC 에서 동기화(다시 암호화) → 새 PC 에서 다시 동기화
+- 비공개 저장소 · 개인 폴더만 쓴다
 
 ## 항목 구성
 
@@ -98,4 +112,5 @@ powershell -ExecutionPolicy Bypass -File <같은 폴더>\scripts\windows\setup.p
 - macOS 키체인 접근 앱에서 직접 만든 항목은 처음 읽을 때 접근 허용 창이 한 번 뜬다
 - macOS 는 `security -i` 명령 형식상 `"` · `\` 가 들어간 값을 저장하지 않는다
 - Windows 는 메모 256자, 웹사이트 256바이트까지 저장한다
-- 두 OS 사이 값 동기화는 아직 없다. 각 PC 에서 따로 저장한다
+- 동기화는 항목 단위다. 두 PC 에서 같은 항목의 다른 칸을 동시에 고치면 최근 수정한 쪽 항목 전체가 남는다
+- 시각 비교로 충돌을 가르므로 PC 시계가 크게 틀리면 오래된 값이 남을 수 있다

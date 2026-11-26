@@ -70,6 +70,7 @@ public static class KsCred
         public string Site;
         public string Memo;
         public string Password;
+        public string Modified;
     }
 
     private static Item FromPointer(IntPtr pointer, bool withPassword)
@@ -80,6 +81,8 @@ public static class KsCred
         item.User = c.UserName ?? "";
         item.Memo = c.Comment ?? "";
         item.Site = "";
+        long written = ((long)c.LastWritten.dwHighDateTime << 32) | (uint)c.LastWritten.dwLowDateTime;
+        item.Modified = DateTime.FromFileTimeUtc(written).ToString("yyyy-MM-dd'T'HH:mm:ss'Z'");
         int size = Marshal.SizeOf(typeof(CREDENTIAL_ATTRIBUTE));
         for (int i = 0; i < c.AttributeCount; i++)
         {
@@ -275,6 +278,18 @@ function Import-KsEnv {
     }
 }
 
+# 셋업에서 자동 동기화를 켰으면 sync.ps1 을 숨은 창으로 실행. 결과는 %APPDATA%\keychain-secrets\last-sync.log
+function Invoke-KsAutoSync {
+    $confFile = Join-Path $env:APPDATA 'keychain-secrets\config.json'
+    if (-not (Test-Path $confFile)) { return }
+    $c = Get-Content $confFile -Raw -Encoding UTF8 | ConvertFrom-Json
+    if (-not $c.sync -or -not $c.sync.method -or $c.sync.method -eq 'none' -or $c.sync.autoPush -eq $false) { return }
+    $log = Join-Path $env:APPDATA 'keychain-secrets\last-sync.log'
+    Start-Process powershell.exe -WindowStyle Hidden -RedirectStandardOutput $log `
+        -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', ('"' + (Join-Path $PSScriptRoot 'sync.ps1') + '"')
+    '자동 동기화 시작 (결과: last-sync.log)'
+}
+
 if (-not $Command) {
     return
 }
@@ -298,6 +313,7 @@ switch ($Command) {
         try {
             Rename-KsItem $Name $Arg
             "변경됨: env/$Name -> env/$Arg"
+            Invoke-KsAutoSync
         } catch {
             Write-Output $_.Exception.Message
             exit 1
@@ -307,6 +323,7 @@ switch ($Command) {
         if (-not (Get-KsItem $Name)) { exit 44 }
         [void][KsCred]::Delete($script:KsPrefix + $Name)
         "삭제됨: env/$Name"
+        Invoke-KsAutoSync
     }
     default {
         Write-Error '사용: kc.ps1 list | get NAME user|site|memo | rename OLD NEW | delete NAME'

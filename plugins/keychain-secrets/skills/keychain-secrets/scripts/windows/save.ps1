@@ -121,3 +121,4 @@ $saved = Get-KsItem $name -WithPassword
 "메모: $($saved.Memo)"
 "암호 길이: $($saved.Password.Length)"
 $saved.Password = $null
+Invoke-KsAutoSync
