@@ -215,6 +215,11 @@ function Test-KsName([string]$Name) {
     return $Name -cmatch '^[A-Z0-9_]+$'
 }
 
+# KS_ 로 시작하는 이름은 스킬 내부용(동기화 키 등). 환경 변수 · 동기화 대상이 아님
+function Test-KsInternal([string]$Name) {
+    return $Name.StartsWith('KS_')
+}
+
 # env/ 항목 목록. 각 항목의 Name 은 env/ 를 뗀 이름
 function Get-KsList {
     [KsCred]::List($script:KsPrefix + '*') |
@@ -259,7 +264,7 @@ function Rename-KsItem([string]$Old, [string]$New) {
 # env/ 항목을 모두 현재 프로세스의 환경 변수로 등록 (<NAME>_USER · _PW · _URL · _MEMO)
 function Import-KsEnv {
     foreach ($entry in Get-KsList) {
-        if (-not (Test-KsName $entry.Name)) { continue }
+        if (-not (Test-KsName $entry.Name) -or (Test-KsInternal $entry.Name)) { continue }
         $item = Get-KsItem $entry.Name -WithPassword
         if (-not $item) { continue }
         [Environment]::SetEnvironmentVariable("$($entry.Name)_USER", $item.User, 'Process')

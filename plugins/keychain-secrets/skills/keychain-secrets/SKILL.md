@@ -32,6 +32,19 @@ Windows 의 PowerShell 스크립트는 `powershell.exe -NoProfile -ExecutionPoli
 
 값(암호)은 출력 · 파일 저장 · 로그 · 대화에 남기지 않는다. 확인이 필요하면 길이나 종료 코드만 본다.
 
+## 셋업
+"셋업해줘", "동기화 설정" 같은 요청에 셋업 창을 띄운다. 비밀 값은 받지 않는다. timeout 을 넉넉히(300000) 준다.
+```bash
+$D/setup.sh                          # macOS
+$PS $D/windows/setup.ps1             # Windows
+```
+- 셸 연동: `~/.zshrc` · PowerShell 프로필의 표시 블록(`>>> keychain-secrets >>>`)에 로드 줄을 넣거나 뺀다
+- 동기화 방식: 사용 안 함 · 비공개 git(저장소 · 브랜치 · 토큰이 든 env/ 항목) · 구글 드라이브 폴더 · iCloud Drive 폴더(데스크톱 앱이 만든 로컬 폴더)
+- 자동 동기화: 저장 · 이름 변경 · 삭제할 때 자동으로 올릴지
+- 동기화를 켜면 이 PC 의 age 키를 만든다. 비밀 키는 `env/KS_AGE_KEY`, 공개 키는 설정 파일에 둔다. age 가 없으면 설치 명령을 안내한다
+- 설정 파일(비밀 없음): macOS `~/.config/keychain-secrets/config.json`, Windows `%APPDATA%\keychain-secrets\config.json`
+- `KS_` 로 시작하는 이름은 스킬 내부용이다. 환경 변수 · 동기화 대상이 아니고, 사용자 항목 이름으로 쓰지 않는다
+
 ## 목록
 이름 · 사용자 이름 · 웹사이트 · 메모를 탭으로 구분해 보여 준다. 암호는 읽지 않는다.
 ```bash

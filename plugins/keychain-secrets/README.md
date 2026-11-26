@@ -47,6 +47,19 @@ Remove-Variable ks
 
 프로필 실행이 막혀 있으면 한 번 실행한다: `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned`
 
+## 셋업
+
+Claude Code 에 "셋업해줘" 라고 요청하면 셋업 창이 뜬다. 직접 실행할 수도 있다.
+
+```
+~/.claude/plugins/cache/agent-place/keychain-secrets/<버전>/skills/keychain-secrets/scripts/setup.sh            # macOS
+powershell -ExecutionPolicy Bypass -File <같은 폴더>\scripts\windows\setup.ps1                                    # Windows
+```
+
+- 셸 연동(위 로드 줄을 자동으로 넣거나 뺌), 동기화 방식(비공개 git · 구글 드라이브 폴더 · iCloud Drive 폴더), 자동 동기화를 고른다
+- 동기화를 켜면 PC 마다 age 키를 만든다. age 설치: macOS `brew install age`, Windows `winget install FiloSottile.age`
+- 동기화 자체(올리기 · 받기)는 다음 버전에서 추가한다
+
 ## 항목 구성
 
 | 칸 | macOS 키체인 | Windows 자격 증명 | 환경 변수 |

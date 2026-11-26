@@ -11,7 +11,7 @@ function ConvertTo-BashQuoted([string]$Value) {
 }
 
 foreach ($entry in Get-KsList) {
-    if (-not (Test-KsName $entry.Name)) { continue }
+    if (-not (Test-KsName $entry.Name) -or (Test-KsInternal $entry.Name)) { continue }
     $item = Get-KsItem $entry.Name -WithPassword
     if (-not $item) { continue }
     "export $($entry.Name)_USER=$(ConvertTo-BashQuoted $item.User)"
