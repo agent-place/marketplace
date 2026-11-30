@@ -59,6 +59,19 @@ powershell -ExecutionPolicy Bypass -File <같은 폴더>\scripts\windows\setup.p
 - 셸 연동(위 로드 줄을 자동으로 넣거나 뺌), 동기화 방식(비공개 git · 구글 드라이브 폴더 · iCloud Drive 폴더), 자동 동기화를 고른다
 - 동기화를 켜면 PC 마다 age 키를 만든다. age 설치: macOS `brew install age`, Windows `winget install FiloSottile.age`
 
+## 업데이트
+
+```bash
+<스킬 폴더>/scripts/update.sh --check     # macOS: 최신 버전과 비교만
+<스킬 폴더>/scripts/update.sh             # macOS: 새 버전 적용
+powershell -NoProfile -ExecutionPolicy Bypass -File <스킬 폴더>\scripts\windows\update.ps1 [-Check]   # Windows
+```
+
+- 스킬 폴더의 `VERSION` 과 GitHub `main` 의 `VERSION` 을 비교한다.
+- 수동 설치는 스킬 폴더를 최신본으로 바꾸고, 이전 버전은 스킬 폴더 밖(macOS `~/.cache/keychain-secrets/backup/`,
+  Windows `%LOCALAPPDATA%\keychain-secrets\backup\`)에 둔다. 설정과 저장된 항목은 바뀌지 않는다.
+- 플러그인 설치는 `/plugin` 에서 마켓플레이스를 갱신한 뒤 업데이트한다. 스크립트는 안내만 한다.
+
 ## 동기화
 
 여러 PC(macOS · Windows)에서 같은 항목을 쓰려면 셋업에서 동기화 방식을 고르고, Claude Code 에 "동기화해줘" 라고 요청한다.

@@ -45,6 +45,22 @@ $PS $D/windows/setup.ps1             # Windows
 - 설정 파일(비밀 없음): macOS `~/.config/keychain-secrets/config.json`, Windows `%APPDATA%\keychain-secrets\config.json`
 - `KS_` 로 시작하는 이름은 스킬 내부용이다. 환경 변수 · 동기화 대상이 아니고, 사용자 항목 이름으로 쓰지 않는다
 
+## 업데이트
+"스킬 업데이트해줘" 요청에 실행한다. 세션에서 이 스킬을 처음 쓸 때 `--check`(Windows `-Check`)로 한 번 확인하고,
+새 버전이 있으면 하던 작업을 마친 뒤 알린다. 사용자 동의 없이 적용하지 않는다.
+```bash
+$D/update.sh --check                   # macOS: 비교만
+$D/update.sh                           # macOS: 새 버전 적용
+$PS $D/windows/update.ps1 -Check       # Windows: 비교만
+$PS $D/windows/update.ps1              # Windows: 새 버전 적용
+```
+- 출력 첫 줄의 `status`: `up-to-date`(최신) · `update-available`(새 버전 있음) · `updated`(적용함) · `plugin`(플러그인 설치라 안내만) · `unknown`(확인 실패)
+- `unknown` 이면 사용자에게 알리지 않고 하던 작업을 계속한다
+- 수동 설치(`~/.claude/skills/keychain-secrets` 등)는 GitHub 최신본으로 스킬 폴더를 바꾼다. 이전 버전은 스킬 폴더 밖
+  (macOS `~/.cache/keychain-secrets/backup/<버전>`, Windows `%LOCALAPPDATA%\keychain-secrets\backup\<버전>`)에 둔다
+- 플러그인 설치는 파일을 바꾸지 않고, `/plugin` 에서 agent-place 마켓플레이스를 갱신한 뒤 keychain-secrets 를 업데이트하라고 안내한다
+- 설정 파일과 저장된 항목은 바뀌지 않는다. 적용 뒤에는 새 셸부터 반영된다
+
 ## 동기화
 "동기화해줘" 요청에 실행한다. 셋업에서 고른 방식(비공개 git · 구글 드라이브 · iCloud 폴더)으로 다른 PC 와 항목을 맞춘다. timeout 을 넉넉히(180000) 준다.
 ```bash
