@@ -4,6 +4,9 @@
 #   folder: 셋업에서 고른 폴더(구글 드라이브 · iCloud Drive 데스크톱 앱이 동기화)에 바로 씀. 예전 값 gdrive · icloud 도 같게 처리
 #   병합: 마지막 동기화본(base) 기준 3방향. 한쪽만 바뀌면 그쪽, 양쪽이 다르면 최근 수정 우선(삭제보다 남은 값 우선)
 #   base 는 올리기에 성공한 뒤에만 갱신한다. 값 · 비밀 키는 age 의 표준 입력으로만 넘긴다
+#   묶음 형식(version 2): rev(쓸 때마다 1 증가) · id(쓸 때마다 새 값) · history(이전 id 목록) · writer · updated · recipients · items · deleted
+#   base 의 id 가 원격 id 또는 history 에 있으면 이어진 것으로 보고 3방향 병합, 아니면(클라우드 미반영 · 동시 쓰기 · 충돌 사본) 안전 병합
+#   base 가 있는데 원격 파일이 없으면 멈춘다(받지 않은 파일을 "전부 삭제됨"으로 읽어 모든 PC 의 항목을 지우지 않게)
 #   시험용 환경 변수 KS_SYNC_FILTER: 정규식에 맞는 이름만 다룸
 # 사용: powershell -NoProfile -ExecutionPolicy Bypass -File sync.ps1
 # 출력: 항목별 처리 요약. 값은 출력하지 않는다. 종료 코드: 0 성공, 1 실패
@@ -17,6 +20,9 @@ $confDir = Get-KsConfDir
 $confFile = Join-Path $confDir 'config.json'
 $baseFile = Join-Path $confDir 'sync-base.age'
 $tombstoneDays = 90
+$formatVersion = 2
+$historyMax = 100
+$remoteName = 'secrets.json.age'
 
 function Stop-Sync([string]$Message) {
     "실패: $Message"
@@ -69,7 +75,7 @@ function ConvertTo-Hash($Object) {
 }
 
 function Read-Bundle([string]$Path, [string]$Identity, [switch]$Soft) {
-    if (-not (Test-Path $Path)) { return @{ items = @{}; deleted = @{}; recipients = @() } }
+    if (-not (Test-Path -LiteralPath $Path)) { return @{ items = @{}; deleted = @{}; recipients = @(); history = @(); id = $null; rev = 0; writer = ''; updated = '' } }
     $r = Invoke-Native 'age' @('-d', '-i', '-', $Path) ($Identity + "`n")
     if ($r.Code -ne 0) {
         if ($Soft) { return $null }
@@ -78,7 +84,12 @@ function Read-Bundle([string]$Path, [string]$Identity, [switch]$Soft) {
     $data = $r.Out | ConvertFrom-Json
     $items = @{}
     foreach ($p in $data.items.PSObject.Properties) { $items[$p.Name] = ConvertTo-Hash $p.Value }
-    return @{ items = $items; deleted = (ConvertTo-Hash $data.deleted); recipients = @($data.recipients) }
+    $rev = 0
+    if ($data.rev) { $rev = [int]$data.rev }
+    return @{
+        items = $items; deleted = (ConvertTo-Hash $data.deleted); recipients = @($data.recipients | Where-Object { $_ })
+        history = @($data.history | Where-Object { $_ }); id = $data.id; rev = $rev; writer = [string]$data.writer; updated = [string]$data.updated
+    }
 }
 
 function Write-Bundle([string]$Path, [string[]]$Recipients, [string]$Plain) {
@@ -92,6 +103,33 @@ function Test-Same($A, $B) {
     return $A -and $B -and $A.user -ceq $B.user -and $A.pw -ceq $B.pw -and $A.site -ceq $B.site -and $A.memo -ceq $B.memo
 }
 
+# 중복을 빼고 앞에서부터 최대 $historyMax 개
+function Get-UniqueIds([object[]]$Ids) {
+    $out = New-Object Collections.Generic.List[string]
+    foreach ($v in $Ids) {
+        if ($v -and -not $out.Contains([string]$v)) { $out.Add([string]$v) }
+    }
+    return @($out | Select-Object -First $historyMax)
+}
+
+# 다른 묶음(충돌 사본)을 $Target 에 합침. 같은 이름은 최근 수정 값, 삭제 표시는 최근 시각. 항목과 삭제 표시가 함께 있으면 더 최근 쪽만 남김
+function Merge-Bundle($Target, $Other) {
+    foreach ($n in @($Other.items.Keys)) {
+        $a = $Target.items[$n]; $b = $Other.items[$n]
+        if (-not $a -or (-not (Test-Same $a $b) -and [string]$b.mtime -gt [string]$a.mtime)) { $Target.items[$n] = $b }
+    }
+    foreach ($n in @($Other.deleted.Keys)) {
+        if (-not $Target.deleted.ContainsKey($n) -or [string]$Other.deleted[$n] -gt [string]$Target.deleted[$n]) { $Target.deleted[$n] = $Other.deleted[$n] }
+    }
+    foreach ($n in @($Target.deleted.Keys)) {
+        if ($Target.items.ContainsKey($n)) {
+            if ([string]$Target.items[$n].mtime -ge [string]$Target.deleted[$n]) { $Target.deleted.Remove($n) } else { $Target.items.Remove($n) }
+        }
+    }
+    $Target.history = Get-UniqueIds (@($Other.id) + @($Other.history) + @($Target.history))
+    $Target.rev = [Math]::Max([int]$Target.rev, [int]$Other.rev)
+}
+
 # 동기화 위치(폴더) 하나에 대한 병합. 새 base 는 $NewBase 에 씀
 # 반환: @{ Ok = 병합해 base 를 갱신했는지; Log = 처리 요약 줄 }. 함수 출력이 반환값에 섞이지 않게 다른 출력은 내지 않음
 function Invoke-Merge([string]$Dir, [string]$NewBase) {
@@ -101,6 +139,15 @@ function Invoke-Merge([string]$Dir, [string]$NewBase) {
     $key.Password = $null
     $pub = (Invoke-Native 'age-keygen' @('-y') ($identity + "`n")).Out.Trim()
     if (-not $pub.StartsWith('age1')) { Stop-Sync 'age 공개 키를 만들지 못함' }
+
+    # base 가 있는데 원격 파일이 없으면 멈춤. 받지 않은(또는 지워진) 파일을 "모두 삭제됨"으로 읽어
+    # 이 PC 와 다른 PC 의 항목을 전부 지우지 않게 하기 위함
+    $remoteFile = Join-Path $Dir $remoteName
+    $baseExists = Test-Path -LiteralPath $NewBase
+    if ($baseExists -and -not (Test-Path -LiteralPath $remoteFile)) {
+        Stop-Sync ("원격 파일($remoteName)이 없음. 클라우드 앱이 아직 받지 않았거나 지워진 것일 수 있음. " +
+            '동기화 폴더 · 저장소를 확인한 뒤 다시 실행. 이 PC 항목으로 처음부터 다시 올리려면 설정 폴더의 sync-base.age 를 지운 뒤 동기화')
+    }
 
     $recipientsFile = Join-Path $Dir 'recipients.txt'
     $recipientsText = if (Test-Path $recipientsFile) { [IO.File]::ReadAllText($recipientsFile, $utf8) } else { '' }
@@ -115,7 +162,6 @@ function Invoke-Merge([string]$Dir, [string]$NewBase) {
         $log.Add("이 PC 공개 키를 recipients.txt 에 추가 ($pub)")
     }
 
-    $remoteFile = Join-Path $Dir 'secrets.json.age'
     $base = Read-Bundle $NewBase $identity
     $remote = Read-Bundle $remoteFile $identity -Soft
     if (-not $remote) {
@@ -123,6 +169,23 @@ function Invoke-Merge([string]$Dir, [string]$NewBase) {
         if (-not $addedRecipient) { $log.Add('이 PC 공개 키는 이미 recipients.txt 에 있음') }
         $log.Add('원격 항목을 아직 읽을 수 없음. 다른 PC 에서 동기화하면 이 PC 도 읽도록 다시 암호화되니, 그 뒤 다시 동기화')
         return @{ Ok = $false; Log = $log }
+    }
+
+    # 클라우드 충돌 사본(구글 드라이브 "secrets.json (1).age", iCloud "secrets.json 2.age" 등)을 원격에 합침. 읽을 수 없는 사본은 남겨 둠
+    $copies = New-Object Collections.Generic.List[string]
+    foreach ($f in @(Get-ChildItem -LiteralPath $Dir -File | Where-Object { $_.Name -ne $remoteName -and $_.Name -match '^secrets\.json.+\.age$' } | Sort-Object Name)) {
+        $copy = Read-Bundle $f.FullName $identity -Soft
+        if (-not $copy) { $log.Add("충돌 사본 읽기 실패 $($f.Name) (남겨 둠)"); continue }
+        Merge-Bundle $remote $copy
+        $copies.Add($f.FullName)
+    }
+
+    # base 와 원격이 이어져 있는지. base 가 예전 형식(id 없음)이면 확인할 수 없어 이어진 것으로 봄
+    $linked = (-not $base.id) -or ($remote.id -eq $base.id) -or ($remote.history -contains $base.id)
+    $safe = ($copies.Count -gt 0) -or ((Test-Path -LiteralPath $remoteFile) -and -not $linked)
+    if ($safe) {
+        $log.Add('안전 병합: 원격 파일이 이 PC 가 마지막으로 본 것과 이어지지 않음(클라우드 미반영 · 동시 쓰기 · 충돌 사본). ' +
+            '양쪽 항목을 모두 남기고, 같은 이름은 최근 수정 값, 삭제는 그 뒤에 수정되지 않은 항목에만 반영')
     }
 
     $local = @{}
@@ -137,51 +200,77 @@ function Invoke-Merge([string]$Dir, [string]$NewBase) {
     $deleted = @{}
     foreach ($n in $remote.deleted.Keys) { $deleted[$n] = $remote.deleted[$n] }
     $names = @($base.items.Keys) + @($local.Keys) + @($remote.items.Keys) + @($remote.deleted.Keys) | Sort-Object -Unique
-    $pushed = $false
+    # 원격에 올릴 변화가 있는지
+    $dirty = $safe
     foreach ($n in $names) {
         if (-not (Test-InScope $n)) {
             if ($remote.items.ContainsKey($n)) { $result[$n] = $remote.items[$n] }
             continue
         }
-        $B = $base.items[$n]; $L = $local[$n]; $R = $remote.items[$n]
-        $localChanged = -not ((Test-Same $L $B) -or (-not $L -and -not $B))
-        $remoteChanged = -not ((Test-Same $R $B) -or (-not $R -and -not $B))
-        $take = 'local'
-        if ($localChanged -and $remoteChanged -and -not (Test-Same $L $R)) {
-            if (-not $L) { $take = 'remote' }
-            elseif (-not $R) { $take = 'local' }
-            elseif ([string]$L.mtime -ge [string]$R.mtime) { $take = 'local' }
-            else { $take = 'remote' }
-            $log.Add("충돌 ${n}: $(if ($take -eq 'local') { '이 PC' } else { '원격' }) 값 사용 (최근 수정 · 삭제보다 남은 값 우선)")
-        } elseif (-not $localChanged -and $remoteChanged) {
-            $take = 'remote'
+        $B = $base.items[$n]; $R = $remote.items[$n]
+        $L = $local[$n]
+        # 마지막 동기화 뒤 이 PC 에서 고치지 않았으면 원래 수정 시각(base)을 씀. 자격 증명 시각은 받은 시각이라 충돌 판정을 흐림
+        if ($L -and $B -and (Test-Same $L $B)) {
+            $L = @{ user = $L.user; pw = $L.pw; site = $L.site; memo = $L.memo; mtime = $(if ($B.mtime) { $B.mtime } else { $L.mtime }) }
         }
-
-        if ($take -eq 'local') {
-            if ($L) {
-                $result[$n] = $L
-                $deleted.Remove($n)
-                if ($localChanged -and -not (Test-Same $L $R)) { $log.Add("올림 $n"); $pushed = $true }
-            } elseif ($B -or $R) {
-                $deleted[$n] = $now
-                if ($R) { $log.Add("삭제 올림 $n"); $pushed = $true }
-            }
-        } elseif ($R) {
-            try {
-                Save-KsItem $n $R.user $R.pw $R.site $R.memo
-                $result[$n] = $R
-                $deleted.Remove($n)
-                $log.Add("받음 $n")
-            } catch {
-                $result[$n] = if ($L) { $L } else { $R }
-                $log.Add("받기 실패 $n ($($_.Exception.Message))")
+        if ($safe) {
+            $tomb = $remote.deleted[$n]
+            if ($L -and $R) {
+                $take = if ((Test-Same $L $R) -or [string]$L.mtime -ge [string]$R.mtime) { 'local' } else { 'remote' }
+                if (-not (Test-Same $L $R)) { $log.Add("충돌 ${n}: $(if ($take -eq 'local') { '이 PC' } else { '원격' }) 값 사용 (최근 수정 우선)") }
+            } elseif ($L) {
+                $take = if ($tomb -and [string]$tomb -gt [string]$L.mtime) { 'delete' } else { 'local' }
+            } elseif ($R) {
+                $take = 'remote'
+            } else {
+                $take = 'none'
             }
         } else {
-            if ($L) {
+            $localChanged = -not ((Test-Same $L $B) -or (-not $L -and -not $B))
+            $remoteChanged = -not ((Test-Same $R $B) -or (-not $R -and -not $B))
+            $take = 'local'
+            if ($localChanged -and $remoteChanged -and -not (Test-Same $L $R) -and ($L -or $R)) {
+                if (-not $L) { $take = 'remote' }
+                elseif (-not $R) { $take = 'local' }
+                elseif ([string]$L.mtime -ge [string]$R.mtime) { $take = 'local' }
+                else { $take = 'remote' }
+                $log.Add("충돌 ${n}: $(if ($take -eq 'local') { '이 PC' } else { '원격' }) 값 사용 (최근 수정 · 삭제보다 남은 값 우선)")
+            } elseif (-not $localChanged -and $remoteChanged) {
+                $take = 'remote'
+            }
+            if ($take -eq 'local' -and -not $L) { $take = if ($B -or $R) { 'delete-up' } else { 'none' } }
+            elseif ($take -eq 'remote' -and -not $R) { $take = if ($L) { 'delete' } else { 'none' } }
+        }
+
+        switch ($take) {
+            'local' {
+                $result[$n] = $L
+                $deleted.Remove($n)
+                if (-not (Test-Same $L $R)) { $log.Add("올림 $n"); $dirty = $true }
+            }
+            'delete-up' {
+                $deleted[$n] = $now
+                if ($R) { $log.Add("삭제 올림 $n"); $dirty = $true }
+            }
+            'remote' {
+                try {
+                    Save-KsItem $n $R.user $R.pw $R.site $R.memo
+                    $result[$n] = $R
+                    $deleted.Remove($n)
+                    $log.Add("받음 $n")
+                } catch {
+                    $result[$n] = if ($L) { $L } else { $R }
+                    $log.Add("받기 실패 $n ($($_.Exception.Message))")
+                }
+            }
+            'delete' {
                 [void](Remove-KsItem $n)
                 $log.Add("삭제 받음 $n")
+                $deleted[$n] = if ($remote.deleted.ContainsKey($n)) { $remote.deleted[$n] } else { $now }
             }
-            $deleted[$n] = if ($remote.deleted.ContainsKey($n)) { $remote.deleted[$n] } else { $now }
+            default {
+                if ($remote.deleted.ContainsKey($n)) { $deleted[$n] = $remote.deleted[$n] }
+            }
         }
     }
 
@@ -191,20 +280,40 @@ function Invoke-Merge([string]$Dir, [string]$NewBase) {
     }
 
     $sortedRecipients = @($recipients | Sort-Object)
+    # 받는 PC 가 바뀌었으면(다른 PC 가 공개 키를 추가) 항목 변화가 없어도 다시 암호화
+    $recipientsChanged = ((@($remote.recipients) | Sort-Object) -join ',') -ne ($sortedRecipients -join ',')
+    $changed = $dirty -or $addedRecipient -or $recipientsChanged -or -not (Test-Path -LiteralPath $remoteFile)
+    # 새로 쓰면 rev · id 를 새로 매기고 이전 id 들을 history 에 남김. 쓰지 않으면 원격 것을 그대로 base 에 기록
+    if ($changed) {
+        $rev = [Math]::Max([int]$remote.rev, [int]$base.rev) + 1
+        $id = [guid]::NewGuid().ToString()
+        $history = Get-UniqueIds (@($remote.id, $base.id) + @($remote.history) + @($base.history))
+        $writer = $env:COMPUTERNAME
+        $updated = $now
+    } else {
+        $rev = [int]$remote.rev; $id = $remote.id; $history = @($remote.history); $writer = $remote.writer
+        $updated = if ($remote.updated) { $remote.updated } else { $now }
+    }
     $items = [ordered]@{}
     foreach ($n in ($result.Keys | Sort-Object)) {
         $v = $result[$n]
         $items[$n] = [ordered]@{ user = $v.user; pw = $v.pw; site = $v.site; memo = $v.memo; mtime = $v.mtime }
     }
-    $bundle = [ordered]@{ version = 1; updated = $now; recipients = $sortedRecipients; items = $items; deleted = $deleted } |
-        ConvertTo-Json -Depth 5 -Compress
-    $recipientsChanged = ((@($remote.recipients) | Sort-Object) -join ',') -ne ($sortedRecipients -join ',')
-    if ($pushed -or $addedRecipient -or $recipientsChanged -or -not (Test-Path $remoteFile)) {
+    $bundle = [ordered]@{
+        version = $formatVersion; rev = $rev; id = $id; history = @($history); writer = $writer; updated = $updated
+        recipients = $sortedRecipients; items = $items; deleted = $deleted
+    } | ConvertTo-Json -Depth 5 -Compress
+    if ($changed) {
         Write-Bundle $remoteFile $recipients $bundle
+        # 합친 충돌 사본은 원격에 반영됐으므로 지움
+        foreach ($f in $copies) {
+            Remove-Item -LiteralPath $f
+            $log.Add("충돌 사본 합침 $(Split-Path $f -Leaf)")
+        }
     }
     Write-Bundle $NewBase @($pub) $bundle
     $bundle = $null
-    $log.Add("항목 $($result.Count)개, 받는 PC $($recipients.Count)대")
+    $log.Add("항목 $($result.Count)개, 받는 PC $($recipients.Count)대, rev $rev")
     return @{ Ok = $true; Log = $log }
 }
 

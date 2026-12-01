@@ -6,6 +6,7 @@
 set -u
 dir=${0:A:h}
 source "$dir/autosync.zsh"
+source "$dir/pw.zsh"
 title=${1:-keyring/}
 [[ $title == env/* ]] && title=keyring/${title#env/}
 [[ $title == aisecrets/* ]] && title=keyring/${title#aisecrets/}
@@ -56,22 +57,35 @@ if [[ -z $user || -z $pw ]]; then
   print "사용자 이름 · 암호가 비어 있어 저장하지 않음"
   exit 1
 fi
-# security -i 명령 줄은 큰따옴표로 감싸므로 " \ 가 있으면 깨짐
-if [[ "$title$user$site$memo$pw" == *[\"\\]* ]]; then
+# security -i 명령 줄은 큰따옴표로 감싸므로 제목 · 사용자 이름 · 웹사이트 · 메모에 " \ 가 있으면 깨짐 (암호는 hex 로 넘기므로 제한 없음)
+if [[ "$title$user$site$memo" == *[\"\\]* ]]; then
   unset pw
-  print "\" 또는 \\ 가 들어 있어 저장하지 않음"
+  print "제목 · 사용자 이름 · 웹사이트 · 메모에 \" 또는 \\ 가 들어 있어 저장하지 않음"
+  exit 1
+fi
+# Windows 자격 증명 한도와 맞춤(메모 256자, 웹사이트 256바이트). 넘으면 Windows PC 로 동기화되지 않음
+# 글자 수는 실행 환경의 로캘과 무관하게 UTF-8 로 셈
+memo_len=$(print -rn -- "$memo" | LC_ALL=en_US.UTF-8 wc -m | tr -d ' ')
+if (( memo_len > 256 )); then
+  unset pw
+  print "메모가 256자를 넘어 저장하지 않음 (${memo_len}자)"
+  exit 1
+fi
+if (( $(print -rn -- "$site" | wc -c) > 256 )); then
+  unset pw
+  print "웹사이트가 256바이트를 넘어 저장하지 않음"
   exit 1
 fi
 
 # 같은 keyring/ 이름의 예전 사용자 이름(사용자 이름을 바꿔 저장하면 예전 항목을 지움)
 old_user=$(security find-generic-password -s "$title" 2>/dev/null | sed -n 's/^ *"acct"<blob>="\(.*\)"$/\1/p')
-cmd="add-generic-password -U -a \"$user\" -s \"$title\" -l \"$title\""
-[[ -n $site ]] && cmd+=" -G \"$site\""
-[[ -n $memo ]] && cmd+=" -j \"$memo\""
-print -r -- "$cmd -w \"$pw\"" | security -i > /dev/null
-unset pw cmd
-
-if ! security find-generic-password -a "$user" -s "$title" > /dev/null 2>&1; then
+ks_pw_write "$title" "$user" "$site" "$memo" "$pw"
+rc=$?
+unset pw
+if (( rc == 2 )); then
+  print "저장 실패: 명령 줄이 너무 김 (사용자 이름 · 웹사이트 · 메모를 줄임)"
+  exit 1
+elif (( rc != 0 )); then
   print "저장 실패"
   exit 1
 fi
@@ -85,5 +99,6 @@ print "제목: $title"
 print "사용자 이름: $user"
 print "웹사이트: $site"
 print "메모: $memo"
-print "암호 길이: $(security find-generic-password -a "$user" -s "$title" -w | tr -d '\n' | wc -c | tr -d ' ')"
+ks_pw_read "$title" "$user" && print "암호 길이: ${#REPLY}"
+unset REPLY
 ks_autosync

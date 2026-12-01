@@ -1,18 +1,21 @@
 # agent-keyring (에이전트 키링)
 
-비밀 값을 OS 저장소(macOS 키체인 · Windows 자격 증명 관리자)에 `keyring/<NAME>` 규칙으로 저장하고, 환경 변수 `<NAME>_USER` · `<NAME>_PW` · `<NAME>_URL` · `<NAME>_MEMO` 로 쓰는 Claude Code 스킬이다.
+비밀 값을 OS 저장소(macOS 키체인 · Windows 자격 증명 관리자)에 `keyring/<NAME>` 규칙으로 저장하고, 시스템 환경변수 `<NAME>_USER` · `<NAME>_PW` · `<NAME>_URL` · `<NAME>_MEMO` 로 쓰는 Claude Code 스킬이다.
 저장 · 조회 · 이름 변경 · 삭제는 대화로 요청한다.
 
 ## 요구 사항
 
-추가 설치는 없다(Python 불필요).
+| 구분 | macOS | Windows |
+|---|---|---|
+| 기본 기능(저장 · 조회 · 환경 변수) | OS 기본 도구(`security`, `osascript`(JXA), zsh, `xxd`) | Windows PowerShell 5.1 이상, 자격 증명 관리자 |
+| 동기화 | age (`brew install age`) | age (`winget install FiloSottile.age`) |
+| 동기화 - 비공개 git 방식 | git (Xcode Command Line Tools) | Git for Windows |
 
-| OS | 사용 도구 |
-|---|---|
-| macOS | `security`, `osascript`(JXA), zsh |
-| Windows | Windows PowerShell 5.1 이상, 자격 증명 관리자. Claude Code 의 명령은 Git Bash 에서 실행 |
+- Claude Code 는 Windows 에서 Git for Windows 가 있으면 Git Bash(Bash 도구)로, 없으면 PowerShell 도구로 명령을 실행한다. 어느 쪽이든 쓸 수 있다
+- PowerShell 도구는 PowerShell 프로필을 불러오지 않으므로, 아래 로드 줄을 넣어도 그 세션에는 환경 변수가 없다. 그때는 명령마다 값을 넣는다(SKILL.md 의 사용 절)
 
-Windows 판은 아직 Windows 에서 실행해 검증하지 않았다(미검증).
+Windows 판은 Linux 컨테이너의 PowerShell 7 에서 자격 증명 API 만 가짜로 바꿔 시험했다(저장 · 나눠 저장 · 동기화 · macOS 와의 교차 동기화).
+실제 Windows(PowerShell 5.1 · 자격 증명 관리자)에서는 미검증이다.
 
 ## 설치
 
@@ -46,6 +49,12 @@ Remove-Variable ks
 ```
 
 프로필 실행이 막혀 있으면 한 번 실행한다: `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned`
+
+## 2.1.0 으로 올릴 때
+
+- Windows 는 암호를 UTF-8 로 저장하도록 바뀌었다(2.0.0 이하는 UTF-16). 2.0.0 이하는 새로 저장한 값을 깨진 값으로 읽고, 동기화하면 그 값을 다른 PC 에 올린다. **Windows PC 는 모두 함께 올린다**
+- 기존 항목은 그대로 읽힌다. 다시 저장하거나 옮기기(migrate)를 하면 UTF-8 로 바뀐다
+- 동기화 파일에 리비전 정보(`rev` · `id` · `history`)가 들어간다. 2.0.0 이하 PC 가 쓰면 이 정보가 빠져, 다른 PC 는 다음 동기화를 안전 병합으로 처리한다(아래 동기화 절)
 
 ## keychain-secrets 에서 옮길 때 (2.0.0)
 
@@ -103,6 +112,10 @@ powershell -NoProfile -ExecutionPolicy Bypass -File <스킬 폴더>\scripts\wind
 
 - 동기화 위치에는 암호문(`secrets.json.age`)과 PC 별 공개 키(`recipients.txt`)만 올라간다. 비밀 키는 각 PC 의 OS 저장소(`keyring/KS_AGE_KEY`)에 있다
 - 병합은 마지막 동기화본 기준 3방향 병합이다. 한쪽만 바뀐 항목은 그쪽을, 양쪽이 다르게 바뀐 항목은 최근 수정 값을 쓴다. 삭제도 전파한다
+- 동기화 파일은 쓸 때마다 리비전 번호(`rev`)와 고유 값(`id`)을 새로 받고, 이전 `id` 를 `history` 에 남긴다. 각 PC 는 마지막으로 본 `id` 를 기억한다
+- 마지막으로 본 파일과 이어지지 않는 파일(클라우드 앱이 아직 받지 않은 옛 파일, 두 PC 가 동시에 쓴 파일)은 **안전 병합**으로 처리한다. 양쪽 항목을 모두 남기고, 삭제는 그 뒤에 수정되지 않은 항목에만 반영한다
+- 클라우드 충돌 사본(`secrets.json (1).age`, `secrets.json 2.age` 등)은 안전 병합으로 합친 뒤 지운다
+- 마지막 동기화 기록이 있는데 동기화 파일이 없으면 멈춘다. 받지 않은 파일을 "모든 항목 삭제"로 처리하지 않기 위함이다. iCloud 가 내려 둔 파일은 먼저 받아 본다
 - PC 를 추가하면: 새 PC 에서 셋업 → 동기화(공개 키만 올라감) → 기존 PC 에서 동기화(다시 암호화) → 새 PC 에서 다시 동기화
 - 비공개 저장소 · 개인 폴더만 쓴다
 
@@ -133,7 +146,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File <스킬 폴더>\scripts\wind
 ## 비밀 값 취급
 
 - 비밀 값은 대화로 받지 않고 입력창으로 받는다. 암호 칸은 입력이 가려진다
-- macOS 는 키체인에 `security -i` 의 표준 입력으로 넘기고, Windows 는 Windows API 로 직접 저장해 프로세스 목록 · 셸 기록에 남기지 않는다
+- macOS 는 키체인에 `security -i` 의 표준 입력으로(값은 hex 로 변환) 넘기고, Windows 는 Windows API 로 직접 저장해 프로세스 목록 · 셸 기록에 남기지 않는다
 - 값은 출력 · 파일 저장하지 않는다. 확인은 길이나 종료 코드로 한다
 - 메모의 제약(읽기 전용, 만료일 등)과 요청이 어긋나면 실행하지 않는다
 
@@ -142,7 +155,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File <스킬 폴더>\scripts\wind
 - OS 저장소는 로그인과 함께 열린다. 열린 동안 같은 사용자로 실행한 프로그램은 항목을 읽을 수 있다
 - 환경 변수로 등록한 값은 그 셸에서 실행한 모든 프로세스가 읽을 수 있다. 토큰 권한 범위를 필요한 만큼으로 제한한다
 - macOS 키체인 접근 앱에서 직접 만든 항목은 처음 읽을 때 접근 허용 창이 한 번 뜬다
-- macOS 는 `security -i` 명령 형식상 `"` · `\` 가 들어간 값을 저장하지 않는다
-- Windows 는 메모 256자, 웹사이트 256바이트까지 저장한다
+- 암호에는 어떤 문자든(`"` · `\` · 줄바꿈 · 한글) 넣을 수 있다. 사용자 이름 · 웹사이트 · 메모에는 macOS `security -i` 명령 형식상 `"` · `\` 를 넣지 못한다
+- 메모는 256자, 웹사이트는 256바이트까지 저장한다(Windows 자격 증명 한도. macOS 도 같은 한도를 적용해 동기화가 막히지 않게 함)
+- 긴 암호는 나눠 저장한다(macOS 1,200바이트, Windows 2,560바이트 단위로 `keyring/<NAME>~2` · `~3` … 에 이어 담음). 이 스킬 밖의 도구로 항목을 직접 읽으면 첫 조각만 보인다
 - 동기화는 항목 단위다. 두 PC 에서 같은 항목의 다른 칸을 동시에 고치면 최근 수정한 쪽 항목 전체가 남는다
 - 시각 비교로 충돌을 가르므로 PC 시계가 크게 틀리면 오래된 값이 남을 수 있다

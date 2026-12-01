@@ -8,8 +8,10 @@ if ($Action -ne 'get') {
     exit 0
 }
 [void][Console]::In.ReadToEnd()
+# kc.ps1 을 dot-source 하면 그 param 블록이 같은 이름의 $Name 을 빈 값으로 덮어쓰므로 먼저 옮겨 둔다
+$target = $Name
 . (Join-Path $PSScriptRoot 'kc.ps1')
-$item = Get-KsItem $Name -WithPassword
+$item = Get-KsItem $target -WithPassword
 if (-not $item) {
     exit 0
 }

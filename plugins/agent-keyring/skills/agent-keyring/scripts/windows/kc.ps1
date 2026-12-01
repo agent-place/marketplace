@@ -1,6 +1,7 @@
 ﻿# 키체인 스킬의 Windows 핵심. 자격 증명 관리자(일반 자격 증명)의 keyring/<NAME> 항목을 다룬다. 추가 설치 없음.
 #   예전 접두어 aisecrets/ (1.3.0) · env/ (1.2.0 이하) 항목도 함께 읽는다(옮기기 전 호환). 같은 이름이 여럿이면 keyring/ · aisecrets/ · env/ 순으로 쓴다
-#   제목 keyring/<NAME> = 대상 이름, 사용자 이름 = 사용자 이름, 암호 = 자격 증명 값(UTF-16),
+#   제목 keyring/<NAME> = 대상 이름, 사용자 이름 = 사용자 이름, 암호 = 자격 증명 값(UTF-8, 속성 "enc"=utf8. 2.0.0 이하로 저장한 값은 표시 없이 UTF-16),
+#   암호가 자격 증명 값 한도(2,560바이트)를 넘으면 keyring/<NAME>~2 · ~3 … 에 나눠 담는다(조각이 꽉 찼을 때만 다음 조각을 찾음),
 #   웹사이트 = 속성 "url"(UTF-8, 256바이트 이하), 메모 = 설명(256자 이하)
 # 사용:
 #   . kc.ps1                                 함수만 불러옴 (load-env.ps1 · save.ps1 · with-env.ps1 이 사용)
@@ -11,14 +12,15 @@
 #   powershell -File kc.ps1 migrate [-DryRun] 예전 접두어 항목을 keyring/ 로 옮김. 옮기지 못한 항목이 있으면 종료 코드 1
 param([string]$Command, [string]$Name, [string]$Arg, [switch]$DryRun)
 
-if (-not ('KsCred' -as [type])) {
+# 2.0.0 이하의 KsCred(UTF-16 저장)가 같은 세션에 올라와 있어도 섞이지 않게 이름을 바꿈
+if (-not ('KsCred2' -as [type])) {
     Add-Type -TypeDefinition @'
 using System;
 using System.Collections.Generic;
 using System.Runtime.InteropServices;
 using System.Text;
 
-public static class KsCred
+public static class KsCred2
 {
     [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
     private struct CREDENTIAL
@@ -63,7 +65,13 @@ public static class KsCred
 
     private const int CRED_TYPE_GENERIC = 1;
     private const int CRED_PERSIST_LOCAL_MACHINE = 2;
+    // CRED_MAX_CREDENTIAL_BLOB_SIZE (5 * 512). 넘는 값은 <대상>~2 · ~3 … 에 나눠 담음
+    private const int MAX_BLOB = 2560;
     private const string URL_KEYWORD = "url";
+    // 암호 인코딩 표시. 2.0.0 이하는 표시 없이 UTF-16 으로 저장했음
+    private const string ENC_KEYWORD = "enc";
+    private const string ENC_UTF8 = "utf8";
+    private const string PART_SEPARATOR = "~";
 
     public class Item
     {
@@ -75,10 +83,20 @@ public static class KsCred
         public string Modified;
     }
 
-    private static Item FromPointer(IntPtr pointer, bool withPassword)
+    private class Raw
+    {
+        public Item Item;
+        public byte[] Blob;
+        public bool Utf8;
+    }
+
+    private static Raw FromPointer(IntPtr pointer, bool withPassword)
     {
         CREDENTIAL c = (CREDENTIAL)Marshal.PtrToStructure(pointer, typeof(CREDENTIAL));
+        Raw raw = new Raw();
         Item item = new Item();
+        raw.Item = item;
+        raw.Blob = new byte[0];
         item.Name = c.TargetName;
         item.User = c.UserName ?? "";
         item.Memo = c.Comment ?? "";
@@ -90,21 +108,27 @@ public static class KsCred
         {
             IntPtr at = new IntPtr(c.Attributes.ToInt64() + (long)i * size);
             CREDENTIAL_ATTRIBUTE a = (CREDENTIAL_ATTRIBUTE)Marshal.PtrToStructure(at, typeof(CREDENTIAL_ATTRIBUTE));
-            if (a.Keyword == URL_KEYWORD && a.ValueSize > 0)
+            if (a.ValueSize <= 0)
             {
-                byte[] value = new byte[a.ValueSize];
-                Marshal.Copy(a.Value, value, 0, a.ValueSize);
+                continue;
+            }
+            byte[] value = new byte[a.ValueSize];
+            Marshal.Copy(a.Value, value, 0, a.ValueSize);
+            if (a.Keyword == URL_KEYWORD)
+            {
                 item.Site = Encoding.UTF8.GetString(value);
+            }
+            else if (a.Keyword == ENC_KEYWORD)
+            {
+                raw.Utf8 = Encoding.ASCII.GetString(value) == ENC_UTF8;
             }
         }
         if (withPassword && c.CredentialBlobSize > 0)
         {
-            byte[] blob = new byte[c.CredentialBlobSize];
-            Marshal.Copy(c.CredentialBlob, blob, 0, c.CredentialBlobSize);
-            item.Password = Encoding.Unicode.GetString(blob);
-            Array.Clear(blob, 0, blob.Length);
+            raw.Blob = new byte[c.CredentialBlobSize];
+            Marshal.Copy(c.CredentialBlob, raw.Blob, 0, c.CredentialBlobSize);
         }
-        return item;
+        return raw;
     }
 
     public static List<Item> List(string filter)
@@ -124,7 +148,7 @@ public static class KsCred
                 CREDENTIAL c = (CREDENTIAL)Marshal.PtrToStructure(p, typeof(CREDENTIAL));
                 if (c.Type == CRED_TYPE_GENERIC)
                 {
-                    items.Add(FromPointer(p, false));
+                    items.Add(FromPointer(p, false).Item);
                 }
             }
         }
@@ -135,7 +159,7 @@ public static class KsCred
         return items;
     }
 
-    public static Item Read(string target, bool withPassword)
+    private static Raw ReadRaw(string target, bool withPassword)
     {
         IntPtr pointer;
         if (!CredRead(target, CRED_TYPE_GENERIC, 0, out pointer))
@@ -152,37 +176,118 @@ public static class KsCred
         }
     }
 
+    public static Item Read(string target, bool withPassword)
+    {
+        Raw first = ReadRaw(target, withPassword);
+        if (first == null)
+        {
+            return null;
+        }
+        if (!withPassword)
+        {
+            return first.Item;
+        }
+        if (!first.Utf8)
+        {
+            // 2.0.0 이하로 저장한 값
+            first.Item.Password = Encoding.Unicode.GetString(first.Blob);
+            Array.Clear(first.Blob, 0, first.Blob.Length);
+            return first.Item;
+        }
+        // 조각이 꽉 찼을 때만 다음 조각을 이어 읽음
+        List<byte[]> parts = new List<byte[]>();
+        parts.Add(first.Blob);
+        byte[] last = first.Blob;
+        for (int i = 2; last.Length == MAX_BLOB; i++)
+        {
+            Raw part = ReadRaw(target + PART_SEPARATOR + i, true);
+            if (part == null)
+            {
+                break;
+            }
+            parts.Add(part.Blob);
+            last = part.Blob;
+        }
+        int total = 0;
+        foreach (byte[] b in parts)
+        {
+            total += b.Length;
+        }
+        byte[] all = new byte[total];
+        int offset = 0;
+        foreach (byte[] b in parts)
+        {
+            Buffer.BlockCopy(b, 0, all, offset, b.Length);
+            offset += b.Length;
+            Array.Clear(b, 0, b.Length);
+        }
+        // 조각 경계에서 잘린 다중 바이트 글자도 합친 뒤에 풀어 깨지지 않음
+        first.Item.Password = Encoding.UTF8.GetString(all);
+        Array.Clear(all, 0, all.Length);
+        return first.Item;
+    }
+
     public static void Write(string target, string user, string password, string site, string memo)
     {
-        byte[] secret = Encoding.Unicode.GetBytes(password);
-        IntPtr blob = Marshal.AllocHGlobal(Math.Max(secret.Length, 1));
-        IntPtr attribute = IntPtr.Zero;
-        IntPtr value = IntPtr.Zero;
+        byte[] secret = Encoding.UTF8.GetBytes(password);
         try
         {
-            Marshal.Copy(secret, 0, blob, secret.Length);
+            DeleteParts(target);
+            int first = Math.Min(secret.Length, MAX_BLOB);
+            WriteOne(target, user, secret, 0, first, site, memo);
+            int i = 2;
+            for (int offset = first; offset < secret.Length; offset += MAX_BLOB, i++)
+            {
+                WriteOne(target + PART_SEPARATOR + i, user, secret, offset, Math.Min(MAX_BLOB, secret.Length - offset), null, null);
+            }
+        }
+        finally
+        {
+            Array.Clear(secret, 0, secret.Length);
+        }
+    }
+
+    private static void WriteOne(string target, string user, byte[] data, int offset, int count, string site, string memo)
+    {
+        IntPtr blob = Marshal.AllocHGlobal(Math.Max(count, 1));
+        int attrSize = Marshal.SizeOf(typeof(CREDENTIAL_ATTRIBUTE));
+        List<string> keywords = new List<string>();
+        List<byte[]> values = new List<byte[]>();
+        keywords.Add(ENC_KEYWORD);
+        values.Add(Encoding.ASCII.GetBytes(ENC_UTF8));
+        if (!string.IsNullOrEmpty(site))
+        {
+            keywords.Add(URL_KEYWORD);
+            values.Add(Encoding.UTF8.GetBytes(site));
+        }
+        IntPtr attributes = Marshal.AllocHGlobal(attrSize * keywords.Count);
+        List<IntPtr> valuePointers = new List<IntPtr>();
+        int written = 0;
+        try
+        {
+            Marshal.Copy(data, offset, blob, count);
+            for (int i = 0; i < keywords.Count; i++)
+            {
+                IntPtr value = Marshal.AllocHGlobal(Math.Max(values[i].Length, 1));
+                valuePointers.Add(value);
+                Marshal.Copy(values[i], 0, value, values[i].Length);
+                CREDENTIAL_ATTRIBUTE a = new CREDENTIAL_ATTRIBUTE();
+                a.Keyword = keywords[i];
+                a.ValueSize = values[i].Length;
+                a.Value = value;
+                Marshal.StructureToPtr(a, new IntPtr(attributes.ToInt64() + (long)i * attrSize), false);
+                written++;
+            }
             CREDENTIAL c = new CREDENTIAL();
             c.Type = CRED_TYPE_GENERIC;
             c.TargetName = target;
             c.UserName = user;
             c.Comment = string.IsNullOrEmpty(memo) ? null : memo;
             c.Persist = CRED_PERSIST_LOCAL_MACHINE;
-            c.CredentialBlobSize = secret.Length;
+            c.CredentialBlobSize = count;
             c.CredentialBlob = blob;
-            if (!string.IsNullOrEmpty(site))
-            {
-                byte[] bytes = Encoding.UTF8.GetBytes(site);
-                value = Marshal.AllocHGlobal(bytes.Length);
-                Marshal.Copy(bytes, 0, value, bytes.Length);
-                CREDENTIAL_ATTRIBUTE a = new CREDENTIAL_ATTRIBUTE();
-                a.Keyword = URL_KEYWORD;
-                a.ValueSize = bytes.Length;
-                a.Value = value;
-                attribute = Marshal.AllocHGlobal(Marshal.SizeOf(typeof(CREDENTIAL_ATTRIBUTE)));
-                Marshal.StructureToPtr(a, attribute, false);
-                c.AttributeCount = 1;
-                c.Attributes = attribute;
-            }
+            c.AttributeCount = keywords.Count;
+            c.Attributes = attributes;
             if (!CredWrite(ref c, 0))
             {
                 throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
@@ -190,24 +295,34 @@ public static class KsCred
         }
         finally
         {
-            Marshal.Copy(new byte[secret.Length], 0, blob, secret.Length);
-            Array.Clear(secret, 0, secret.Length);
+            Marshal.Copy(new byte[count], 0, blob, count);
             Marshal.FreeHGlobal(blob);
-            if (attribute != IntPtr.Zero)
+            for (int i = 0; i < written; i++)
             {
-                Marshal.DestroyStructure(attribute, typeof(CREDENTIAL_ATTRIBUTE));
-                Marshal.FreeHGlobal(attribute);
+                Marshal.DestroyStructure(new IntPtr(attributes.ToInt64() + (long)i * attrSize), typeof(CREDENTIAL_ATTRIBUTE));
             }
-            if (value != IntPtr.Zero)
+            Marshal.FreeHGlobal(attributes);
+            foreach (IntPtr v in valuePointers)
             {
-                Marshal.FreeHGlobal(value);
+                Marshal.FreeHGlobal(v);
             }
         }
     }
 
+    // <대상>~2 · ~3 … 조각을 모두 지움
+    private static void DeleteParts(string target)
+    {
+        for (int i = 2; CredDelete(target + PART_SEPARATOR + i, CRED_TYPE_GENERIC, 0); i++)
+        {
+        }
+    }
+
+    // 본 항목과 조각을 지움. 본 항목을 지웠으면 true
     public static bool Delete(string target)
     {
-        return CredDelete(target, CRED_TYPE_GENERIC, 0);
+        bool deleted = CredDelete(target, CRED_TYPE_GENERIC, 0);
+        DeleteParts(target);
+        return deleted;
     }
 }
 '@
@@ -241,8 +356,10 @@ function Get-KsList([switch]$Legacy) {
     $seen = @{}
     $all = @()
     foreach ($prefix in @($script:KsPrefix) + $script:KsLegacyPrefixes) {
-        foreach ($it in @([KsCred]::List($prefix + '*') | Where-Object { $_.Name.StartsWith($prefix) })) {
+        foreach ($it in @([KsCred2]::List($prefix + '*') | Where-Object { $_.Name.StartsWith($prefix) })) {
             $n = $it.Name.Substring($prefix.Length)
+            # 나눠 저장한 조각(<NAME>~2 …)은 본 항목에 딸린 것이라 목록에 넣지 않음
+            if ($n.Contains('~')) { continue }
             if ($seen.ContainsKey($n)) { continue }
             $seen[$n] = $true
             $it.Name = $n
@@ -257,7 +374,7 @@ function Get-KsList([switch]$Legacy) {
 # 항목 하나. keyring/ 에 없으면 예전 접두어에서 찾음. 없으면 $null. Target 에 실제 대상 이름이 들어감
 function Get-KsItem([string]$Name, [switch]$WithPassword) {
     foreach ($prefix in @($script:KsPrefix) + $script:KsLegacyPrefixes) {
-        $item = [KsCred]::Read($prefix + $Name, [bool]$WithPassword)
+        $item = [KsCred2]::Read($prefix + $Name, [bool]$WithPassword)
         if ($item) {
             $item.Name = $Name
             $item | Add-Member -NotePropertyName Target -NotePropertyValue ($prefix + $Name) -Force
@@ -271,7 +388,7 @@ function Get-KsItem([string]$Name, [switch]$WithPassword) {
 function Remove-KsItem([string]$Name) {
     $any = $false
     foreach ($prefix in @($script:KsPrefix) + $script:KsLegacyPrefixes) {
-        if ([KsCred]::Delete($prefix + $Name)) { $any = $true }
+        if ([KsCred2]::Delete($prefix + $Name)) { $any = $true }
     }
     return $any
 }
@@ -282,10 +399,10 @@ function Save-KsItem([string]$Name, [string]$User, [string]$Password, [string]$S
     if (-not $User -or -not $Password) { throw '사용자 이름 · 암호가 비어 있음' }
     if ($Memo.Length -gt 256) { throw "메모가 256자를 넘음 ($($Memo.Length)자)" }
     if ([Text.Encoding]::UTF8.GetByteCount($Site) -gt 256) { throw '웹사이트가 256바이트를 넘음' }
-    [KsCred]::Write($script:KsPrefix + $Name, $User, $Password, $Site, $Memo)
+    [KsCred2]::Write($script:KsPrefix + $Name, $User, $Password, $Site, $Memo)
     # 예전 접두어에 같은 이름이 남아 있으면 지움 (keyring/ 로 옮겨짐)
-    if ([KsCred]::Read($script:KsPrefix + $Name, $false)) {
-        foreach ($prefix in $script:KsLegacyPrefixes) { [void][KsCred]::Delete($prefix + $Name) }
+    if ([KsCred2]::Read($script:KsPrefix + $Name, $false)) {
+        foreach ($prefix in $script:KsLegacyPrefixes) { [void][KsCred2]::Delete($prefix + $Name) }
     }
 }
 
@@ -296,11 +413,11 @@ function Rename-KsItem([string]$Old, [string]$New) {
     $item = Get-KsItem $Old -WithPassword
     if (-not $item) { throw "없음: $Old" }
     try {
-        [KsCred]::Write($script:KsPrefix + $New, $item.User, $item.Password, $item.Site, $item.Memo)
+        [KsCred2]::Write($script:KsPrefix + $New, $item.User, $item.Password, $item.Site, $item.Memo)
     } finally {
         $item.Password = $null
     }
-    if (-not [KsCred]::Read($script:KsPrefix + $New, $false)) { throw '새 이름 저장 실패, 기존 항목 유지' }
+    if (-not [KsCred2]::Read($script:KsPrefix + $New, $false)) { throw '새 이름 저장 실패, 기존 항목 유지' }
     [void](Remove-KsItem $Old)
 }
 
@@ -313,13 +430,13 @@ function Move-KsLegacy([switch]$DryRun) {
         $old = $entry.Target
         $new = $script:KsPrefix + $entry.Name
         if ($DryRun) { "옮길 대상: $old -> $new (사용자 이름 $($entry.User))"; continue }
-        $item = [KsCred]::Read($old, $true)
+        $item = [KsCred2]::Read($old, $true)
         if (-not $item) { "건너뜀: $old (읽지 못함)"; $failed = $true; continue }
         try {
-            [KsCred]::Write($new, $item.User, $item.Password, $item.Site, $item.Memo)
-            $saved = [KsCred]::Read($new, $true)
+            [KsCred2]::Write($new, $item.User, $item.Password, $item.Site, $item.Memo)
+            $saved = [KsCred2]::Read($new, $true)
             if ($saved -and $saved.Password -eq $item.Password -and $saved.User -eq $item.User) {
-                [void][KsCred]::Delete($old)
+                [void][KsCred2]::Delete($old)
                 "옮김: $old -> $new"
             } else {
                 "실패: $new 저장을 확인하지 못해 $old 유지"

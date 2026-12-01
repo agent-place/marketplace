@@ -87,6 +87,10 @@ function main(argv) {
         return;
       }
       const name = svc.slice(prefix.length);
+      // 나눠 저장한 조각(<NAME>~2 …)은 본 항목에 딸린 것이라 목록에 넣지 않음
+      if (name.includes('~')) {
+        return;
+      }
       if (rows[name] && PREFIXES.indexOf(rows[name].prefix) <= PREFIXES.indexOf(prefix)) {
         return;
       }

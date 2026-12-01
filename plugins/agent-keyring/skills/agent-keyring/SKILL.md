@@ -8,11 +8,12 @@ description: 에이전트 키링. API 토큰 · 비밀번호 같은 비밀 값�
 사용자는 이 스킬을 **에이전트 키링** 이라고 부른다(줄여서 "키링"). "에이전트 키링에 저장해줘", "키링 목록", "키링 동기화" 처럼 말하면 이 스킬의 해당 절(저장 · 목록 · 동기화 등)을 따른다. 사용자에게 안내할 때도 이 이름을 쓴다.
 
 비밀 값은 OS 저장소에만 저장한다. macOS 는 로그인 키체인의 일반 암호 항목, Windows 는 자격 증명 관리자의 일반 자격 증명이다.
-셸 설정 · 파일에 값을 적지 않고, 환경 변수는 셸 시작 때 저장소에서 읽어 만든다. 추가 설치는 없다(Python 불필요).
+셸 설정 · 파일에 값을 적지 않고, 환경 변수는 셸 시작 때 저장소에서 읽어 만든다.
 
 스크립트는 이 스킬 폴더(스킬을 불러올 때 표시되는 Base directory)의 `scripts/` 에 있다 (아래 `$D`).
 macOS 는 `scripts/`, Windows 는 `scripts/windows/` 를 쓴다. 플러그인으로 설치하면 버전마다 경로가 달라지므로 고정 경로를 쓰지 않는다.
-OS 는 `uname` 으로 가른다(`Darwin` = macOS, `MINGW*` · `MSYS*` = Windows Git Bash).
+OS 는 Bash 도구에서 `uname` 으로 가른다(`Darwin` = macOS, `MINGW*` · `MSYS*` = Windows Git Bash).
+Windows 에 Git for Windows 가 없으면 Claude Code 는 PowerShell 도구로 명령을 실행한다. 그때는 Windows 로 보고 `scripts/windows/` 를 쓴다.
 
 Windows 의 PowerShell 스크립트는 `powershell.exe -NoProfile -ExecutionPolicy Bypass -File <스크립트>` 로 실행한다 (아래 `$PS`).
 
@@ -23,9 +24,9 @@ Windows 의 PowerShell 스크립트는 `powershell.exe -NoProfile -ExecutionPoli
 |---|---|---|---|
 | 제목 | 서비스 이름 · 레이블 | 대상 이름 | `keyring/<NAME>`. `NAME` 은 영문 대문자 · 숫자 · `_`, 서비스 단위 (예: `keyring/JIRA`). 이름 하나에 항목 하나 |
 | 사용자 이름 | 계정 | 사용자 이름 | 함께 쓰는 로그인 ID. 없으면 OS 사용자 이름 |
-| 암호 | 암호 | 자격 증명 값 | 토큰 · 비밀번호 |
-| 웹사이트 | 일반 속성(`-G`) | 속성 `url` (256바이트 이하) | 값을 보낼 곳. 이 호스트로만 보낸다 |
-| 메모 | 설명(`-j`) | 설명 (256자 이하) | 이 항목을 쓰는 방법 · 제약. 쓰기 전에 읽고 따른다(아래 메모 절). 비밀은 넣지 않는다 |
+| 암호 | 암호 | 자격 증명 값(UTF-8) | 토큰 · 비밀번호. 어떤 문자든 넣을 수 있다. 긴 값은 `<제목>~2` · `~3` … 에 나눠 저장한다(macOS 1,200바이트, Windows 2,560바이트 단위) |
+| 웹사이트 | 일반 속성(`-G`) | 속성 `url` | 값을 보낼 곳. 이 호스트로만 보낸다. 256바이트 이하(두 OS 공통) |
+| 메모 | 설명(`-j`) | 설명 | 이 항목을 쓰는 방법 · 제약. 쓰기 전에 읽고 따른다(아래 메모 절). 비밀은 넣지 않는다. 256자 이하(두 OS 공통) |
 
 `keyring/` 로 시작하는 항목은 등록 없이 모두 환경 변수가 된다. 서비스마다 따로 설정하지 않는다.
 - `<NAME>_USER` = 사용자 이름, `<NAME>_PW` = 암호, `<NAME>_URL` = 웹사이트, `<NAME>_MEMO` = 메모 (웹사이트 · 메모는 있을 때만)
@@ -92,10 +93,14 @@ $PS $D/windows/sync.ps1        # Windows
 ```
 - 동기화 위치에는 `secrets.json.age`(전체 항목을 모든 PC 공개 키로 암호화)와 `recipients.txt`(PC 별 공개 키)만 둔다
 - 병합: 마지막 동기화본(base) 기준. 한쪽만 바뀌면 그쪽을 따르고, 양쪽이 다르게 바뀌면 최근 수정 값을 쓴다(삭제보다 남은 값 우선). 항목 단위로 병합한다
+- 동기화 파일은 쓸 때마다 `rev` · `id` 를 새로 받고 이전 `id` 를 `history` 에 남긴다. base 의 `id` 가 원격 파일과 이어지지 않으면(클라우드 미반영 · 동시 쓰기 · 충돌 사본) 안전 병합으로 처리한다
+  - 안전 병합: 양쪽 항목을 모두 남기고, 같은 이름은 최근 수정 값, 삭제는 그 뒤에 수정되지 않은 항목에만 반영한다
+  - 클라우드 충돌 사본(`secrets.json (1).age` 등)은 합친 뒤 지운다
+- base 가 있는데 원격 파일이 없으면 멈춘다(받지 않은 파일을 "모든 항목 삭제"로 처리하지 않게). 처음부터 다시 올리려면 설정 폴더의 `sync-base.age` 를 지운 뒤 동기화한다. 사용자 확인 없이 지우지 않는다
 - 새 PC 는 첫 동기화에서 공개 키만 올린다. 기존 PC 가 한 번 동기화하면 새 PC 도 읽도록 다시 암호화되므로, 그 뒤 새 PC 에서 다시 동기화한다
 - 자동 동기화를 켰으면 저장 · 이름 변경 · 삭제 뒤 백그라운드로 실행되고, 결과는 설정 폴더의 `last-sync.log` 에 남는다
 - 비공개 저장소 · 개인 폴더만 쓴다. 공개 저장소에 올리지 않는다 (암호문이어도 노출 범위를 넓히지 않음)
-- 출력의 "충돌", "받기 실패" 줄은 사용자에게 그대로 알린다
+- 출력의 "충돌", "받기 실패", "안전 병합", "충돌 사본", "실패:" 줄은 사용자에게 그대로 알린다
 
 ## 목록
 이름 · 사용자 이름 · 웹사이트 · 메모를 탭으로 구분해 보여 준다. 암호는 읽지 않는다.
@@ -130,7 +135,8 @@ $PS $D/windows/kc.ps1 list                   # Windows
   $PS $D/windows/save.ps1 keyring/JIRA user@example.com https://example.atlassian.net "Jira Cloud API. 인증: Basic. 범위: ..."  # Windows
   ```
 - 출력은 저장한 칸 값과 암호 길이. 취소하면 종료 코드 1. 사용자 이름을 바꿔 저장해도 이름당 항목은 하나만 남는다
-- macOS 는 `"` · `\` 가 들어간 칸을 저장하지 않는다. 빈 사용자 이름 · 암호는 두 OS 모두 저장하지 않는다
+- 암호에는 어떤 문자든 넣을 수 있다. macOS 는 사용자 이름 · 웹사이트 · 메모에 `"` · `\` 가 들어가면 저장하지 않는다
+- 메모 256자, 웹사이트 256바이트를 넘으면 두 OS 모두 저장하지 않는다. 빈 사용자 이름 · 암호도 저장하지 않는다
 - 입력창을 쓸 수 없을 때(SSH 등, macOS)는 터미널에서 직접 실행할 명령을 준다. `-w` 를 마지막에 두면 값을 보이지 않게 두 번 입력받는다
   ```bash
   security add-generic-password -U -a <사용자 이름> -s keyring/NAME -l keyring/NAME -G <웹사이트> -j "<메모>" -w
@@ -154,6 +160,13 @@ $PS $D/windows/kc.ps1 list                   # Windows
     (Windows PowerShell 5.1 은 외부 명령 인자의 큰따옴표를 깨뜨려 with-env.ps1 에 `sh -c '..."..."'` 를 넘기지 않는다)
     ```bash
     eval "$($PS $D/windows/export-env.ps1)"; curl -s -u "$JIRA_USER:$JIRA_PW" "$JIRA_URL/rest/api/3/myself"
+    ```
+  - Windows PowerShell 도구: 프로필을 불러오지 않으므로 로드 줄이 있어도 변수가 없다. `kc.ps1` 을 불러와 `Import-KsEnv` 로 현재 세션에 넣는다.
+    실행 정책으로 막히면 `Set-ExecutionPolicy -Scope Process Bypass -Force` 를 앞에 둔다(이 프로세스에만 적용)
+    ```powershell
+    . "$D\windows\kc.ps1"; Import-KsEnv
+    $auth = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes("$($env:JIRA_USER):$($env:JIRA_PW)"))
+    Invoke-RestMethod "$env:JIRA_URL/rest/api/3/myself" -Headers @{ Authorization = "Basic $auth" }
     ```
 - 항목이 없으면 변수가 비어 있다. 목록으로 확인하고 저장 방법을 안내한 뒤 멈춘다
 

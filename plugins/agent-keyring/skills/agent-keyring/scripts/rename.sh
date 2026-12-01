@@ -6,6 +6,7 @@
 set -u
 dir=${0:A:h}
 source "$dir/autosync.zsh"
+source "$dir/pw.zsh"
 old=${1:?OLD 이름 필요}
 new=${2:?NEW 이름 필요}
 
@@ -15,16 +16,13 @@ old_svc=$(osascript -l JavaScript "$dir/kc.js" svc "$old") || { print "없음: $
 user=$(osascript -l JavaScript "$dir/kc.js" get "$old" user)
 site=$(osascript -l JavaScript "$dir/kc.js" get "$old" site)
 memo=$(osascript -l JavaScript "$dir/kc.js" get "$old" memo)
-pw=$(security find-generic-password -a "$user" -s "$old_svc" -w 2>/dev/null) || { print "읽기 실패: $old"; exit 1; }
+ks_pw_read "$old_svc" "$user" || { print "읽기 실패: $old"; exit 1; }
 
 new_svc=keyring/$new
-cmd="add-generic-password -a \"$user\" -s \"$new_svc\" -l \"$new_svc\""
-[[ -n $site ]] && cmd+=" -G \"$site\""
-[[ -n $memo ]] && cmd+=" -j \"$memo\""
-print -r -- "$cmd -w \"$pw\"" | security -i > /dev/null
-unset pw cmd
-
-security find-generic-password -a "$user" -s "$new_svc" > /dev/null 2>&1 || { print "새 이름 저장 실패, 기존 항목 유지"; exit 1; }
+# ks_pw_write 는 저장한 값을 다시 읽어 같을 때만 성공. 그 뒤에만 기존 항목(나눠 저장한 조각 포함)을 지움
+ks_pw_write "$new_svc" "$user" "$site" "$memo" "$REPLY" || { unset REPLY; print "새 이름 저장 실패, 기존 항목 유지"; exit 1; }
+unset REPLY
 security delete-generic-password -a "$user" -s "$old_svc" > /dev/null 2>&1
+ks_pw_delete_parts "$old_svc"
 print "변경됨: $old_svc -> $new_svc (사용자 이름 $user)"
 ks_autosync
