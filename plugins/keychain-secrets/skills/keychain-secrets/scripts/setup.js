@@ -1,4 +1,4 @@
-// keychain-secrets 셋업 창 (macOS). 셸 연동과 동기화 방식을 고른다. 비밀 값은 받지 않는다(토큰은 env/ 항목 이름으로 고름).
+// keychain-secrets 셋업 창 (macOS). 셸 연동과 동기화 방식을 고른다. 비밀 값은 받지 않는다(토큰은 aisecrets/ 항목 이름으로 고름).
 // 사용: osascript -l JavaScript setup.js '<현재 설정 JSON>' '<env 항목 이름 탭 구분>' '<자동 감지 JSON>'
 //   자동 감지 JSON: {"gdrive": "<구글 드라이브 폴더>", "icloud": "<iCloud Drive 폴더>", "age": true|false, "shell": true|false}
 // 저장을 누르면 새 설정 JSON 을 stdout 에 한 줄로 쓰고 종료 코드 0. 취소하면 출력 없이 종료 코드 1
@@ -50,7 +50,7 @@ function run(argv) {
   const method = popup(METHODS.map((m) => m[1]), Math.max(0, METHODS.findIndex((m) => m[0] === currentMethod)));
   const gitUrl = textField(git.url || '', 'https://github.com/<계정>/<저장소>.git');
   const gitBranch = textField(git.branch || 'main', 'main');
-  const credential = filterCombo(names, git.credential || '', `${NO_CREDENTIAL} · 입력하면 env/ 항목을 걸러 보여 줌`);
+  const credential = filterCombo(names, git.credential || '', `${NO_CREDENTIAL} · 입력하면 aisecrets/ 항목을 걸러 보여 줌`);
   const folderOptions = [detected.gdrive, detected.icloud].filter((p) => p);
   const folder = comboField(folderOptions, folderValue(sync, detected), '동기화 폴더 경로 (목록에서 고르거나 직접 입력)');
   const autoPush = checkbox('저장 · 이름 변경 · 삭제할 때 자동으로 올림', sync.autoPush !== false);

@@ -13,7 +13,7 @@ function run(argv) {
 
   const alert = $.NSAlert.alloc.init;
   alert.messageText = '키체인 저장';
-  alert.informativeText = '제목은 env/ 로 시작 (env/ 뒤는 영문 대문자 · 숫자 · _)';
+  alert.informativeText = '제목은 aisecrets/ 로 시작 (aisecrets/ 뒤는 영문 대문자 · 숫자 · _)';
   alert.addButtonWithTitle('저장');
   alert.addButtonWithTitle('취소');
   const icon = $.NSWorkspace.sharedWorkspace.iconForFile('/System/Applications/Passwords.app');
@@ -23,7 +23,7 @@ function run(argv) {
 
   // out 은 stdout 에 쓰는 순서. 암호(out 4)는 마지막
   const fields = [
-    { label: '제목', secure: false, value: argv[0] || 'env/', out: 0 },
+    { label: '제목', secure: false, value: argv[0] || 'aisecrets/', out: 0 },
     { label: '사용자 이름', secure: false, value: argv[1] || '', out: 1 },
     { label: '암호', secure: true, value: '', out: 4 },
     { label: '웹사이트', secure: false, value: argv[2] || '', out: 2 },

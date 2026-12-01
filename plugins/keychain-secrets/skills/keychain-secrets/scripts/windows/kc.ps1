@@ -1,13 +1,15 @@
-﻿# 키체인 스킬의 Windows 핵심. 자격 증명 관리자(일반 자격 증명)의 env/<NAME> 항목을 다룬다. 추가 설치 없음.
-#   제목 env/<NAME> = 대상 이름, 사용자 이름 = 사용자 이름, 암호 = 자격 증명 값(UTF-16),
+﻿# 키체인 스킬의 Windows 핵심. 자격 증명 관리자(일반 자격 증명)의 aisecrets/<NAME> 항목을 다룬다. 추가 설치 없음.
+#   예전 접두어 env/<NAME> 항목도 함께 읽는다(옮기기 전 호환). 같은 이름이 둘 다 있으면 aisecrets/ 를 쓴다
+#   제목 aisecrets/<NAME> = 대상 이름, 사용자 이름 = 사용자 이름, 암호 = 자격 증명 값(UTF-16),
 #   웹사이트 = 속성 "url"(UTF-8, 256바이트 이하), 메모 = 설명(256자 이하)
 # 사용:
 #   . kc.ps1                                 함수만 불러옴 (load-env.ps1 · save.ps1 · with-env.ps1 이 사용)
 #   powershell -File kc.ps1 list             이름 · 사용자 이름 · 웹사이트 · 메모를 탭으로 구분해 출력 (암호 제외)
 #   powershell -File kc.ps1 get NAME FIELD   속성 하나 출력 (FIELD: user | site | memo). 항목이 없으면 종료 코드 44
 #   powershell -File kc.ps1 rename OLD NEW   이름만 변경. 새 이름이 있으면 종료 코드 1
-#   powershell -File kc.ps1 delete NAME      삭제. 항목이 없으면 종료 코드 44
-param([string]$Command, [string]$Name, [string]$Arg)
+#   powershell -File kc.ps1 delete NAME      삭제(env/ 에 남은 같은 이름도). 항목이 없으면 종료 코드 44
+#   powershell -File kc.ps1 migrate [-DryRun] 예전 env/ 항목을 aisecrets/ 로 옮김. 옮기지 못한 항목이 있으면 종료 코드 1
+param([string]$Command, [string]$Name, [string]$Arg, [switch]$DryRun)
 
 if (-not ('KsCred' -as [type])) {
     Add-Type -TypeDefinition @'
@@ -211,7 +213,9 @@ public static class KsCred
 '@
 }
 
-$script:KsPrefix = 'env/'
+$script:KsPrefix = 'aisecrets/'
+# 예전 접두어. 읽기만 하고, 그 항목을 고쳐 쓰거나 지울 때 함께 정리한다
+$script:KsLegacyPrefix = 'env/'
 
 # 이름 규칙: 영문 대문자 · 숫자 · _
 function Test-KsName([string]$Name) {
@@ -223,21 +227,37 @@ function Test-KsInternal([string]$Name) {
     return $Name.StartsWith('KS_')
 }
 
-# env/ 항목 목록. 각 항목의 Name 은 env/ 를 뗀 이름
-function Get-KsList {
-    [KsCred]::List($script:KsPrefix + '*') |
-        Where-Object { $_.Name.StartsWith($script:KsPrefix) } |
-        ForEach-Object { $_.Name = $_.Name.Substring($script:KsPrefix.Length); $_ } |
-        Sort-Object Name
+# 항목 목록. 각 항목의 Name 은 접두어를 뗀 이름. 같은 이름이면 aisecrets/ 항목만 남김
+# -Legacy 면 아직 env/ 로만 있는 항목만(옮길 대상)
+function Get-KsList([switch]$Legacy) {
+    $current = @([KsCred]::List($script:KsPrefix + '*') | Where-Object { $_.Name.StartsWith($script:KsPrefix) } |
+        ForEach-Object { $_.Name = $_.Name.Substring($script:KsPrefix.Length); $_ })
+    $names = @($current | ForEach-Object { $_.Name })
+    $old = @([KsCred]::List($script:KsLegacyPrefix + '*') | Where-Object { $_.Name.StartsWith($script:KsLegacyPrefix) } |
+        ForEach-Object { $_.Name = $_.Name.Substring($script:KsLegacyPrefix.Length); $_ } |
+        Where-Object { $names -notcontains $_.Name })
+    if ($Legacy) { return $old | Sort-Object Name }
+    return @($current) + @($old) | Sort-Object Name
 }
 
-# 항목 하나. 없으면 $null
+# 항목 하나. aisecrets/ 에 없으면 env/ 에서 찾음. 없으면 $null. Target 에 실제 대상 이름이 들어감
 function Get-KsItem([string]$Name, [switch]$WithPassword) {
-    $item = [KsCred]::Read($script:KsPrefix + $Name, [bool]$WithPassword)
-    if ($item) {
-        $item.Name = $Name
+    foreach ($prefix in @($script:KsPrefix, $script:KsLegacyPrefix)) {
+        $item = [KsCred]::Read($prefix + $Name, [bool]$WithPassword)
+        if ($item) {
+            $item.Name = $Name
+            $item | Add-Member -NotePropertyName Target -NotePropertyValue ($prefix + $Name) -Force
+            return $item
+        }
     }
-    return $item
+    return $null
+}
+
+# 두 접두어의 같은 이름을 모두 지움. 하나라도 지웠으면 $true
+function Remove-KsItem([string]$Name) {
+    $a = [KsCred]::Delete($script:KsPrefix + $Name)
+    $b = [KsCred]::Delete($script:KsLegacyPrefix + $Name)
+    return ($a -or $b)
 }
 
 # 저장. 같은 이름이 있으면 덮어씀 (Windows 는 대상 이름이 같으면 항목이 하나라 사용자 이름을 바꿔도 하나만 남음)
@@ -247,6 +267,10 @@ function Save-KsItem([string]$Name, [string]$User, [string]$Password, [string]$S
     if ($Memo.Length -gt 256) { throw "메모가 256자를 넘음 ($($Memo.Length)자)" }
     if ([Text.Encoding]::UTF8.GetByteCount($Site) -gt 256) { throw '웹사이트가 256바이트를 넘음' }
     [KsCred]::Write($script:KsPrefix + $Name, $User, $Password, $Site, $Memo)
+    # 예전 접두어에 같은 이름이 남아 있으면 지움 (aisecrets/ 로 옮겨짐)
+    if ([KsCred]::Read($script:KsPrefix + $Name, $false)) {
+        [void][KsCred]::Delete($script:KsLegacyPrefix + $Name)
+    }
 }
 
 # 이름만 변경. 새 항목 저장을 확인한 뒤에만 기존 항목을 지움
@@ -260,11 +284,41 @@ function Rename-KsItem([string]$Old, [string]$New) {
     } finally {
         $item.Password = $null
     }
-    if (-not (Get-KsItem $New)) { throw '새 이름 저장 실패, 기존 항목 유지' }
-    [void][KsCred]::Delete($script:KsPrefix + $Old)
+    if (-not [KsCred]::Read($script:KsPrefix + $New, $false)) { throw '새 이름 저장 실패, 기존 항목 유지' }
+    [void](Remove-KsItem $Old)
 }
 
-# env/ 항목을 모두 현재 프로세스의 환경 변수로 등록 (<NAME>_USER · _PW · _URL · _MEMO)
+# 예전 env/ 항목을 aisecrets/ 로 옮김. 새 항목 저장을 확인한 뒤에만 예전 항목을 지움
+# aisecrets/ 에 같은 이름이 이미 있으면 값이 같을 때만 예전 항목을 지우고, 다르면 건너뜀
+function Move-KsLegacy([switch]$DryRun) {
+    $failed = $false
+    $list = @(Get-KsList -Legacy)
+    if (-not $list.Count) { '옮길 env/ 항목 없음'; return $true }
+    foreach ($entry in $list) {
+        $old = $script:KsLegacyPrefix + $entry.Name
+        $new = $script:KsPrefix + $entry.Name
+        if ($DryRun) { "옮길 대상: $old -> $new (사용자 이름 $($entry.User))"; continue }
+        $item = [KsCred]::Read($old, $true)
+        if (-not $item) { "건너뜀: $old (읽지 못함)"; $failed = $true; continue }
+        try {
+            [KsCred]::Write($new, $item.User, $item.Password, $item.Site, $item.Memo)
+            $saved = [KsCred]::Read($new, $true)
+            if ($saved -and $saved.Password -eq $item.Password -and $saved.User -eq $item.User) {
+                [void][KsCred]::Delete($old)
+                "옮김: $old -> $new"
+            } else {
+                "실패: $new 저장을 확인하지 못해 $old 유지"
+                $failed = $true
+            }
+        } finally {
+            $item.Password = $null
+            if ($saved) { $saved.Password = $null }
+        }
+    }
+    return -not $failed
+}
+
+# aisecrets/ 항목(옮기기 전 env/ 포함)을 모두 현재 프로세스의 환경 변수로 등록 (<NAME>_USER · _PW · _URL · _MEMO)
 function Import-KsEnv {
     foreach ($entry in Get-KsList) {
         if (-not (Test-KsName $entry.Name) -or (Test-KsInternal $entry.Name)) { continue }
@@ -312,7 +366,7 @@ switch ($Command) {
     'rename' {
         try {
             Rename-KsItem $Name $Arg
-            "변경됨: env/$Name -> env/$Arg"
+            "변경됨: $Name -> aisecrets/$Arg"
             Invoke-KsAutoSync
         } catch {
             Write-Output $_.Exception.Message
@@ -321,12 +375,19 @@ switch ($Command) {
     }
     'delete' {
         if (-not (Get-KsItem $Name)) { exit 44 }
-        [void][KsCred]::Delete($script:KsPrefix + $Name)
-        "삭제됨: env/$Name"
+        [void](Remove-KsItem $Name)
+        "삭제됨: aisecrets/$Name"
         Invoke-KsAutoSync
     }
+    'migrate' {
+        $results = @(Move-KsLegacy -DryRun:$DryRun)
+        $ok = $results[-1]
+        $results[0..($results.Count - 2)] | Where-Object { $_ -is [string] }
+        if (-not $DryRun -and $ok -is [bool] -and $ok) { Invoke-KsAutoSync }
+        if (-not ($ok -is [bool] -and $ok)) { exit 1 }
+    }
     default {
-        Write-Error '사용: kc.ps1 list | get NAME user|site|memo | rename OLD NEW | delete NAME'
+        Write-Error '사용: kc.ps1 list | get NAME user|site|memo | rename OLD NEW | delete NAME | migrate [-DryRun]'
         exit 2
     }
 }

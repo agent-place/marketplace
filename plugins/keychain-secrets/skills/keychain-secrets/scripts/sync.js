@@ -1,4 +1,4 @@
-// keychain-secrets 동기화 엔진 (macOS). 키체인 env/ 항목과 동기화 위치의 암호화 파일을 3방향 병합한다.
+// keychain-secrets 동기화 엔진 (macOS). 키체인 aisecrets/ 항목(옮기기 전 env/ 포함)과 동기화 위치의 암호화 파일을 3방향 병합한다.
 // 사용: osascript -l JavaScript sync.js <동기화 폴더> <base 파일>
 //   동기화 폴더: secrets.json.age(전체 항목, 모든 PC 공개 키로 암호화) · recipients.txt(PC 별 공개 키)
 //   base 파일: 마지막으로 동기화한 내용(이 PC 공개 키로만 암호화). 병합 기준
@@ -9,7 +9,9 @@
 ObjC.import('Foundation');
 ObjC.import('stdlib');
 
-const PREFIX = 'env/';
+const PREFIX = 'aisecrets/';
+// 예전 접두어. 읽기만 하고, 그 항목을 고쳐 쓰거나 지울 때 함께 정리한다
+const LEGACY_PREFIX = 'env/';
 const ATTR = /^\s*"(\w{4})"<blob>=(?:0x([0-9A-Fa-f]+)\s.*|"(.*)"|<NULL>)\s*$/;
 const MDAT = /^\s*"mdat"<timedate>=0x([0-9A-Fa-f]+)/;
 const TOMBSTONE_DAYS = 90;
@@ -120,16 +122,17 @@ function inScope(name, filter) {
   return /^[A-Z0-9_]+$/.test(name) && !name.startsWith('KS_') && (!filter || filter.test(name));
 }
 
-/** 키체인의 동기화 대상 항목을 {이름: {user, pw, site, memo, mtime}} 로 읽음 */
+/** 키체인의 동기화 대상 항목을 {이름: {user, pw, site, memo, mtime, svc}} 로 읽음. 같은 이름이면 aisecrets/ 우선 */
 function readLocal(filter) {
   const items = {};
   parse(exec(sec(['dump-keychain'])).out).forEach((it) => {
     const svc = it.svce || '';
-    if (!svc.startsWith(PREFIX)) {
+    const prefix = [PREFIX, LEGACY_PREFIX].find((p) => svc.startsWith(p));
+    if (!prefix) {
       return;
     }
-    const name = svc.slice(PREFIX.length);
-    if (!inScope(name, filter) || items[name]) {
+    const name = svc.slice(prefix.length);
+    if (!inScope(name, filter) || (items[name] && items[name].svc.startsWith(PREFIX))) {
       return;
     }
     const pw = exec(sec(['find-generic-password', '-a', it.acct || '', '-s', svc, '-w']));
@@ -142,6 +145,7 @@ function readLocal(filter) {
       site: it.gena || '',
       memo: it.icmt || '',
       mtime: it.mdat || '',
+      svc,
     };
   });
   return items;
@@ -196,14 +200,16 @@ function writeLocal(name, item, previous) {
   }
   cmd += ` -w "${item.pw}"${KEYCHAIN ? ' "' + KEYCHAIN + '"' : ''}\n`;
   exec(['security', '-i'], cmd);
-  if (previous && previous.user !== item.user) {
-    exec(sec(['delete-generic-password', '-a', previous.user, '-s', PREFIX + name]));
+  // 사용자 이름이 바뀌었거나 예전 접두어(env/)에 있던 항목이면 예전 것을 지움
+  if (previous && (previous.user !== item.user || previous.svc !== PREFIX + name)) {
+    exec(sec(['delete-generic-password', '-a', previous.user, '-s', previous.svc || PREFIX + name]));
   }
   return exec(sec(['find-generic-password', '-a', item.user, '-s', PREFIX + name])).code === 0;
 }
 
 function deleteLocal(name) {
   exec(sec(['delete-generic-password', '-s', PREFIX + name]));
+  exec(sec(['delete-generic-password', '-s', LEGACY_PREFIX + name]));
 }
 
 /**
@@ -219,9 +225,12 @@ function run(argv) {
   const filterText = env.objectForKey('KS_SYNC_FILTER');
   const filter = filterText.isNil() ? null : new RegExp(filterText.js);
 
-  const key = exec(sec(['find-generic-password', '-s', PREFIX + 'KS_AGE_KEY', '-w']));
+  let key = exec(sec(['find-generic-password', '-s', PREFIX + 'KS_AGE_KEY', '-w']));
   if (key.code !== 0) {
-    fail('이 PC 의 age 키(env/KS_AGE_KEY)가 없음. 셋업에서 동기화를 켜면 만들어짐');
+    key = exec(sec(['find-generic-password', '-s', LEGACY_PREFIX + 'KS_AGE_KEY', '-w']));
+  }
+  if (key.code !== 0) {
+    fail('이 PC 의 age 키(aisecrets/KS_AGE_KEY)가 없음. 셋업에서 동기화를 켜면 만들어짐');
   }
   const identity = key.out.trim();
   const pub = exec(['age-keygen', '-y'], identity + '\n').out.trim();

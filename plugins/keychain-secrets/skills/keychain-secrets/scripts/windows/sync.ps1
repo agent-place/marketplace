@@ -1,6 +1,6 @@
-﻿# keychain-secrets 동기화 (Windows). macOS 의 sync.sh + sync.js 와 같은 규칙 · 같은 파일 형식으로 자격 증명 관리자의 env/ 항목을 맞춘다.
+﻿# keychain-secrets 동기화 (Windows). macOS 의 sync.sh + sync.js 와 같은 규칙 · 같은 파일 형식으로 자격 증명 관리자의 aisecrets/ 항목(옮기기 전 env/ 포함)을 맞춘다.
 #   동기화 위치: secrets.json.age(전체 항목, 모든 PC 공개 키로 암호화) · recipients.txt(PC 별 공개 키)
-#   git: %APPDATA%\keychain-secrets\sync-repo 에 저장소 브랜치를 받아 병합 후 올림. 토큰은 셋업에서 고른 env/ 항목(git-cred.ps1)
+#   git: %APPDATA%\keychain-secrets\sync-repo 에 저장소 브랜치를 받아 병합 후 올림. 토큰은 셋업에서 고른 aisecrets/ 항목(git-cred.ps1)
 #   folder: 셋업에서 고른 폴더(구글 드라이브 · iCloud Drive 데스크톱 앱이 동기화)에 바로 씀. 예전 값 gdrive · icloud 도 같게 처리
 #   병합: 마지막 동기화본(base) 기준 3방향. 한쪽만 바뀌면 그쪽, 양쪽이 다르면 최근 수정 우선(삭제보다 남은 값 우선)
 #   base 는 올리기에 성공한 뒤에만 갱신한다. 값 · 비밀 키는 age 의 표준 입력으로만 넘긴다
@@ -96,7 +96,7 @@ function Test-Same($A, $B) {
 # 반환: @{ Ok = 병합해 base 를 갱신했는지; Log = 처리 요약 줄 }. 함수 출력이 반환값에 섞이지 않게 다른 출력은 내지 않음
 function Invoke-Merge([string]$Dir, [string]$NewBase) {
     $key = Get-KsItem 'KS_AGE_KEY' -WithPassword
-    if (-not $key) { Stop-Sync '이 PC 의 age 키(env/KS_AGE_KEY)가 없음. 셋업에서 동기화를 켜면 만들어짐' }
+    if (-not $key) { Stop-Sync '이 PC 의 age 키(aisecrets/KS_AGE_KEY)가 없음. 셋업에서 동기화를 켜면 만들어짐' }
     $identity = $key.Password.Trim()
     $key.Password = $null
     $pub = (Invoke-Native 'age-keygen' @('-y') ($identity + "`n")).Out.Trim()
@@ -178,7 +178,7 @@ function Invoke-Merge([string]$Dir, [string]$NewBase) {
             }
         } else {
             if ($L) {
-                [void][KsCred]::Delete($script:KsPrefix + $n)
+                [void](Remove-KsItem $n)
                 $log.Add("삭제 받음 $n")
             }
             $deleted[$n] = if ($remote.deleted.ContainsKey($n)) { $remote.deleted[$n] } else { $now }

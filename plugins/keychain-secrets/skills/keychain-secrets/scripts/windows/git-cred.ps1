@@ -1,4 +1,4 @@
-﻿# git 자격 증명 도우미. git 이 요청할 때 자격 증명 관리자의 env/<NAME> 항목에서 사용자 이름 · 토큰을 꺼내 준다.
+﻿# git 자격 증명 도우미. git 이 요청할 때 자격 증명 관리자의 aisecrets/<NAME> 항목(옮기기 전 env/<NAME> 포함)에서 사용자 이름 · 토큰을 꺼내 준다.
 # 동기화 저장소의 .git/config 에 sync.ps1 이 등록한다:
 #   helper = "!powershell.exe -NoProfile -ExecutionPolicy Bypass -File '<이 파일>' <NAME>"
 # git 이 맨 끝에 동작(get · store · erase)을 붙여 호출한다. get 에만 응답하고 나머지는 무시한다

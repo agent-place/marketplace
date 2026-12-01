@@ -2,7 +2,7 @@
 #   - 설정 파일(비밀 없음): %APPDATA%\keychain-secrets\config.json
 #   - 셸 연동: PowerShell 프로필($PROFILE)의 표시 블록(>>> keychain-secrets >>> ~ <<< keychain-secrets <<<)에 로드 줄을 넣거나 뺌.
 #     표시 블록 밖에 직접 넣은 로드 줄은 건드리지 않고, 그 줄이 있으면 블록을 또 넣지 않음
-#   - 동기화를 켜고 age 가 있으면 이 PC 의 age 키를 만들어 비밀 키는 자격 증명 env/KS_AGE_KEY 에, 공개 키는 설정 파일에 둠
+#   - 동기화를 켜고 age 가 있으면 이 PC 의 age 키를 만들어 비밀 키는 자격 증명 aisecrets/KS_AGE_KEY 에, 공개 키는 설정 파일에 둠
 # 사용: powershell -NoProfile -ExecutionPolicy Bypass -File settings.ps1
 #   창 없이 적용만 할 때: -Json '<설정 JSON>'
 # 출력: 적용한 설정 요약. 비밀 키는 출력하지 않는다. 취소하면 종료 코드 1
@@ -172,7 +172,7 @@ if ($Json) {
         [System.Windows.Forms.Cursor]::Current = [System.Windows.Forms.Cursors]::Default
     })
     $credentialTip = New-Object System.Windows.Forms.ToolTip
-    $credentialTip.SetToolTip($credential, "$noCredential 이면 비움. 입력하면 env/ 항목을 걸러 보여 줌")
+    $credentialTip.SetToolTip($credential, "$noCredential 이면 비움. 입력하면 aisecrets/ 항목을 걸러 보여 줌")
     Add-Row 'git 인증 항목' $credential { param($m) $m -eq 'git' }
 
     # 동기화 폴더: 감지한 구글 드라이브 · iCloud 폴더를 목록으로 두고 직접 입력 · 찾기도 됨

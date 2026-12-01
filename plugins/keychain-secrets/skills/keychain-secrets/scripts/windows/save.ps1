@@ -1,10 +1,11 @@
-﻿# 입력창을 띄워 자격 증명 관리자의 env/<NAME> 항목을 저장한다. 같은 이름이 있으면 그 값으로 창을 채우고 덮어쓴다.
-# 사용: powershell -NoProfile -ExecutionPolicy Bypass -File save.ps1 [env/NAME] [사용자 이름] [웹사이트] [메모]
+﻿# 입력창을 띄워 자격 증명 관리자의 aisecrets/<NAME> 항목을 저장한다. 같은 이름이 있으면 그 값으로 창을 채우고 덮어쓴다.
+# 예전 접두어 env/<NAME> 항목이 있으면 그 값으로 채우고, 저장한 뒤 지운다(aisecrets/ 로 옮겨짐)
+# 사용: powershell -NoProfile -ExecutionPolicy Bypass -File save.ps1 [aisecrets/NAME] [사용자 이름] [웹사이트] [메모] (env/NAME 도 받음)
 #   인자가 비면 기존 항목 값으로 채움
 # 입력창 상단 오른쪽 톱니바퀴 버튼을 누르면 셋업 창(settings.ps1)을 띄운 뒤, 입력하던 제목 · 사용자 이름 · 웹사이트 · 메모로
 # 입력창을 다시 연다. 암호는 넘기지 않으므로 다시 입력한다
 # 출력: 저장한 제목 · 사용자 이름 · 웹사이트 · 메모와 암호 길이. 암호는 출력하지 않는다. 취소하면 종료 코드 1
-param([string]$Title = 'env/', [string]$User = '', [string]$Site = '', [string]$Memo = '')
+param([string]$Title = 'aisecrets/', [string]$User = '', [string]$Site = '', [string]$Memo = '')
 
 . (Join-Path $PSScriptRoot 'kc.ps1')
 [Console]::OutputEncoding = [Text.Encoding]::UTF8
@@ -14,8 +15,9 @@ Add-Type -AssemblyName System.Drawing
 
 # 기존 항목이 있으면 비어 있는 제안값을 그 속성으로 채움
 $existing = $null
-if ($Title.StartsWith('env/') -and $Title.Length -gt 4) {
-    $existing = Get-KsItem $Title.Substring(4)
+if ($Title.StartsWith('env/')) { $Title = 'aisecrets/' + $Title.Substring(4) }
+if ($Title.StartsWith('aisecrets/') -and $Title.Length -gt 10) {
+    $existing = Get-KsItem $Title.Substring(10)
 }
 if ($existing) {
     if (-not $User) { $User = $existing.User }
@@ -50,7 +52,7 @@ function Show-SaveForm([string]$Title, [string]$User, [string]$Site, [string]$Me
     [void]$header.ColumnStyles.Add((New-Object System.Windows.Forms.ColumnStyle([System.Windows.Forms.SizeType]::Percent, 100)))
     [void]$header.ColumnStyles.Add((New-Object System.Windows.Forms.ColumnStyle([System.Windows.Forms.SizeType]::AutoSize)))
     $hint = New-Object System.Windows.Forms.Label
-    $hint.Text = '제목은 env/ 로 시작 (env/ 뒤는 영문 대문자 · 숫자 · _)'
+    $hint.Text = '제목은 aisecrets/ 로 시작 (aisecrets/ 뒤는 영문 대문자 · 숫자 · _)'
     $hint.AutoSize = $true
     $hint.Anchor = 'Left'
     $setup = New-Object System.Windows.Forms.Button
@@ -126,7 +128,7 @@ while ($true) {
     $r = Show-SaveForm $Title $User $Site $Memo
     if ($r.Result -ne 'Retry') { break }
     # 셋업 버튼: 암호는 버리고 나머지로 셋업 뒤 입력창을 다시 엶. 셋업을 취소해도 입력창으로 돌아옴
-    $Title = $(if ($r.Title) { $r.Title } else { 'env/' })
+    $Title = $(if ($r.Title) { $r.Title } else { 'aisecrets/' })
     $User = $r.User
     $Site = $r.Site
     $Memo = $r.Memo
@@ -144,12 +146,13 @@ $site = $r.Site
 $memo = $r.Memo
 $r.Password = $null
 
-if ($title -cnotmatch '^env/[A-Z0-9_]+$') {
+if ($title.StartsWith('env/')) { $title = 'aisecrets/' + $title.Substring(4) }
+if ($title -cnotmatch '^aisecrets/[A-Z0-9_]+$') {
     $pw = $null
-    "제목 규칙에 맞지 않음: $title (env/ 뒤 영문 대문자 · 숫자 · _)"
+    "제목 규칙에 맞지 않음: $title (aisecrets/ 뒤 영문 대문자 · 숫자 · _)"
     exit 1
 }
-$name = $title.Substring(4)
+$name = $title.Substring(10)
 try {
     Save-KsItem $name $user $pw $site $memo
 } catch {

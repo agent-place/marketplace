@@ -1,6 +1,6 @@
 #!/bin/zsh
-# keychain-secrets 동기화 (macOS). 셋업에서 고른 방식으로 키체인 env/ 항목을 다른 PC 와 맞춘다.
-#   git: ${XDG_CONFIG_HOME:-~/.config}/keychain-secrets/sync-repo 에 저장소 브랜치를 받아 병합 후 올림. 토큰은 셋업에서 고른 env/ 항목
+# keychain-secrets 동기화 (macOS). 셋업에서 고른 방식으로 키체인 aisecrets/ 항목을 다른 PC 와 맞춘다.
+#   git: ${XDG_CONFIG_HOME:-~/.config}/keychain-secrets/sync-repo 에 저장소 브랜치를 받아 병합 후 올림. 토큰은 셋업에서 고른 aisecrets/ 항목
 #   folder: 셋업에서 고른 폴더(구글 드라이브 · iCloud Drive 데스크톱 앱이 동기화)에 바로 씀. 예전 값 gdrive · icloud 도 같게 처리
 # 병합 기준(base)은 올리기에 성공한 뒤에만 갱신한다. 실패한 동기화가 다음 동기화를 되돌리지 않게 하기 위함
 # 사용: sync.sh   (시험용 환경 변수 KS_SYNC_FILTER 는 sync.js 로 넘어감)
@@ -59,9 +59,10 @@ case $method in
     repo=$conf_dir/sync-repo
     git_c=(git -C "$repo")
     if [[ -n $cred ]]; then
-      user=$(osascript -l JavaScript "$dir/kc.js" get "$cred" user) || { print "인증 항목 없음: env/$cred"; exit 1; }
+      user=$(osascript -l JavaScript "$dir/kc.js" get "$cred" user) || { print "인증 항목 없음: aisecrets/$cred"; exit 1; }
+      cred_svc=$(osascript -l JavaScript "$dir/kc.js" svc "$cred")
       # 토큰은 git 이 요청할 때 키체인에서 바로 읽음. 다른 자격 증명 도우미는 쓰지 않음
-      git_c+=(-c credential.helper= -c "credential.helper=!f() { test \"\$1\" = get || exit 0; echo username=$user; echo \"password=\$(security find-generic-password -s env/$cred -w)\"; }; f")
+      git_c+=(-c credential.helper= -c "credential.helper=!f() { test \"\$1\" = get || exit 0; echo username=$user; echo \"password=\$(security find-generic-password -s $cred_svc -w)\"; }; f")
     fi
     if [[ ! -d $repo/.git ]]; then
       mkdir -p "$repo"

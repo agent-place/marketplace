@@ -21,18 +21,31 @@ Windows 의 PowerShell 스크립트는 `powershell.exe -NoProfile -ExecutionPoli
 
 | 칸 | macOS 키체인 | Windows 자격 증명 | 규칙 |
 |---|---|---|---|
-| 제목 | 서비스 이름 · 레이블 | 대상 이름 | `env/<NAME>`. `NAME` 은 영문 대문자 · 숫자 · `_`, 서비스 단위 (예: `env/JIRA`). 이름 하나에 항목 하나 |
+| 제목 | 서비스 이름 · 레이블 | 대상 이름 | `aisecrets/<NAME>`. `NAME` 은 영문 대문자 · 숫자 · `_`, 서비스 단위 (예: `aisecrets/JIRA`). 이름 하나에 항목 하나 |
 | 사용자 이름 | 계정 | 사용자 이름 | 함께 쓰는 로그인 ID. 없으면 OS 사용자 이름 |
 | 암호 | 암호 | 자격 증명 값 | 토큰 · 비밀번호 |
 | 웹사이트 | 일반 속성(`-G`) | 속성 `url` (256바이트 이하) | 값을 보낼 곳. 이 호스트로만 보낸다 |
 | 메모 | 설명(`-j`) | 설명 (256자 이하) | 이 항목을 쓰는 방법 · 제약. 쓰기 전에 읽고 따른다(아래 메모 절). 비밀은 넣지 않는다 |
 
-`env/` 로 시작하는 항목은 등록 없이 모두 환경 변수가 된다. 서비스마다 따로 설정하지 않는다.
+`aisecrets/` 로 시작하는 항목은 등록 없이 모두 환경 변수가 된다. 서비스마다 따로 설정하지 않는다.
 - `<NAME>_USER` = 사용자 이름, `<NAME>_PW` = 암호, `<NAME>_URL` = 웹사이트, `<NAME>_MEMO` = 메모 (웹사이트 · 메모는 있을 때만)
-- 예: `env/JIRA` → `JIRA_USER` · `JIRA_PW`, `env/DEV_MEMBER_DB` → `DEV_MEMBER_DB_USER` · `DEV_MEMBER_DB_PW` · `DEV_MEMBER_DB_URL`
+- 예: `aisecrets/JIRA` → `JIRA_USER` · `JIRA_PW`, `aisecrets/DEV_MEMBER_DB` → `DEV_MEMBER_DB_USER` · `DEV_MEMBER_DB_PW` · `DEV_MEMBER_DB_URL`
 - 셸 시작 때 등록: macOS 는 `~/.zshrc` 의 로드 줄이 `scripts/load-env.zsh` 를, Windows 는 PowerShell 프로필의 로드 줄이 `scripts/windows/load-env.ps1` 을 불러온다 (README 의 "환경 변수 자동 등록")
 
 값(암호)은 출력 · 파일 저장 · 로그 · 대화에 남기지 않는다. 확인이 필요하면 길이나 종료 코드만 본다.
+
+## 예전 접두어 env/ 옮기기
+1.3.0 부터 접두어가 `env/` 에서 `aisecrets/` 로 바뀌었다. 예전 `env/<NAME>` 항목도 그대로 읽히므로(같은 이름이면 `aisecrets/` 우선) 옮기기 전에도 동작한다.
+"옮겨줘", "env/ 항목 정리해줘" 같은 요청에 실행한다. 먼저 `--dry-run`(Windows `-DryRun`)으로 대상을 보여 준 뒤 옮긴다.
+```bash
+$D/migrate.sh --dry-run                        # macOS: 옮길 대상만
+$D/migrate.sh                                  # macOS: 옮기기
+$PS $D/windows/kc.ps1 migrate -DryRun          # Windows: 옮길 대상만
+$PS $D/windows/kc.ps1 migrate                  # Windows: 옮기기
+```
+- 새 항목 저장을 확인한 뒤에만 `env/` 항목을 지운다. `aisecrets/` 에 같은 이름이 있고 값이 다르면 건드리지 않고 알린다
+- 저장 · 이름 변경 · 삭제 · 동기화도 그 항목의 `env/` 쪽을 함께 정리한다(저장하면 `aisecrets/` 로 옮겨짐)
+- 동기화 파일(`secrets.json.age`)은 접두어를 뺀 이름을 쓰므로 형식이 그대로다. 다만 1.2.0 이하 PC 는 `env/` 로 다시 쓰므로, 모든 PC 를 1.3.0 으로 올린 뒤 각 PC 에서 옮긴다
 
 ## 셋업
 "셋업해줘", "동기화 설정" 같은 요청에 셋업 창을 띄운다. 비밀 값은 받지 않는다. timeout 을 넉넉히(300000) 준다.
@@ -45,11 +58,11 @@ $PS $D/windows/settings.ps1          # Windows
     - 로드 줄이 이미 있으면(표시 블록이든 직접 넣은 줄이든) 창에서 체크된 채로 열린다
     - 표시 블록 밖에 직접 넣은 로드 줄은 건드리지 않고, 그 줄이 있으면 블록을 또 넣지 않는다. 끄려면 그 줄은 직접 지운다
 - 동기화 방식: 사용 안 함 · 비공개 git · 폴더 동기화. 고른 방식에 맞는 입력칸만 보인다
-    - git: 저장소 · 브랜치 · 인증 항목(토큰이 든 env/ 항목). 인증 항목 칸은 입력하면 이름에 그 글자가 든 항목만 목록에 남는다(대소문자 무시). 목록에 없는 이름이면 저장하지 않고 다시 묻는다
+    - git: 저장소 · 브랜치 · 인증 항목(토큰이 든 aisecrets/ 항목). 인증 항목 칸은 입력하면 이름에 그 글자가 든 항목만 목록에 남는다(대소문자 무시). 목록에 없는 이름이면 저장하지 않고 다시 묻는다
     - 폴더 동기화: 구글 드라이브 · iCloud Drive 데스크톱 앱이 만든 로컬 폴더. 감지한 폴더가 목록에 나오고 직접 입력도 된다. 예전 설정 값 `gdrive` · `icloud` 는 폴더 동기화로 읽는다
 - 자동 동기화: 저장 · 이름 변경 · 삭제할 때 자동으로 올릴지 (동기화를 켰을 때만 보인다)
 - age 가 없으면 동기화를 고를 때만 창 위에 설치 안내가 나온다
-- 동기화를 켜면 이 PC 의 age 키를 만든다. 비밀 키는 `env/KS_AGE_KEY`, 공개 키는 설정 파일에 둔다. age 가 없으면 설치 명령을 안내한다
+- 동기화를 켜면 이 PC 의 age 키를 만든다. 비밀 키는 `aisecrets/KS_AGE_KEY`, 공개 키는 설정 파일에 둔다. age 가 없으면 설치 명령을 안내한다
 - 설정 파일(비밀 없음): macOS `~/.config/keychain-secrets/config.json`, Windows `%APPDATA%\keychain-secrets\config.json`
 - `KS_` 로 시작하는 이름은 스킬 내부용이다. 환경 변수 · 동기화 대상이 아니고, 사용자 항목 이름으로 쓰지 않는다
 
@@ -111,14 +124,14 @@ $PS $D/windows/kc.ps1 list                   # Windows
   모르면 빈 문자열로 둔다. 같은 이름이 있으면 빈 제안값을 기존 값으로 채운다. 사용자가 창에서 고칠 수 있다.
   사용자가 입력할 때까지 기다리므로 timeout 을 넉넉히(300000) 준다
   ```bash
-  $D/save.sh env/JIRA user@example.com https://example.atlassian.net "Jira Cloud API. 인증: Basic. 범위: ..."           # macOS
-  $PS $D/windows/save.ps1 env/JIRA user@example.com https://example.atlassian.net "Jira Cloud API. 인증: Basic. 범위: ..."  # Windows
+  $D/save.sh aisecrets/JIRA user@example.com https://example.atlassian.net "Jira Cloud API. 인증: Basic. 범위: ..."           # macOS
+  $PS $D/windows/save.ps1 aisecrets/JIRA user@example.com https://example.atlassian.net "Jira Cloud API. 인증: Basic. 범위: ..."  # Windows
   ```
 - 출력은 저장한 칸 값과 암호 길이. 취소하면 종료 코드 1. 사용자 이름을 바꿔 저장해도 이름당 항목은 하나만 남는다
 - macOS 는 `"` · `\` 가 들어간 칸을 저장하지 않는다. 빈 사용자 이름 · 암호는 두 OS 모두 저장하지 않는다
 - 입력창을 쓸 수 없을 때(SSH 등, macOS)는 터미널에서 직접 실행할 명령을 준다. `-w` 를 마지막에 두면 값을 보이지 않게 두 번 입력받는다
   ```bash
-  security add-generic-password -U -a <사용자 이름> -s env/NAME -l env/NAME -G <웹사이트> -j "<메모>" -w
+  security add-generic-password -U -a <사용자 이름> -s aisecrets/NAME -l aisecrets/NAME -G <웹사이트> -j "<메모>" -w
   ```
 - 암호 앱 · 키체인 접근 앱 · 자격 증명 관리자의 새 항목 창은 명령으로 값을 채워 열 수 없다. 앱에서 직접 만들려면 위 표대로 넣게 안내한다.
   macOS 키체인 접근 앱에서 만든 항목은 처음 읽을 때 허용 창이 한 번 뜨며 "항상 허용"을 누르게 한다

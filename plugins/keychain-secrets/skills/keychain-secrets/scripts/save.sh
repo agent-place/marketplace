@@ -1,18 +1,20 @@
 #!/bin/zsh
-# 입력창(prompt.js)을 띄워 키체인 env/<NAME> 항목을 저장한다. 같은 이름이 있으면 그 값으로 창을 채우고 덮어쓴다.
-# 사용: save.sh [env/NAME] [사용자 이름] [웹사이트] [메모]   (인자가 비면 기존 항목 값으로 채움)
+# 입력창(prompt.js)을 띄워 키체인 aisecrets/<NAME> 항목을 저장한다. 같은 이름이 있으면 그 값으로 창을 채우고 덮어쓴다.
+# 예전 접두어 env/<NAME> 항목이 있으면 그 값으로 채우고, 저장한 뒤 지운다(그 항목은 aisecrets/ 로 옮겨짐)
+# 사용: save.sh [aisecrets/NAME] [사용자 이름] [웹사이트] [메모]   (인자가 비면 기존 항목 값으로 채움. env/NAME 도 받음)
 # 출력: 저장한 제목 · 사용자 이름 · 웹사이트 · 메모와 암호 길이. 암호는 출력하지 않는다
 set -u
 dir=${0:A:h}
 source "$dir/autosync.zsh"
-title=${1:-env/}
-name=${title#env/}
+title=${1:-aisecrets/}
+[[ $title == env/* ]] && title=aisecrets/${title#env/}
+name=${title#aisecrets/}
 
 # 기존 항목이 있으면 비어 있는 제안값을 그 속성으로 채움
 user=${2:-}
 site=${3:-}
 memo=${4:-}
-if [[ -n $name ]] && security find-generic-password -s "env/$name" > /dev/null 2>&1; then
+if [[ -n $name ]] && osascript -l JavaScript "$dir/kc.js" svc "$name" > /dev/null 2>&1; then
   [[ -z $user ]] && user=$(osascript -l JavaScript "$dir/kc.js" get "$name" user)
   [[ -z $site ]] && site=$(osascript -l JavaScript "$dir/kc.js" get "$name" site)
   [[ -z $memo ]] && memo=$(osascript -l JavaScript "$dir/kc.js" get "$name" memo)
@@ -24,7 +26,7 @@ while true; do
   rc=$?
   (( rc == 3 )) || break
   lines=("${(@f)out}")
-  title=${lines[1]:-env/}
+  title=${lines[1]:-aisecrets/}
   user=${lines[2]:-}
   site=${lines[3]:-}
   memo=${lines[4]:-}
@@ -41,9 +43,10 @@ memo=${lines[4]:-}
 pw=${lines[5]:-}
 unset lines
 
-if [[ ! $title =~ '^env/[A-Z0-9_]+$' ]]; then
+[[ $title == env/* ]] && title=aisecrets/${title#env/}
+if [[ ! $title =~ '^aisecrets/[A-Z0-9_]+$' ]]; then
   unset pw
-  print "제목 규칙에 맞지 않음: $title (env/ 뒤 영문 대문자 · 숫자 · _)"
+  print "제목 규칙에 맞지 않음: $title (aisecrets/ 뒤 영문 대문자 · 숫자 · _)"
   exit 1
 fi
 if [[ -z $user || -z $pw ]]; then
@@ -58,7 +61,8 @@ if [[ "$title$user$site$memo$pw" == *[\"\\]* ]]; then
   exit 1
 fi
 
-old_user=$(osascript -l JavaScript "$dir/kc.js" get "${title#env/}" user 2>/dev/null)
+# 같은 aisecrets/ 이름의 예전 사용자 이름(사용자 이름을 바꿔 저장하면 예전 항목을 지움)
+old_user=$(security find-generic-password -s "$title" 2>/dev/null | sed -n 's/^ *"acct"<blob>="\(.*\)"$/\1/p')
 cmd="add-generic-password -U -a \"$user\" -s \"$title\" -l \"$title\""
 [[ -n $site ]] && cmd+=" -G \"$site\""
 [[ -n $memo ]] && cmd+=" -j \"$memo\""
@@ -73,6 +77,8 @@ fi
 if [[ -n $old_user && $old_user != "$user" ]]; then
   security delete-generic-password -a "$old_user" -s "$title" > /dev/null 2>&1
 fi
+# 예전 접두어 env/ 에 같은 이름이 남아 있으면 지움 (aisecrets/ 로 옮겨짐)
+security delete-generic-password -s "env/${title#aisecrets/}" > /dev/null 2>&1
 print "제목: $title"
 print "사용자 이름: $user"
 print "웹사이트: $site"

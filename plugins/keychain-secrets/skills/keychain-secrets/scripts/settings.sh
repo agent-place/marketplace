@@ -2,7 +2,7 @@
 # keychain-secrets 셋업 (macOS). 셋업 창(setup.js)을 띄워 고른 내용을 적용한다.
 #   - 설정 파일(비밀 없음): ${XDG_CONFIG_HOME:-~/.config}/keychain-secrets/config.json
 #   - 셸 연동: ~/.zshrc 의 표시 블록(>>> keychain-secrets >>> ~ <<< keychain-secrets <<<)에 로드 줄을 넣거나 뺌
-#   - 동기화를 켜고 age 가 있으면 이 PC 의 age 키를 만들어 비밀 키는 키체인 env/KS_AGE_KEY 에, 공개 키는 설정 파일에 둠
+#   - 동기화를 켜고 age 가 있으면 이 PC 의 age 키를 만들어 비밀 키는 키체인 aisecrets/KS_AGE_KEY 에, 공개 키는 설정 파일에 둠
 # 사용: settings.sh   (창 없이 적용만 할 때: KS_SETUP_JSON='<설정 JSON>' settings.sh)
 # 출력: 적용한 설정 요약. 비밀 키는 출력하지 않는다. 취소하면 종료 코드 1
 set -u
@@ -64,14 +64,14 @@ age_note='필요 없음'
 if [[ $method != none && -n $method ]]; then
   if ! command -v age-keygen > /dev/null; then
     age_note='age 미설치. brew install age 후 셋업을 다시 실행'
-  elif security find-generic-password -s env/KS_AGE_KEY > /dev/null 2>&1; then
+  elif security find-generic-password -s aisecrets/KS_AGE_KEY > /dev/null 2>&1 || security find-generic-password -s env/KS_AGE_KEY > /dev/null 2>&1; then
     age_note='이 PC 의 키 있음'
   else
     secret=$(age-keygen 2>/dev/null | grep '^AGE-SECRET-KEY-')
     pub=$(print -r -- "$secret" | age-keygen -y 2>/dev/null)
-    print -r -- "add-generic-password -U -a \"$(hostname -s)\" -s \"env/KS_AGE_KEY\" -l \"env/KS_AGE_KEY\" -j \"keychain-secrets 동기화용 age 비밀 키. 환경 변수 · 동기화 대상 아님\" -w \"$secret\"" | security -i > /dev/null
+    print -r -- "add-generic-password -U -a \"$(hostname -s)\" -s \"aisecrets/KS_AGE_KEY\" -l \"aisecrets/KS_AGE_KEY\" -j \"keychain-secrets 동기화용 age 비밀 키. 환경 변수 · 동기화 대상 아님\" -w \"$secret\"" | security -i > /dev/null
     unset secret
-    if security find-generic-password -s env/KS_AGE_KEY > /dev/null 2>&1; then
+    if security find-generic-password -s aisecrets/KS_AGE_KEY > /dev/null 2>&1; then
       merged=$(json_merge "$merged" "{\"device\": {\"name\": \"$(hostname -s)\", \"agePublicKey\": \"$pub\"}}")
       age_note="이 PC 의 키 생성 ($pub)"
     else

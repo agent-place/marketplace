@@ -18,16 +18,4 @@ Claude Code 에서 마켓플레이스를 한 번 추가한 뒤, 원하는 플러
 
 | 플러그인 | 설명 | 환경 |
 |---|---|---|
-| [keychain-secrets](plugins/keychain-secrets/README.md) | macOS 키체인의 `env/<NAME>` 항목을 환경 변수로 쓰는 비밀 값 관리 | macOS |
-
-## 구조
-
-```
-.claude-plugin/marketplace.json     플러그인 목록
-plugins/<플러그인>/
-├── .claude-plugin/plugin.json
-├── README.md
-└── skills/<스킬>/SKILL.md, scripts/
-```
-
-새 플러그인은 `plugins/` 에 폴더를 추가하고 `marketplace.json` 의 `plugins` 에 한 줄을 등록한다.
+| [keychain-secrets](plugins/keychain-secrets/README.md) (AI시크릿) | macOS 키체인 · Windows 자격 증명 관리자에 비밀 값을 `aisecrets/<NAME>` 항목으로 저장하고 `<NAME>_USER` · `<NAME>_PW` 등 환경 변수로 쓰는 스킬. 입력창 저장, PC 간 암호화 동기화(비공개 git · 폴더), 업데이트 포함 | macOS · Windows (Windows 미검증) |

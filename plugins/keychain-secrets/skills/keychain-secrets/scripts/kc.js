@@ -1,12 +1,17 @@
-// 키체인 env/<NAME> 항목의 속성을 읽는다. 암호(값)는 다루지 않는다. macOS 기본 JXA 만 쓴다(Python 불필요).
+// 키체인 aisecrets/<NAME> 항목의 속성을 읽는다. 암호(값)는 다루지 않는다. macOS 기본 JXA 만 쓴다(Python 불필요).
+// 예전 접두어 env/ 항목도 함께 읽는다(옮기기 전 호환). 같은 이름이 둘 다 있으면 aisecrets/ 를 쓴다
 // 사용:
 //   osascript -l JavaScript kc.js list               이름 · 사용자 이름 · 웹사이트 · 메모를 탭으로 구분해 출력
 //   osascript -l JavaScript kc.js get NAME FIELD     한 항목의 속성 하나 출력 (FIELD: user | site | memo). 항목이 없으면 종료 코드 44
+//   osascript -l JavaScript kc.js svc NAME           그 항목이 실제로 저장된 서비스 이름(aisecrets/NAME 또는 env/NAME). 없으면 종료 코드 44
+//   osascript -l JavaScript kc.js legacy             아직 env/ 로만 있는 항목 이름(옮길 대상)
 // security 는 UTF-8(한글 등) 속성을 0x<hex> "..." 형식으로 출력하므로 hex 를 풀어 읽는다
 ObjC.import('Foundation');
 ObjC.import('stdlib');
 
-const PREFIX = 'env/';
+const PREFIX = 'aisecrets/';
+const LEGACY_PREFIX = 'env/';
+const PREFIXES = [PREFIX, LEGACY_PREFIX];
 // security 출력의 속성 키: acct=계정, svce=서비스, icmt=설명(메모), gena=일반 속성(웹사이트)
 const FIELDS = { user: 'acct', site: 'gena', memo: 'icmt' };
 const ATTR = /^\s*"(\w{4})"<blob>=(?:0x([0-9A-Fa-f]+)\s.*|"(.*)"|<NULL>)\s*$/;
@@ -71,25 +76,44 @@ function parse(text) {
  * @return {string} 출력할 문자열
  */
 function main(argv) {
-  if (argv[0] === 'list') {
-    const rows = new Set();
+  if (argv[0] === 'list' || argv[0] === 'legacy') {
+    // 이름 → 행. aisecrets/ 가 env/ 보다 우선
+    const rows = {};
     parse(exec(['/usr/bin/security', 'dump-keychain']).out).forEach((it) => {
       const svc = it.svce || '';
-      if (svc.startsWith(PREFIX)) {
-        rows.add([svc.slice(PREFIX.length), it.acct || '', it.gena || '', it.icmt || ''].join('\t'));
+      const prefix = PREFIXES.find((p) => svc.startsWith(p));
+      if (!prefix) {
+        return;
       }
+      const name = svc.slice(prefix.length);
+      if (rows[name] && rows[name].prefix === PREFIX) {
+        return;
+      }
+      rows[name] = { prefix, line: [name, it.acct || '', it.gena || '', it.icmt || ''].join('\t') };
     });
-    return Array.from(rows).sort().join('\n');
+    if (argv[0] === 'legacy') {
+      return Object.keys(rows).filter((n) => rows[n].prefix === LEGACY_PREFIX).sort().join('\n');
+    }
+    return Object.keys(rows).sort().map((n) => rows[n].line).join('\n');
   }
-  if (argv[0] === 'get' && argv.length === 3 && FIELDS[argv[2]]) {
-    const res = exec(['/usr/bin/security', 'find-generic-password', '-s', PREFIX + argv[1]]);
-    if (res.code !== 0) {
+  if (argv[0] === 'svc' && argv.length === 2) {
+    const prefix = PREFIXES.find((p) => exec(['/usr/bin/security', 'find-generic-password', '-s', p + argv[1]]).code === 0);
+    if (!prefix) {
       $.exit(44);
     }
-    const items = parse(res.out).filter((it) => Object.keys(it).length > 0);
-    return items.length > 0 ? (items[0][FIELDS[argv[2]]] || '') : '';
+    return prefix + argv[1];
   }
-  console.log('사용: kc.js list | kc.js get NAME user|site|memo');
+  if (argv[0] === 'get' && argv.length === 3 && FIELDS[argv[2]]) {
+    for (const p of PREFIXES) {
+      const res = exec(['/usr/bin/security', 'find-generic-password', '-s', p + argv[1]]);
+      if (res.code === 0) {
+        const items = parse(res.out).filter((it) => Object.keys(it).length > 0);
+        return items.length > 0 ? (items[0][FIELDS[argv[2]]] || '') : '';
+      }
+    }
+    $.exit(44);
+  }
+  console.log('사용: kc.js list | kc.js get NAME user|site|memo | kc.js svc NAME | kc.js legacy');
   $.exit(2);
 }
 
