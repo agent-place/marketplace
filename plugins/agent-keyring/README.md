@@ -50,8 +50,9 @@ Remove-Variable ks
 
 프로필 실행이 막혀 있으면 한 번 실행한다: `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned`
 
-## 2.1.0 으로 올릴 때
+## 2.1.x 로 올릴 때
 
+- 2.1.1 부터 명령 하나에만 값을 넣어 실행하는 스크립트의 이름이 `with-env` 에서 `with-keyring` 으로 바뀌었다(`with-keyring.sh` · `windows/with-keyring.ps1`). 예전 이름으로 직접 호출하던 곳은 고친다
 - Windows 는 암호를 UTF-8 로 저장하도록 바뀌었다(2.0.0 이하는 UTF-16). 2.0.0 이하는 새로 저장한 값을 깨진 값으로 읽고, 동기화하면 그 값을 다른 PC 에 올린다. **Windows PC 는 모두 함께 올린다**
 - 기존 항목은 그대로 읽힌다. 다시 저장하거나 옮기기(migrate)를 하면 UTF-8 로 바뀐다
 - 동기화 파일에 리비전 정보(`rev` · `id` · `history`)가 들어간다. 2.0.0 이하 PC 가 쓰면 이 정보가 빠져, 다른 PC 는 다음 동기화를 안전 병합으로 처리한다(아래 동기화 절)

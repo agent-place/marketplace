@@ -154,10 +154,10 @@ $PS $D/windows/kc.ps1 list                   # Windows
 - 없으면(로드 줄 적용 전에 시작한 세션 · 방금 추가한 항목) 명령 하나에만 넣는다
   - macOS: 바깥 셸이 먼저 풀지 않게 `sh -c '...'` 를 작은따옴표로 감싼다
     ```bash
-    $D/with-env.sh sh -c 'curl -s -u "$JIRA_USER:$JIRA_PW" "$JIRA_URL/rest/api/3/myself"'
+    $D/with-keyring.sh sh -c 'curl -s -u "$JIRA_USER:$JIRA_PW" "$JIRA_URL/rest/api/3/myself"'
     ```
   - Windows Git Bash: export 줄을 eval 로만 받는다. 출력을 화면 · 파일로 보내지 않는다
-    (Windows PowerShell 5.1 은 외부 명령 인자의 큰따옴표를 깨뜨려 with-env.ps1 에 `sh -c '..."..."'` 를 넘기지 않는다)
+    (Windows PowerShell 5.1 은 외부 명령 인자의 큰따옴표를 깨뜨려 with-keyring.ps1 에 `sh -c '..."..."'` 를 넘기지 않는다)
     ```bash
     eval "$($PS $D/windows/export-env.ps1)"; curl -s -u "$JIRA_USER:$JIRA_PW" "$JIRA_URL/rest/api/3/myself"
     ```

@@ -4,7 +4,7 @@
 #   암호가 자격 증명 값 한도(2,560바이트)를 넘으면 keyring/<NAME>~2 · ~3 … 에 나눠 담는다(조각이 꽉 찼을 때만 다음 조각을 찾음),
 #   웹사이트 = 속성 "url"(UTF-8, 256바이트 이하), 메모 = 설명(256자 이하)
 # 사용:
-#   . kc.ps1                                 함수만 불러옴 (load-env.ps1 · save.ps1 · with-env.ps1 이 사용)
+#   . kc.ps1                                 함수만 불러옴 (load-env.ps1 · save.ps1 · with-keyring.ps1 이 사용)
 #   powershell -File kc.ps1 list             이름 · 사용자 이름 · 웹사이트 · 메모를 탭으로 구분해 출력 (암호 제외)
 #   powershell -File kc.ps1 get NAME FIELD   속성 하나 출력 (FIELD: user | site | memo). 항목이 없으면 종료 코드 44
 #   powershell -File kc.ps1 rename OLD NEW   이름만 변경. 새 이름이 있으면 종료 코드 1
