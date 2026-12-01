@@ -9,7 +9,7 @@ Claude Code 에서 마켓플레이스를 한 번 추가한 뒤, 원하는 플러
 
 ```
 /plugin marketplace add agent-place/marketplace
-/plugin install keychain-secrets@agent-place
+/plugin install agent-keyring@agent-place
 ```
 
 업데이트는 `/plugin` 메뉴의 Marketplaces 에서 받는다.
@@ -18,4 +18,6 @@ Claude Code 에서 마켓플레이스를 한 번 추가한 뒤, 원하는 플러
 
 | 플러그인 | 설명 | 환경 |
 |---|---|---|
-| [keychain-secrets](plugins/keychain-secrets/README.md) (AI시크릿) | macOS 키체인 · Windows 자격 증명 관리자에 비밀 값을 `aisecrets/<NAME>` 항목으로 저장하고 `<NAME>_USER` · `<NAME>_PW` 등 환경 변수로 쓰는 스킬. 입력창 저장, PC 간 암호화 동기화(비공개 git · 폴더), 업데이트 포함 | macOS · Windows (Windows 미검증) |
+| [agent-keyring](plugins/agent-keyring/README.md) (에이전트 키링) | macOS 키체인 · Windows 자격 증명 관리자에 비밀 값을 `keyring/<NAME>` 항목으로 저장하고 `<NAME>_USER` · `<NAME>_PW` 등 환경 변수로 쓰는 스킬. 입력창 저장, PC 간 암호화 동기화(비공개 git · 폴더), 업데이트 포함 | macOS · Windows (Windows 미검증) |
+
+`agent-keyring` 은 2.0.0 에서 `keychain-secrets` 의 이름을 바꾼 것이다. 옮기는 방법은 [플러그인 README](plugins/agent-keyring/README.md) 참고.
