@@ -18,7 +18,20 @@ if [[ -n $name ]] && security find-generic-password -s "env/$name" > /dev/null 2
   [[ -z $memo ]] && memo=$(osascript -l JavaScript "$dir/kc.js" get "$name" memo)
 fi
 
-out=$(osascript -l JavaScript "$dir/prompt.js" "$title" "$user" "$site" "$memo" 2>/dev/null) || { print "취소됨"; exit 1; }
+# 입력창 상단 셋업 버튼(종료 코드 3)을 누르면 셋업 창을 띄운 뒤, 넘겨받은 제목 · 사용자 이름 · 웹사이트 · 메모로 입력창을 다시 연다
+while true; do
+  out=$(osascript -l JavaScript "$dir/prompt.js" "$title" "$user" "$site" "$memo" 2>/dev/null)
+  rc=$?
+  (( rc == 3 )) || break
+  lines=("${(@f)out}")
+  title=${lines[1]:-env/}
+  user=${lines[2]:-}
+  site=${lines[3]:-}
+  memo=${lines[4]:-}
+  unset out lines
+  "$dir/settings.sh"
+done
+(( rc == 0 )) || { unset out; print "취소됨"; exit 1; }
 lines=("${(@f)out}")
 unset out
 title=${lines[1]:-}

@@ -2,6 +2,7 @@
 // 사용: osascript -l JavaScript prompt.js [제목] [사용자 이름] [웹사이트] [메모]
 // 저장을 누르면 stdout 에 제목 · 사용자 이름 · 웹사이트 · 메모 · 암호를 한 줄씩 쓰고 종료 코드 0.
 // 암호를 마지막 줄에 두어 앞 칸에 무엇이 들어가도 암호 줄 위치가 바뀌지 않게 함. 취소하면 출력 없이 종료 코드 1
+// 상단 톱니바퀴 버튼(셋업)을 누르면 제목 · 사용자 이름 · 웹사이트 · 메모만 한 줄씩 쓰고 종료 코드 3. 암호는 쓰지 않는다
 ObjC.import('Cocoa');
 ObjC.import('stdlib');
 
@@ -31,7 +32,26 @@ function run(argv) {
   const labelWidth = 90;
   const inputWidth = 300;
   const row = 30;
-  const view = $.NSView.alloc.initWithFrame($.NSMakeRect(0, 0, labelWidth + inputWidth, row * fields.length));
+  const header = 28;
+  const view = $.NSView.alloc.initWithFrame($.NSMakeRect(0, 0, labelWidth + inputWidth, row * fields.length + header));
+
+  // 상단 오른쪽 셋업 버튼. 누르면 창을 닫고 종료 코드 3 으로 알려 save.sh 가 셋업 창을 띄운 뒤 이 창을 다시 연다
+  const SETUP_RESPONSE = 1100;
+  ObjC.registerSubclass({
+    name: 'KSPromptController',
+    methods: {
+      'openSetup:': { types: ['void', ['id']], implementation: () => app.stopModalWithCode(SETUP_RESPONSE) },
+    },
+  });
+  const controller = $.KSPromptController.alloc.init;
+  const gear = $.NSImage.imageWithSystemSymbolNameAccessibilityDescription('gearshape', '셋업');
+  const setupButton = gear && !gear.isNil()
+    ? $.NSButton.buttonWithImageTargetAction(gear, controller, 'openSetup:')
+    : $.NSButton.buttonWithTitleTargetAction('셋업', controller, 'openSetup:');
+  setupButton.bezelStyle = $.NSBezelStyleRecessed;
+  setupButton.toolTip = '셋업 (셸 연동 · 동기화 방식)';
+  setupButton.frame = $.NSMakeRect(labelWidth + inputWidth - 30, row * fields.length + 2, 28, 24);
+  view.addSubview(setupButton);
 
   const inputs = fields.map((f, i) => {
     const top = row * (fields.length - 1 - i);
@@ -53,13 +73,20 @@ function run(argv) {
 
   app.activateIgnoringOtherApps(true);
   const answer = alert.runModal;
-  if (answer !== $.NSAlertFirstButtonReturn) {
-    $.exit(1);
-  }
   const out = [];
   fields.forEach((f, i) => {
     out[f.out] = inputs[i].stringValue.js.replace(/[\r\n]+/g, ' ');
   });
+  // runModal 이 JXA 에서 문자열로 올 수 있어 숫자로 바꿔 비교
+  if (Number(answer) === SETUP_RESPONSE) {
+    // 암호(out 4)는 버리고 나머지만 넘김
+    const keep = out.slice(0, 4).join('\n');
+    $.NSFileHandle.fileHandleWithStandardOutput.writeData($(keep + '\n').dataUsingEncoding($.NSUTF8StringEncoding));
+    $.exit(3);
+  }
+  if (answer !== $.NSAlertFirstButtonReturn) {
+    $.exit(1);
+  }
   return out.join('\n');
 }
 

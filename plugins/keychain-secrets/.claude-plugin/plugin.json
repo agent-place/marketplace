@@ -1,7 +1,7 @@
 {
   "name": "keychain-secrets",
   "displayName": "Keychain Secrets",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "description": "macOS 키체인 · Windows 자격 증명 관리자의 env/<NAME> 항목을 <NAME>_USER · <NAME>_PW · <NAME>_URL · <NAME>_MEMO 환경 변수로 쓰는 비밀 값 관리 스킬. 비밀 값은 대화로 받지 않고 입력창으로 받으며, 출력 · 파일 저장하지 않는다. PC 간 동기화와 업데이트 기능 포함.",
   "author": {
     "name": "agent-place"

@@ -1,6 +1,8 @@
 ﻿# 입력창을 띄워 자격 증명 관리자의 env/<NAME> 항목을 저장한다. 같은 이름이 있으면 그 값으로 창을 채우고 덮어쓴다.
 # 사용: powershell -NoProfile -ExecutionPolicy Bypass -File save.ps1 [env/NAME] [사용자 이름] [웹사이트] [메모]
 #   인자가 비면 기존 항목 값으로 채움
+# 입력창 상단 오른쪽 톱니바퀴 버튼을 누르면 셋업 창(settings.ps1)을 띄운 뒤, 입력하던 제목 · 사용자 이름 · 웹사이트 · 메모로
+# 입력창을 다시 연다. 암호는 넘기지 않으므로 다시 입력한다
 # 출력: 저장한 제목 · 사용자 이름 · 웹사이트 · 메모와 암호 길이. 암호는 출력하지 않는다. 취소하면 종료 코드 1
 param([string]$Title = 'env/', [string]$User = '', [string]$Site = '', [string]$Memo = '')
 
@@ -21,84 +23,126 @@ if ($existing) {
     if (-not $Memo) { $Memo = $existing.Memo }
 }
 
-$form = New-Object System.Windows.Forms.Form
-$form.Text = '키체인 저장'
-$form.StartPosition = 'CenterScreen'
-$form.FormBorderStyle = 'FixedDialog'
-$form.MaximizeBox = $false
-$form.MinimizeBox = $false
-$form.TopMost = $true
-$form.AutoSize = $true
-$form.AutoSizeMode = 'GrowAndShrink'
-$form.Padding = New-Object System.Windows.Forms.Padding(12)
+# 입력창을 띄우고 결과를 돌려줌. Result 는 OK(저장) · Cancel(취소) · Retry(셋업 버튼)
+function Show-SaveForm([string]$Title, [string]$User, [string]$Site, [string]$Memo) {
+    $form = New-Object System.Windows.Forms.Form
+    $form.Text = '키체인 저장'
+    $form.StartPosition = 'CenterScreen'
+    $form.FormBorderStyle = 'FixedDialog'
+    $form.MaximizeBox = $false
+    $form.MinimizeBox = $false
+    $form.TopMost = $true
+    $form.AutoSize = $true
+    $form.AutoSizeMode = 'GrowAndShrink'
+    $form.Padding = New-Object System.Windows.Forms.Padding(12)
 
-$layout = New-Object System.Windows.Forms.TableLayoutPanel
-$layout.ColumnCount = 2
-$layout.AutoSize = $true
-$layout.Dock = 'Fill'
+    $layout = New-Object System.Windows.Forms.TableLayoutPanel
+    $layout.ColumnCount = 2
+    $layout.AutoSize = $true
+    $layout.Dock = 'Fill'
 
-$hint = New-Object System.Windows.Forms.Label
-$hint.Text = '제목은 env/ 로 시작 (env/ 뒤는 영문 대문자 · 숫자 · _)'
-$hint.AutoSize = $true
-$hint.Margin = New-Object System.Windows.Forms.Padding(0, 0, 0, 8)
-$layout.Controls.Add($hint, 0, 0)
-$layout.SetColumnSpan($hint, 2)
+    # 상단: 왼쪽 안내, 오른쪽 셋업 버튼
+    $header = New-Object System.Windows.Forms.TableLayoutPanel
+    $header.ColumnCount = 2
+    $header.AutoSize = $true
+    $header.Dock = 'Fill'
+    $header.Margin = New-Object System.Windows.Forms.Padding(0, 0, 0, 8)
+    [void]$header.ColumnStyles.Add((New-Object System.Windows.Forms.ColumnStyle([System.Windows.Forms.SizeType]::Percent, 100)))
+    [void]$header.ColumnStyles.Add((New-Object System.Windows.Forms.ColumnStyle([System.Windows.Forms.SizeType]::AutoSize)))
+    $hint = New-Object System.Windows.Forms.Label
+    $hint.Text = '제목은 env/ 로 시작 (env/ 뒤는 영문 대문자 · 숫자 · _)'
+    $hint.AutoSize = $true
+    $hint.Anchor = 'Left'
+    $setup = New-Object System.Windows.Forms.Button
+    $setup.Text = [string][char]0x2699
+    $setup.Font = New-Object System.Drawing.Font('Segoe UI Symbol', 11)
+    $setup.Size = New-Object System.Drawing.Size(32, 28)
+    $setup.Anchor = 'Right'
+    $setup.DialogResult = 'Retry'
+    $tip = New-Object System.Windows.Forms.ToolTip
+    $tip.SetToolTip($setup, '셋업 (셸 연동 · 동기화 방식)')
+    $header.Controls.Add($hint, 0, 0)
+    $header.Controls.Add($setup, 1, 0)
+    $layout.Controls.Add($header, 0, 0)
+    $layout.SetColumnSpan($header, 2)
 
-$fields = [ordered]@{ '제목' = $Title; '사용자 이름' = $User; '암호' = ''; '웹사이트' = $Site; '메모' = $Memo }
-$boxes = @{}
-$row = 1
-foreach ($label in $fields.Keys) {
-    $l = New-Object System.Windows.Forms.Label
-    $l.Text = $label
-    $l.AutoSize = $true
-    $l.Anchor = 'Left'
-    $l.Margin = New-Object System.Windows.Forms.Padding(0, 6, 12, 6)
-    $t = New-Object System.Windows.Forms.TextBox
-    $t.Width = 320
-    $t.Text = $fields[$label]
-    if ($label -eq '암호') { $t.UseSystemPasswordChar = $true }
-    $layout.Controls.Add($l, 0, $row)
-    $layout.Controls.Add($t, 1, $row)
-    $boxes[$label] = $t
-    $row++
+    $fields = [ordered]@{ '제목' = $Title; '사용자 이름' = $User; '암호' = ''; '웹사이트' = $Site; '메모' = $Memo }
+    $boxes = @{}
+    $row = 1
+    foreach ($label in $fields.Keys) {
+        $l = New-Object System.Windows.Forms.Label
+        $l.Text = $label
+        $l.AutoSize = $true
+        $l.Anchor = 'Left'
+        $l.Margin = New-Object System.Windows.Forms.Padding(0, 6, 12, 6)
+        $t = New-Object System.Windows.Forms.TextBox
+        $t.Width = 320
+        $t.Text = $fields[$label]
+        if ($label -eq '암호') { $t.UseSystemPasswordChar = $true }
+        $layout.Controls.Add($l, 0, $row)
+        $layout.Controls.Add($t, 1, $row)
+        $boxes[$label] = $t
+        $row++
+    }
+
+    $buttons = New-Object System.Windows.Forms.FlowLayoutPanel
+    $buttons.FlowDirection = 'RightToLeft'
+    $buttons.AutoSize = $true
+    $buttons.Dock = 'Fill'
+    $save = New-Object System.Windows.Forms.Button
+    $save.Text = '저장'
+    $save.DialogResult = 'OK'
+    $cancel = New-Object System.Windows.Forms.Button
+    $cancel.Text = '취소'
+    $cancel.DialogResult = 'Cancel'
+    $buttons.Controls.Add($save)
+    $buttons.Controls.Add($cancel)
+    $layout.Controls.Add($buttons, 0, $row)
+    $layout.SetColumnSpan($buttons, 2)
+
+    $form.Controls.Add($layout)
+    $form.AcceptButton = $save
+    $form.CancelButton = $cancel
+    # 비어 있는 첫 칸에서 시작. 모두 채워져 있으면 암호 칸
+    $first = @('제목', '사용자 이름', '암호', '웹사이트', '메모') | Where-Object { -not $boxes[$_].Text } | Select-Object -First 1
+    if (-not $first) { $first = '암호' }
+    $form.Add_Shown({ $form.Activate(); $boxes[$first].Focus() })
+
+    $result = [string]$form.ShowDialog()
+    $out = @{
+        Result = $result
+        Title = $boxes['제목'].Text.Trim()
+        User = $boxes['사용자 이름'].Text.Trim()
+        Site = $boxes['웹사이트'].Text.Trim()
+        Memo = ($boxes['메모'].Text -replace '[\r\n]+', ' ').Trim()
+        Password = $(if ($result -eq 'OK') { $boxes['암호'].Text } else { $null })
+    }
+    $boxes['암호'].Text = ''
+    $form.Dispose()
+    return $out
 }
 
-$buttons = New-Object System.Windows.Forms.FlowLayoutPanel
-$buttons.FlowDirection = 'RightToLeft'
-$buttons.AutoSize = $true
-$buttons.Dock = 'Fill'
-$save = New-Object System.Windows.Forms.Button
-$save.Text = '저장'
-$save.DialogResult = 'OK'
-$cancel = New-Object System.Windows.Forms.Button
-$cancel.Text = '취소'
-$cancel.DialogResult = 'Cancel'
-$buttons.Controls.Add($save)
-$buttons.Controls.Add($cancel)
-$layout.Controls.Add($buttons, 0, $row)
-$layout.SetColumnSpan($buttons, 2)
-
-$form.Controls.Add($layout)
-$form.AcceptButton = $save
-$form.CancelButton = $cancel
-# 비어 있는 첫 칸에서 시작. 모두 채워져 있으면 암호 칸
-$first = @('제목', '사용자 이름', '암호', '웹사이트', '메모') | Where-Object { -not $boxes[$_].Text } | Select-Object -First 1
-if (-not $first) { $first = '암호' }
-$form.Add_Shown({ $form.Activate(); $boxes[$first].Focus() })
-
-if ($form.ShowDialog() -ne 'OK') {
-    $form.Dispose()
+while ($true) {
+    $r = Show-SaveForm $Title $User $Site $Memo
+    if ($r.Result -ne 'Retry') { break }
+    # 셋업 버튼: 암호는 버리고 나머지로 셋업 뒤 입력창을 다시 엶. 셋업을 취소해도 입력창으로 돌아옴
+    $Title = $(if ($r.Title) { $r.Title } else { 'env/' })
+    $User = $r.User
+    $Site = $r.Site
+    $Memo = $r.Memo
+    & (Join-Path $PSScriptRoot 'settings.ps1')
+}
+if ($r.Result -ne 'OK') {
     'Cancelled'
     exit 1
 }
 
-$title = $boxes['제목'].Text.Trim()
-$user = $boxes['사용자 이름'].Text.Trim()
-$pw = $boxes['암호'].Text
-$site = $boxes['웹사이트'].Text.Trim()
-$memo = ($boxes['메모'].Text -replace '[\r\n]+', ' ').Trim()
-$boxes['암호'].Text = ''
-$form.Dispose()
+$title = $r.Title
+$user = $r.User
+$pw = $r.Password
+$site = $r.Site
+$memo = $r.Memo
+$r.Password = $null
 
 if ($title -cnotmatch '^env/[A-Z0-9_]+$') {
     $pw = $null

@@ -1,4 +1,4 @@
-# keychain-secrets
+# keychain-secrets (AI시크릿)
 
 비밀 값을 OS 저장소(macOS 키체인 · Windows 자격 증명 관리자)에 `env/<NAME>` 규칙으로 저장하고, 환경 변수 `<NAME>_USER` · `<NAME>_PW` · `<NAME>_URL` · `<NAME>_MEMO` 로 쓰는 Claude Code 스킬이다.
 저장 · 조회 · 이름 변경 · 삭제는 대화로 요청한다.
@@ -52,11 +52,14 @@ Remove-Variable ks
 Claude Code 에 "셋업해줘" 라고 요청하면 셋업 창이 뜬다. 직접 실행할 수도 있다.
 
 ```
-~/.claude/plugins/cache/agent-place/keychain-secrets/<버전>/skills/keychain-secrets/scripts/setup.sh            # macOS
-powershell -ExecutionPolicy Bypass -File <같은 폴더>\scripts\windows\setup.ps1                                    # Windows
+~/.claude/plugins/cache/agent-place/keychain-secrets/<버전>/skills/keychain-secrets/scripts/settings.sh         # macOS
+powershell -ExecutionPolicy Bypass -File <같은 폴더>\scripts\windows\settings.ps1                                 # Windows
 ```
 
-- 셸 연동(위 로드 줄을 자동으로 넣거나 뺌), 동기화 방식(비공개 git · 구글 드라이브 폴더 · iCloud Drive 폴더), 자동 동기화를 고른다
+- 저장 입력창 상단 오른쪽의 톱니바퀴 버튼으로도 들어간다. 셋업을 마치면 입력하던 값(암호 제외)으로 입력창이 다시 열린다
+- 셸 연동(위 로드 줄을 자동으로 넣거나 뺌), 동기화 방식(비공개 git · 폴더 동기화), 자동 동기화를 고른다. 고른 방식에 맞는 칸만 보인다
+- 로드 줄이 이미 있으면 셸 연동이 체크된 채로 열린다. 직접 넣은 로드 줄은 건드리지 않고, 있으면 블록을 또 넣지 않는다
+- git 인증 항목은 입력하면 이름에 그 글자가 든 `env/` 항목만 목록에 남는다
 - 동기화를 켜면 PC 마다 age 키를 만든다. age 설치: macOS `brew install age`, Windows `winget install FiloSottile.age`
 
 ## 업데이트
@@ -79,8 +82,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File <스킬 폴더>\scripts\wind
 | 방식 | 동기화 위치 | 인증 |
 |---|---|---|
 | 비공개 git | 저장소의 지정 브랜치 | 토큰을 `env/` 항목으로 저장해 셋업에서 고름 |
-| 구글 드라이브 | 데스크톱 앱이 동기화하는 로컬 폴더 | 앱 로그인 |
-| iCloud Drive | 데스크톱 앱이 동기화하는 로컬 폴더 | 앱 로그인 (Windows 는 iCloud 앱 필요) |
+| 폴더 동기화 | 구글 드라이브 · iCloud Drive 데스크톱 앱이 동기화하는 로컬 폴더 | 앱 로그인 (Windows 의 iCloud 는 iCloud 앱 필요) |
 
 - 동기화 위치에는 암호문(`secrets.json.age`)과 PC 별 공개 키(`recipients.txt`)만 올라간다. 비밀 키는 각 PC 의 OS 저장소(`env/KS_AGE_KEY`)에 있다
 - 병합은 마지막 동기화본 기준 3방향 병합이다. 한쪽만 바뀐 항목은 그쪽을, 양쪽이 다르게 바뀐 항목은 최근 수정 값을 쓴다. 삭제도 전파한다

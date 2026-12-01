@@ -1,8 +1,9 @@
 ﻿# keychain-secrets 셋업 (Windows). 셋업 창을 띄워 셸 연동과 동기화 방식을 고르고 적용한다. 비밀 값은 받지 않는다.
 #   - 설정 파일(비밀 없음): %APPDATA%\keychain-secrets\config.json
-#   - 셸 연동: PowerShell 프로필($PROFILE)의 표시 블록(>>> keychain-secrets >>> ~ <<< keychain-secrets <<<)에 로드 줄을 넣거나 뺌
+#   - 셸 연동: PowerShell 프로필($PROFILE)의 표시 블록(>>> keychain-secrets >>> ~ <<< keychain-secrets <<<)에 로드 줄을 넣거나 뺌.
+#     표시 블록 밖에 직접 넣은 로드 줄은 건드리지 않고, 그 줄이 있으면 블록을 또 넣지 않음
 #   - 동기화를 켜고 age 가 있으면 이 PC 의 age 키를 만들어 비밀 키는 자격 증명 env/KS_AGE_KEY 에, 공개 키는 설정 파일에 둠
-# 사용: powershell -NoProfile -ExecutionPolicy Bypass -File setup.ps1
+# 사용: powershell -NoProfile -ExecutionPolicy Bypass -File settings.ps1
 #   창 없이 적용만 할 때: -Json '<설정 JSON>'
 # 출력: 적용한 설정 요약. 비밀 키는 출력하지 않는다. 취소하면 종료 코드 1
 param([string]$Json = '')
@@ -21,9 +22,15 @@ $ks = @(Get-ChildItem "$HOME\.claude\plugins\cache\*\keychain-secrets\*\skills\k
 if ($ks) { . $ks[0].FullName }
 Remove-Variable ks
 '@
-$methods = [ordered]@{ 'none' = '사용 안 함'; 'git' = '비공개 git 저장소'; 'gdrive' = '구글 드라이브 폴더'; 'icloud' = 'iCloud Drive 폴더' }
+# 구글 드라이브 · iCloud Drive 는 둘 다 데스크톱 앱이 동기화하는 로컬 폴더라 '폴더 동기화' 하나로 둔다.
+# 예전 설정의 gdrive · icloud 는 folder 로 읽는다
+$methods = [ordered]@{ 'none' = '사용 안 함'; 'git' = '비공개 git 저장소'; 'folder' = '폴더 동기화 (구글 드라이브 · iCloud Drive 등)' }
+$noCredential = '(인증 없음)'
+# 표시 블록이든 직접 넣은 줄이든 로드 줄을 찾는 패턴
+$loadLinePattern = 'keychain-secrets[\\/].*load-env\.ps1'
 
 $current = if (Test-Path $conf) { Get-Content $conf -Raw -Encoding UTF8 | ConvertFrom-Json } else { [pscustomobject]@{} }
+$profilePath = $PROFILE.CurrentUserCurrentHost
 
 # 설정 값 하나를 읽음. 없으면 기본값
 function Get-Conf($Object, [string]$Path, $Default) {
@@ -50,7 +57,21 @@ function Find-SyncFolders {
     return $found
 }
 
+# 인증 항목 칸의 값을 저장할 이름으로 바꿈. 비었거나 '(인증 없음)' 이면 빈 문자열,
+# 정확히 같은 이름이나 걸러진 항목이 하나뿐이면 그 이름, 아니면 $null
+function Resolve-Credential([string]$Value, [string[]]$Names) {
+    $v = $Value.Trim()
+    if (-not $v -or $v -eq $noCredential) { return '' }
+    $exact = @($Names | Where-Object { $_ -ceq $v }) + @($Names | Where-Object { $_ -eq $v })
+    if ($exact.Count) { return $exact[0] }
+    $hits = @($Names | Where-Object { $_.IndexOf($v, [StringComparison]::OrdinalIgnoreCase) -ge 0 })
+    if ($hits.Count -eq 1) { return $hits[0] }
+    return $null
+}
+
 $hasAge = [bool](Get-Command age-keygen -ErrorAction SilentlyContinue)
+$profileText = if (Test-Path $profilePath) { Get-Content $profilePath -Raw -Encoding UTF8 } else { '' }
+$hasShell = [bool]($profileText -match $loadLinePattern)
 
 if ($Json) {
     $chosen = $Json | ConvertFrom-Json
@@ -59,7 +80,9 @@ if ($Json) {
     Add-Type -AssemblyName System.Drawing
     [System.Windows.Forms.Application]::EnableVisualStyles()
     $folders = Find-SyncFolders
-    $names = @(Get-KsList | Where-Object { -not (Test-KsInternal $_.Name) } | ForEach-Object { $_.Name })
+    $names = [string[]]@(Get-KsList | Where-Object { -not (Test-KsInternal $_.Name) } | ForEach-Object { $_.Name })
+    $currentMethod = Get-Conf $current 'sync.method' 'none'
+    if ($currentMethod -in 'gdrive', 'icloud') { $currentMethod = 'folder' }
 
     $form = New-Object System.Windows.Forms.Form
     $form.Text = 'keychain-secrets 셋업'
@@ -77,15 +100,19 @@ if ($Json) {
     $layout.AutoSize = $true
     $layout.Dock = 'Fill'
 
-    $hint = New-Object System.Windows.Forms.Label
-    $hint.Text = "비밀 값은 여기서 받지 않는다. git 토큰은 미리 저장한 env/ 항목을 고른다.`nage: " + $(if ($hasAge) { '설치됨' } else { '미설치 (동기화하려면 winget install FiloSottile.age)' })
-    $hint.AutoSize = $true
-    $hint.Margin = New-Object System.Windows.Forms.Padding(0, 0, 0, 8)
-    $layout.Controls.Add($hint, 0, 0)
-    $layout.SetColumnSpan($hint, 3)
+    # age 가 없을 때만, 동기화를 고르면 보이는 안내
+    $ageHint = New-Object System.Windows.Forms.Label
+    $ageHint.Text = 'age 가 설치되어 있지 않음. 동기화하려면 winget install FiloSottile.age'
+    $ageHint.AutoSize = $true
+    $ageHint.ForeColor = [System.Drawing.Color]::DarkRed
+    $ageHint.Margin = New-Object System.Windows.Forms.Padding(0, 0, 0, 8)
+    $layout.Controls.Add($ageHint, 0, 0)
+    $layout.SetColumnSpan($ageHint, 3)
 
+    # Show: 그 동기화 방식에서 보일 행인지
+    $rows = New-Object System.Collections.ArrayList
     $row = 1
-    function Add-Row([string]$Label, $Control, $Extra = $null) {
+    function Add-Row([string]$Label, $Control, [scriptblock]$Show, $Extra = $null) {
         $l = New-Object System.Windows.Forms.Label
         $l.Text = $Label
         $l.AutoSize = $true
@@ -94,61 +121,94 @@ if ($Json) {
         $layout.Controls.Add($l, 0, $script:row)
         $layout.Controls.Add($Control, 1, $script:row)
         if ($Extra) { $layout.Controls.Add($Extra, 2, $script:row) }
+        [void]$rows.Add(@{ Label = $l; Control = $Control; Extra = $Extra; Show = $Show })
         $script:row++
     }
 
+    # 셸 연동: 설정 파일 값이 없어도 프로필에 로드 줄이 이미 있으면 켜진 것으로 보인다
     $shell = New-Object System.Windows.Forms.CheckBox
     $shell.Text = 'PowerShell 프로필에 환경 변수 로드 줄 추가'
     $shell.AutoSize = $true
-    $shell.Checked = [bool](Get-Conf $current 'shell' $false)
-    Add-Row '셸 연동' $shell
+    $shell.Checked = [bool](Get-Conf $current 'shell' $false) -or $hasShell
+    Add-Row '셸 연동' $shell { $true }
 
     $method = New-Object System.Windows.Forms.ComboBox
     $method.DropDownStyle = 'DropDownList'
-    $method.Width = 320
+    $method.Width = 340
     $methods.Values | ForEach-Object { [void]$method.Items.Add($_) }
-    $method.SelectedIndex = [Math]::Max(0, @($methods.Keys).IndexOf((Get-Conf $current 'sync.method' 'none')))
-    Add-Row '동기화 방식' $method
+    $method.SelectedIndex = [Math]::Max(0, @($methods.Keys).IndexOf($currentMethod))
+    Add-Row '동기화 방식' $method { $true }
 
     $gitUrl = New-Object System.Windows.Forms.TextBox
-    $gitUrl.Width = 320
+    $gitUrl.Width = 340
     $gitUrl.Text = Get-Conf $current 'sync.git.url' ''
-    Add-Row 'git 저장소' $gitUrl
+    Add-Row 'git 저장소' $gitUrl { param($m) $m -eq 'git' }
 
     $gitBranch = New-Object System.Windows.Forms.TextBox
-    $gitBranch.Width = 320
+    $gitBranch.Width = 340
     $gitBranch.Text = Get-Conf $current 'sync.git.branch' 'main'
-    Add-Row 'git 브랜치' $gitBranch
+    Add-Row 'git 브랜치' $gitBranch { param($m) $m -eq 'git' }
 
+    # 인증 항목: 입력하면 이름에 그 글자가 든 항목만 목록에 남김(대소문자 무시)
     $credential = New-Object System.Windows.Forms.ComboBox
-    $credential.DropDownStyle = 'DropDownList'
-    $credential.Width = 320
-    $credentialNames = @('(인증 없음)') + $names
-    $credentialNames | ForEach-Object { [void]$credential.Items.Add($_) }
-    $credential.SelectedIndex = [Math]::Max(0, $credentialNames.IndexOf((Get-Conf $current 'sync.git.credential' '')))
-    Add-Row 'git 인증 항목' $credential
+    $credential.DropDownStyle = 'DropDown'
+    $credential.Width = 340
+    $credential.MaxDropDownItems = 12
+    if ($names.Count) { $credential.Items.AddRange([object[]]$names) }
+    $credential.Text = Get-Conf $current 'sync.git.credential' ''
+    $credential.Add_TextUpdate({
+        $q = $credential.Text
+        $pos = $credential.SelectionStart
+        $hits = @($names | Where-Object { $_.IndexOf($q, [StringComparison]::OrdinalIgnoreCase) -ge 0 })
+        $credential.BeginUpdate()
+        $credential.Items.Clear()
+        if ($hits.Count) { $credential.Items.AddRange([object[]]$hits) }
+        $credential.EndUpdate()
+        $credential.DroppedDown = $hits.Count -gt 0
+        # 목록을 다시 채우면 입력한 글자와 커서가 바뀌므로 되돌림. 목록이 열리면 마우스 커서가 숨는 문제도 되돌림
+        $credential.Text = $q
+        $credential.SelectionStart = $pos
+        $credential.SelectionLength = 0
+        [System.Windows.Forms.Cursor]::Current = [System.Windows.Forms.Cursors]::Default
+    })
+    $credentialTip = New-Object System.Windows.Forms.ToolTip
+    $credentialTip.SetToolTip($credential, "$noCredential 이면 비움. 입력하면 env/ 항목을 걸러 보여 줌")
+    Add-Row 'git 인증 항목' $credential { param($m) $m -eq 'git' }
 
-    $folder = New-Object System.Windows.Forms.TextBox
-    $folder.Width = 320
-    $folder.Text = Get-Conf $current 'sync.folder' ''
+    # 동기화 폴더: 감지한 구글 드라이브 · iCloud 폴더를 목록으로 두고 직접 입력 · 찾기도 됨
+    $folder = New-Object System.Windows.Forms.ComboBox
+    $folder.DropDownStyle = 'DropDown'
+    $folder.Width = 340
+    $folderOptions = @($folders.gdrive, $folders.icloud | Where-Object { $_ })
+    if ($folderOptions.Count) { $folder.Items.AddRange([object[]]$folderOptions) }
+    $savedFolder = Get-Conf $current 'sync.folder' ''
+    $folder.Text = $(if ($savedFolder) { $savedFolder } elseif ((Get-Conf $current 'sync.method' '') -eq 'icloud') { $folders.icloud } elseif ($folderOptions.Count) { $folderOptions[0] } else { '' })
     $browse = New-Object System.Windows.Forms.Button
     $browse.Text = '찾기'
     $browse.Add_Click({
         $dialog = New-Object System.Windows.Forms.FolderBrowserDialog
         if ($dialog.ShowDialog() -eq 'OK') { $folder.Text = $dialog.SelectedPath }
     })
-    Add-Row '동기화 폴더' $folder $browse
-    $method.Add_SelectedIndexChanged({
-        $key = @($methods.Keys)[$method.SelectedIndex]
-        if (-not $folder.Text -and $key -eq 'gdrive') { $folder.Text = $folders.gdrive }
-        if (-not $folder.Text -and $key -eq 'icloud') { $folder.Text = $folders.icloud }
-    })
+    Add-Row '동기화 폴더' $folder { param($m) $m -eq 'folder' } $browse
 
     $autoPush = New-Object System.Windows.Forms.CheckBox
     $autoPush.Text = '저장 · 이름 변경 · 삭제할 때 자동으로 올림'
     $autoPush.AutoSize = $true
     $autoPush.Checked = [bool](Get-Conf $current 'sync.autoPush' $true)
-    Add-Row '자동 동기화' $autoPush
+    Add-Row '자동 동기화' $autoPush { param($m) $m -ne 'none' }
+
+    # 고른 동기화 방식에 맞는 행만 보이게 함. 창은 AutoSize 라 크기가 따라 바뀜
+    function Update-Rows {
+        $m = @($methods.Keys)[$method.SelectedIndex]
+        foreach ($r in $rows) {
+            $visible = [bool](& $r.Show $m)
+            $r.Label.Visible = $visible
+            $r.Control.Visible = $visible
+            if ($r.Extra) { $r.Extra.Visible = $visible }
+        }
+        $ageHint.Visible = ($m -ne 'none') -and -not $hasAge
+    }
+    $method.Add_SelectedIndexChanged({ Update-Rows })
 
     $buttons = New-Object System.Windows.Forms.FlowLayoutPanel
     $buttons.FlowDirection = 'RightToLeft'
@@ -156,7 +216,6 @@ if ($Json) {
     $buttons.Dock = 'Fill'
     $save = New-Object System.Windows.Forms.Button
     $save.Text = '저장'
-    $save.DialogResult = 'OK'
     $cancel = New-Object System.Windows.Forms.Button
     $cancel.Text = '취소'
     $cancel.DialogResult = 'Cancel'
@@ -165,9 +224,24 @@ if ($Json) {
     $layout.Controls.Add($buttons, 0, $row)
     $layout.SetColumnSpan($buttons, 3)
 
+    # 인증 항목이 목록에 없는 이름이면 알리고 창을 닫지 않음
+    $script:chosenCredential = Get-Conf $current 'sync.git.credential' ''
+    $save.Add_Click({
+        if (@($methods.Keys)[$method.SelectedIndex] -eq 'git') {
+            $resolved = Resolve-Credential $credential.Text $names
+            if ($null -eq $resolved) {
+                [void][System.Windows.Forms.MessageBox]::Show("git 인증 항목 '$($credential.Text.Trim())' 이(가) 없음. 목록에서 고르거나 비움", 'keychain-secrets 셋업')
+                return
+            }
+            $script:chosenCredential = $resolved
+        }
+        $form.DialogResult = 'OK'
+    })
+
     $form.Controls.Add($layout)
     $form.AcceptButton = $save
     $form.CancelButton = $cancel
+    Update-Rows
     $form.Add_Shown({ $form.Activate() })
     if ($form.ShowDialog() -ne 'OK') {
         $form.Dispose()
@@ -176,8 +250,7 @@ if ($Json) {
     }
     $selected = @($methods.Keys)[$method.SelectedIndex]
     $folderPath = $folder.Text.Trim()
-    if (-not $folderPath -and $selected -eq 'gdrive') { $folderPath = $folders.gdrive }
-    if (-not $folderPath -and $selected -eq 'icloud') { $folderPath = $folders.icloud }
+    if (-not $folderPath -and $folderOptions.Count) { $folderPath = $folderOptions[0] }
     $chosen = [pscustomobject]@{
         version = 1
         shell = $shell.Checked
@@ -186,7 +259,7 @@ if ($Json) {
             git = [pscustomobject]@{
                 url = $gitUrl.Text.Trim()
                 branch = $(if ($gitBranch.Text.Trim()) { $gitBranch.Text.Trim() } else { 'main' })
-                credential = $(if ($credential.SelectedIndex -gt 0) { $credentialNames[$credential.SelectedIndex] } else { '' })
+                credential = $script:chosenCredential
             }
             folder = $folderPath
             autoPush = $autoPush.Checked
@@ -210,8 +283,7 @@ foreach ($p in $chosen.PSObject.Properties) {
 }
 $merged = [pscustomobject]$merged
 
-# 셸 연동: 표시 블록을 지우고, 켜져 있으면 다시 넣음
-$profilePath = $PROFILE.CurrentUserCurrentHost
+# 셸 연동: 표시 블록을 지우고, 켜져 있고 직접 넣은 로드 줄이 없으면 다시 넣음
 if (-not (Test-Path $profilePath)) {
     New-Item -ItemType File -Path $profilePath -Force | Out-Null
 }
@@ -219,8 +291,9 @@ $text = Get-Content $profilePath -Raw -Encoding UTF8
 if ($null -eq $text) { $text = '' }
 $pattern = '(?s)\r?\n?' + [regex]::Escape($begin) + '.*?' + [regex]::Escape($end) + '\r?\n?'
 $text = [regex]::Replace($text, $pattern, "`r`n").TrimEnd() + "`r`n"
+$manualShell = [bool]($text -match $loadLinePattern)
 $shellOn = [bool](Get-Conf $merged 'shell' $false)
-if ($shellOn) {
+if ($shellOn -and -not $manualShell) {
     $text += "`r`n$begin`r`n$loader`r`n$end`r`n"
 }
 [IO.File]::WriteAllText($profilePath, $text, (New-Object Text.UTF8Encoding($true)))
@@ -250,11 +323,14 @@ if ($method -ne 'none') {
 New-Item -ItemType Directory -Path $confDir -Force | Out-Null
 [IO.File]::WriteAllText($conf, ($merged | ConvertTo-Json -Depth 5), (New-Object Text.UTF8Encoding($false)))
 "설정 파일: $conf"
-"셸 연동: $(if ($shellOn) { "켬 ($profilePath)" } else { '끔' })"
+$shellNote = if ($manualShell) {
+    if ($shellOn) { "켬 ($profilePath 에 직접 넣은 로드 줄 유지)" } else { "$profilePath 에 직접 넣은 로드 줄이 남아 있음. 끄려면 그 줄을 직접 지움" }
+} elseif ($shellOn) { "켬 ($profilePath)" } else { '끔' }
+"셸 연동: $shellNote"
 "동기화 방식: $method"
 switch ($method) {
     'git' { "  저장소: $(Get-Conf $merged 'sync.git.url' '') ($(Get-Conf $merged 'sync.git.branch' 'main')), 인증 항목: $(Get-Conf $merged 'sync.git.credential' '')" }
-    { $_ -in 'gdrive', 'icloud' } { "  폴더: $(Get-Conf $merged 'sync.folder' '')" }
+    { $_ -in 'folder', 'gdrive', 'icloud' } { "  폴더: $(Get-Conf $merged 'sync.folder' '')" }
 }
 "자동 동기화: $(Get-Conf $merged 'sync.autoPush' $true)"
 "age 키: $ageNote"

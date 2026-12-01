@@ -1,7 +1,7 @@
 #!/bin/zsh
 # keychain-secrets 동기화 (macOS). 셋업에서 고른 방식으로 키체인 env/ 항목을 다른 PC 와 맞춘다.
 #   git: ${XDG_CONFIG_HOME:-~/.config}/keychain-secrets/sync-repo 에 저장소 브랜치를 받아 병합 후 올림. 토큰은 셋업에서 고른 env/ 항목
-#   gdrive · icloud: 셋업에서 고른 폴더(데스크톱 앱이 동기화)에 바로 씀
+#   folder: 셋업에서 고른 폴더(구글 드라이브 · iCloud Drive 데스크톱 앱이 동기화)에 바로 씀. 예전 값 gdrive · icloud 도 같게 처리
 # 병합 기준(base)은 올리기에 성공한 뒤에만 갱신한다. 실패한 동기화가 다음 동기화를 되돌리지 않게 하기 위함
 # 사용: sync.sh   (시험용 환경 변수 KS_SYNC_FILTER 는 sync.js 로 넘어감)
 # 출력: 항목별 처리 요약. 값은 출력하지 않는다
@@ -44,7 +44,7 @@ case $method in
     print '동기화 꺼짐. 셋업에서 방식을 고름'
     exit 0
     ;;
-  gdrive|icloud)
+  folder|gdrive|icloud)
     folder=$(json_get "$cfg" sync.folder)
     [[ -n $folder ]] || { print '동기화 폴더가 비어 있음. 셋업에서 고름'; exit 1; }
     mkdir -p "$folder"

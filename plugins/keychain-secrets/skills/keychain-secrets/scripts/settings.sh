@@ -3,7 +3,7 @@
 #   - 설정 파일(비밀 없음): ${XDG_CONFIG_HOME:-~/.config}/keychain-secrets/config.json
 #   - 셸 연동: ~/.zshrc 의 표시 블록(>>> keychain-secrets >>> ~ <<< keychain-secrets <<<)에 로드 줄을 넣거나 뺌
 #   - 동기화를 켜고 age 가 있으면 이 PC 의 age 키를 만들어 비밀 키는 키체인 env/KS_AGE_KEY 에, 공개 키는 설정 파일에 둠
-# 사용: setup.sh   (창 없이 적용만 할 때: KS_SETUP_JSON='<설정 JSON>' setup.sh)
+# 사용: settings.sh   (창 없이 적용만 할 때: KS_SETUP_JSON='<설정 JSON>' settings.sh)
 # 출력: 적용한 설정 요약. 비밀 키는 출력하지 않는다. 취소하면 종료 코드 1
 set -u
 dir=${0:A:h}
@@ -34,7 +34,10 @@ else
   icloud=( ~/Library/Mobile\ Documents/com~apple~CloudDocs(N/) )
   has_age=false
   command -v age > /dev/null && command -v age-keygen > /dev/null && has_age=true
-  detected=$(osascript -l JavaScript -e 'function run(a) { return JSON.stringify({ gdrive: a[0] ? a[0] + "/keychain-secrets" : "", icloud: a[1] ? a[1] + "/keychain-secrets" : "", age: a[2] === "true" }); }' "${gdrive[1]:-}" "${icloud[1]:-}" "$has_age")
+  # 표시 블록이든 직접 넣은 source 줄이든 로드 줄이 있으면 셸 연동이 된 것으로 보고 창에서 체크해 둠
+  has_shell=false
+  [[ -r $zshrc ]] && grep -qE 'keychain-secrets/.*load-env\.zsh' "$zshrc" && has_shell=true
+  detected=$(osascript -l JavaScript -e 'function run(a) { return JSON.stringify({ gdrive: a[0] ? a[0] + "/keychain-secrets" : "", icloud: a[1] ? a[1] + "/keychain-secrets" : "", age: a[2] === "true", shell: a[3] === "true" }); }' "${gdrive[1]:-}" "${icloud[1]:-}" "$has_age" "$has_shell")
   chosen=$(osascript -l JavaScript "$dir/setup.js" "$current" "$names" "$detected" 2>/dev/null) || { print "취소됨"; exit 1; }
 fi
 
@@ -48,7 +51,10 @@ if grep -qF "$begin" "$zshrc"; then
   sed -i '' "/^$begin\$/,/^$end\$/d" "$zshrc"
   perl -0pi -e 's/\n+\z/\n/' "$zshrc"   # 블록을 빼며 남은 끝 빈 줄 정리
 fi
-if [[ $shell_on == true ]]; then
+# 표시 블록 밖에 직접 넣은 로드 줄은 건드리지 않음. 그 줄이 있으면 블록을 또 넣지 않아 두 번 로드하지 않게 함
+manual_shell=false
+grep -qE 'keychain-secrets/.*load-env\.zsh' "$zshrc" && manual_shell=true
+if [[ $shell_on == true && $manual_shell == false ]]; then
   print -r -- $'\n'"$begin"$'\n'"$loader"$'\n'"$end" >> "$zshrc"
 fi
 
@@ -76,11 +82,19 @@ fi
 
 print -r -- "$merged" > "$conf"
 print "설정 파일: $conf"
-print "셸 연동: $([[ $shell_on == true ]] && print "켬 ($zshrc)" || print 끔)"
+if [[ $manual_shell == true ]]; then
+  shell_note="켬 ($zshrc 에 직접 넣은 로드 줄 유지)"
+  [[ $shell_on == true ]] || shell_note="$zshrc 에 직접 넣은 로드 줄이 남아 있음. 끄려면 그 줄을 직접 지움"
+elif [[ $shell_on == true ]]; then
+  shell_note="켬 ($zshrc)"
+else
+  shell_note=끔
+fi
+print "셸 연동: $shell_note"
 print "동기화 방식: ${method:-none}"
 case $method in
   git) print "  저장소: $(json_get "$merged" sync.git.url) ($(json_get "$merged" sync.git.branch)), 인증 항목: $(json_get "$merged" sync.git.credential)" ;;
-  gdrive|icloud) print "  폴더: $(json_get "$merged" sync.folder)" ;;
+  folder|gdrive|icloud) print "  폴더: $(json_get "$merged" sync.folder)" ;;
 esac
 print "자동 동기화: $(json_get "$merged" sync.autoPush)"
 print "age 키: $age_note"

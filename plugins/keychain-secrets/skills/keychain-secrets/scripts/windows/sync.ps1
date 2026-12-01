@@ -1,7 +1,7 @@
 ﻿# keychain-secrets 동기화 (Windows). macOS 의 sync.sh + sync.js 와 같은 규칙 · 같은 파일 형식으로 자격 증명 관리자의 env/ 항목을 맞춘다.
 #   동기화 위치: secrets.json.age(전체 항목, 모든 PC 공개 키로 암호화) · recipients.txt(PC 별 공개 키)
 #   git: %APPDATA%\keychain-secrets\sync-repo 에 저장소 브랜치를 받아 병합 후 올림. 토큰은 셋업에서 고른 env/ 항목(git-cred.ps1)
-#   gdrive · icloud: 셋업에서 고른 폴더에 바로 씀
+#   folder: 셋업에서 고른 폴더(구글 드라이브 · iCloud Drive 데스크톱 앱이 동기화)에 바로 씀. 예전 값 gdrive · icloud 도 같게 처리
 #   병합: 마지막 동기화본(base) 기준 3방향. 한쪽만 바뀌면 그쪽, 양쪽이 다르면 최근 수정 우선(삭제보다 남은 값 우선)
 #   base 는 올리기에 성공한 뒤에만 갱신한다. 값 · 비밀 키는 age 의 표준 입력으로만 넘긴다
 #   시험용 환경 변수 KS_SYNC_FILTER: 정규식에 맞는 이름만 다룸
@@ -219,7 +219,7 @@ if (-not $lock) { Stop-Sync '다른 동기화가 진행 중. 끝난 뒤 다시 �
 try {
     $newBase = "$baseFile.new"
     switch ($method) {
-        { $_ -in 'gdrive', 'icloud' } {
+        { $_ -in 'folder', 'gdrive', 'icloud' } {
             $folder = $config.sync.folder
             if (-not $folder) { Stop-Sync '동기화 폴더가 비어 있음. 셋업에서 고름' }
             New-Item -ItemType Directory -Path $folder -Force | Out-Null
