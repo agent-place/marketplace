@@ -37,13 +37,14 @@ while true; do
 done
 (( rc == 0 )) || { unset out; print "취소됨"; exit 1; }
 lines=("${(@f)out}")
-unset out
 title=${lines[1]:-}
 user=${lines[2]:-}
 site=${lines[3]:-}
 memo=${lines[4]:-}
-pw=${lines[5]:-}
-unset lines
+# 암호는 맨 끝 칸이라 앞 네 줄 뒤의 나머지 전부(줄바꿈 포함)를 읽음. 명령 치환이 지우는 맨 끝 줄바꿈은 남지 않는다
+pw=''
+(( ${#lines} >= 5 )) && pw=${out#*$'\n'*$'\n'*$'\n'*$'\n'}
+unset out lines
 
 [[ $title == env/* ]] && title=keyring/${title#env/}
 [[ $title == aisecrets/* ]] && title=keyring/${title#aisecrets/}

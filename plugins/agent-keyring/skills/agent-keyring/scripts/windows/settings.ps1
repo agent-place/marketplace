@@ -6,9 +6,10 @@
 #     gh 를 고르면 gh 가 없을 때 winget 으로 설치하고, 로그인돼 있지 않으면 PowerShell 창에서 로그인을 진행(gh-login.ps1)
 #   - 동기화를 켜면 age 가 없을 때 winget 으로 설치하고, 이 PC 의 age 키를 만들어 비밀 키는 자격 증명 keyring/KS_AGE_KEY 에, 공개 키는 설정 파일에 둠
 # 사용: powershell -NoProfile -ExecutionPolicy Bypass -File settings.ps1
-#   창 없이 적용만 할 때: -Json '<설정 JSON>'
+#   설정은 셋업 창에서만 바꾼다. 예전의 창 없는 경로(-Json)는 에이전트가 속으면 사용자 확인 없이
+#   동기화 위치를 바꿔 비밀 값이 새 나갈 수 있어 없앴다
+#   프로필을 고치기 전에 <프로필>.bak-agent-keyring 에 백업한다
 # 출력: 적용한 설정 요약. 비밀 키는 출력하지 않는다. 취소하면 종료 코드 1
-param([string]$Json = '')
 
 . (Join-Path $PSScriptRoot 'kc.ps1')
 [Console]::OutputEncoding = [Text.Encoding]::UTF8
@@ -70,9 +71,7 @@ function Resolve-Credential([string]$Value, [string[]]$Names) {
 
 $hasAge = Test-KsAge
 
-if ($Json) {
-    $chosen = $Json | ConvertFrom-Json
-} else {
+if ($true) {   # 셋업 창 (새 범위를 만들지 않으려고 & { } 대신 씀)
     Add-Type -AssemblyName System.Windows.Forms
     Add-Type -AssemblyName System.Drawing
     [System.Windows.Forms.Application]::EnableVisualStyles()
@@ -308,6 +307,7 @@ foreach ($pf in $profiles) {
         $new = [regex]::Replace($new, $pattern, "`r`n")
     }
     if ($new -ne $text) {
+        Copy-Item -LiteralPath $pf -Destination ($pf + '.bak-agent-keyring') -Force
         [IO.File]::WriteAllText($pf, $new.TrimEnd() + "`r`n", (New-Object Text.UTF8Encoding($bom)))
         $removedFrom.Add($pf)
     }

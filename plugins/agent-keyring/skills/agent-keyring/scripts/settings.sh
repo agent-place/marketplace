@@ -4,7 +4,8 @@
 #   - 2.2.0 부터 셸 연동(셸 시작 때 모든 항목을 환경 변수로 올림)이 없다. 2.1.x 이하가 ~/.zshrc 에 넣은
 #     표시 블록(>>> agent-keyring >>> ~ <<< agent-keyring <<<)이 있으면 지운다. 표시 블록 밖에 직접 넣은 로드 줄은 건드리지 않고 알린다
 #   - 동기화를 켜면 age 가 없을 때 Homebrew 로 설치하고, 이 PC 의 age 키를 만들어 비밀 키는 키체인 keyring/KS_AGE_KEY 에, 공개 키는 설정 파일에 둠
-# 사용: settings.sh   (창 없이 적용만 할 때: KS_SETUP_JSON='<설정 JSON>' settings.sh)
+#   - ~/.zshrc 는 clean-shell.sh --blocks-only 로 고친다(~/.zshrc.bak-agent-keyring 백업, 끝 표시가 없으면 시작 표시 줄만 지움)
+# 사용: settings.sh   (설정은 셋업 창에서만 바꾼다. 창 없이 동기화 위치를 바꾸는 경로는 두지 않음)
 # 출력: 적용한 설정 요약. 비밀 키는 출력하지 않는다. 취소하면 종료 코드 1
 set -u
 dir=${0:A:h}
@@ -13,11 +14,6 @@ conf_dir=${XDG_CONFIG_HOME:-$HOME/.config}/agent-keyring
 [[ ! -e $conf_dir && -d ${conf_dir:h}/keychain-secrets ]] && mv "${conf_dir:h}/keychain-secrets" "$conf_dir"
 conf=$conf_dir/config.json
 zshrc=${ZDOTDIR:-$HOME}/.zshrc
-begin='# >>> agent-keyring >>>'
-end='# <<< agent-keyring <<<'
-# 예전 이름의 표시 블록도 지움
-old_begin='# >>> keychain-secrets >>>'
-old_end='# <<< keychain-secrets <<<'
 source "$dir/deps.zsh"
 
 # JSON 값 하나를 읽음 (경로 예: sync.method). 없으면 빈 문자열
@@ -32,9 +28,9 @@ json_merge() {
 
 current=$( [[ -r $conf ]] && cat "$conf" || print '{}' )
 
-if [[ -n ${KS_SETUP_JSON:-} ]]; then
-  chosen=$KS_SETUP_JSON
-else
+# 설정은 사용자가 셋업 창에서 고른 값만 쓴다. 예전의 창 없는 경로(KS_SETUP_JSON)는 에이전트가 속으면
+# 사용자 확인 없이 동기화 위치를 바꿔 비밀 값이 새 나갈 수 있어 없앴다
+{
   names=$(osascript -l JavaScript "$dir/kc.js" list 2>/dev/null | cut -f1 | tr '\n' '\t')
   gdrive=( ~/Library/CloudStorage/GoogleDrive-*/(My\ Drive|내\ 드라이브)(N/) )
   icloud=( ~/Library/Mobile\ Documents/com~apple~CloudDocs(N/) )
@@ -42,7 +38,7 @@ else
   command -v age > /dev/null && command -v age-keygen > /dev/null && has_age=true
   detected=$(osascript -l JavaScript -e 'function run(a) { return JSON.stringify({ gdrive: a[0] ? a[0] + "/agent-keyring" : "", icloud: a[1] ? a[1] + "/agent-keyring" : "", age: a[2] === "true" }); }' "${gdrive[1]:-}" "${icloud[1]:-}" "$has_age")
   chosen=$(osascript -l JavaScript "$dir/setup.js" "$current" "$names" "$detected" 2>/dev/null) || { print "취소됨"; exit 1; }
-fi
+}
 
 mkdir -p "$conf_dir"
 merged=$(json_merge "$current" "$chosen")
@@ -53,14 +49,8 @@ merged=$(osascript -l JavaScript -e 'function run(a) { const c = JSON.parse(a[0]
 shell_removed=false
 manual_shell=false
 if [[ -f $zshrc ]]; then
-  for pair in "$begin|$end" "$old_begin|$old_end"; do
-    b=${pair%%|*}; e=${pair#*|}
-    if grep -qF "$b" "$zshrc"; then
-      sed -i '' "/^$b\$/,/^$e\$/d" "$zshrc"
-      perl -0pi -e 's/\n+\z/\n/' "$zshrc"   # 블록을 빼며 남은 끝 빈 줄 정리
-      shell_removed=true
-    fi
-  done
+  # clean-shell.sh 가 백업을 남기고, 끝 표시 줄이 있는 완전한 블록만 지운다(끝 표시가 없으면 시작 표시 줄만)
+  [[ $(zsh "$dir/clean-shell.sh" --blocks-only | head -1) == shell=cleaned ]] && shell_removed=true
   grep -qE '(agent-keyring|keychain-secrets)/.*load-env\.zsh' "$zshrc" && manual_shell=true
 fi
 
@@ -108,7 +98,7 @@ if [[ $method == git && $auth == gh ]]; then
 fi
 
 print "설정 파일: $conf"
-[[ $shell_removed == true ]] && print "셸 연동 블록 지움: $zshrc (2.2.0 부터 비밀 값은 필요한 명령에만 넣음)"
+[[ $shell_removed == true ]] && print "셸 연동 블록 지움: $zshrc (백업: $zshrc.bak-agent-keyring. 2.2.0 부터 비밀 값은 필요한 명령에만 넣음)"
 [[ $manual_shell == true ]] && print "직접 넣은 로드 줄이 남아 있음: $zshrc (2.2.0 부터 아무것도 하지 않으니 지워도 됨)"
 print "동기화 방식: ${method:-none}"
 case $method in
