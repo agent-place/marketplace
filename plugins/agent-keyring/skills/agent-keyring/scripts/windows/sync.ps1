@@ -1,6 +1,6 @@
 ﻿# agent-keyring 동기화 (Windows). macOS 의 sync.sh + sync.js 와 같은 규칙 · 같은 파일 형식으로 자격 증명 관리자의 keyring/ 항목(옮기기 전 예전 접두어 포함)을 맞춘다.
 #   동기화 위치: secrets.json.age(전체 항목, 모든 PC 공개 키로 암호화) · recipients.txt(PC 별 공개 키)
-#   git: %APPDATA%\agent-keyring\sync-repo 에 저장소 브랜치를 받아 병합 후 올림. 토큰은 셋업에서 고른 keyring/ 항목(git-cred.ps1)
+#   git: %APPDATA%\agent-keyring\sync-repo 에 저장소 브랜치를 받아 병합 후 올림. 인증은 셋업에서 고른 방식(gh 로그인 · keyring/ 토큰 항목(git-cred.ps1) · 이 PC 의 git 설정)
 #   folder: 셋업에서 고른 폴더(구글 드라이브 · iCloud Drive 데스크톱 앱이 동기화)에 바로 씀. 예전 값 gdrive · icloud 도 같게 처리
 #   병합: 마지막 동기화본(base) 기준 3방향. 한쪽만 바뀌면 그쪽, 양쪽이 다르면 최근 수정 우선(삭제보다 남은 값 우선)
 #   base 는 올리기에 성공한 뒤에만 갱신한다. 값 · 비밀 키는 age 의 표준 입력으로만 넘긴다
@@ -346,11 +346,36 @@ try {
             $url = $config.sync.git.url
             $branch = if ($config.sync.git.branch) { $config.sync.git.branch } else { 'main' }
             $cred = $config.sync.git.credential
+            # 인증 방식. 예전 설정(auth 없음)은 인증 항목이 있으면 keyring, 없으면 system
+            $auth = $config.sync.git.auth
+            if (-not $auth) { $auth = if ($cred) { 'keyring' } else { 'system' } }
             if (-not $url) { Stop-Sync 'git 저장소 주소가 비어 있음. 셋업에서 고름' }
-            # 인증 항목 이름 · 도우미 경로는 git 이 셸로 실행하는 명령 문자열에 들어가므로 규칙에 맞는지 먼저 확인
-            if ($cred -and -not (Test-KsName $cred)) { Stop-Sync "인증 항목 이름이 규칙에 맞지 않음: $cred" }
-            if ($cred -and -not (Get-KsItem $cred)) { Stop-Sync "인증 항목 없음: keyring/$cred" }
-            if ($cred -and $PSScriptRoot.Contains("'")) { Stop-Sync "스킬 경로에 ' 가 있어 git 인증 도우미를 등록하지 못함: $PSScriptRoot" }
+            # 도우미 명령은 git 이 셸로 실행하는 문자열에 들어가므로 이름 · 경로가 규칙에 맞는지 먼저 확인
+            $helperCmd = ''
+            switch ($auth) {
+                'keyring' {
+                    if (-not $cred) { Stop-Sync 'git 인증 항목이 비어 있음. 셋업에서 고름' }
+                    if (-not (Test-KsName $cred)) { Stop-Sync "인증 항목 이름이 규칙에 맞지 않음: $cred" }
+                    if (-not (Get-KsItem $cred)) { Stop-Sync "인증 항목 없음: keyring/$cred" }
+                    if ($PSScriptRoot.Contains("'")) { Stop-Sync "스킬 경로에 ' 가 있어 git 인증 도우미를 등록하지 못함: $PSScriptRoot" }
+                    $helper = (Join-Path $PSScriptRoot 'git-cred.ps1') -replace '\\', '/'
+                    $helperCmd = "powershell.exe -NoProfile -ExecutionPolicy Bypass -File '$helper' $cred"
+                }
+                'gh' {
+                    $ghHost = Get-KsGitHttpsHost $url
+                    if (-not $ghHost) { Stop-Sync "GitHub 로그인(gh) 방식은 https 주소만 씀 (예: https://github.com/<계정>/<저장소>.git): $url" }
+                    if (-not (Install-KsGh)) { Stop-Sync '실패: gh 가 없고 자동 설치에 실패. winget install GitHub.cli 로 직접 설치' }
+                    $gh = Get-KsGh
+                    if ($gh.Contains("'")) { Stop-Sync "gh 경로에 ' 가 있어 git 인증 도우미를 등록하지 못함: $gh" }
+                    # 동기화(자동 동기화 포함)에서는 로그인 창을 띄우지 않음. 로그인은 셋업 · gh-login.ps1 에서
+                    & $gh auth status --hostname $ghHost *> $null
+                    if ($LASTEXITCODE -ne 0) { Stop-Sync "GitHub 로그인 필요 ($ghHost). 셋업을 다시 저장하거나 gh-login.ps1 실행" }
+                    # 토큰은 git 이 요청할 때 gh 가 자기 저장소에서 읽어 줌. git 이 도우미를 실행하는 셸(sh)에서 쓰도록 / 경로로 바꿈
+                    $helperCmd = "'$($gh -replace '\\', '/')' auth git-credential"
+                }
+                'system' { }
+                default { Stop-Sync "알 수 없는 git 인증 방식: $auth" }
+            }
             $repo = Join-Path $confDir 'sync-repo'
             if (-not (Test-Path (Join-Path $repo '.git'))) {
                 New-Item -ItemType Directory -Path $repo -Force | Out-Null
@@ -360,14 +385,9 @@ try {
                 & git -C $repo config user.email "agent-keyring@$env:COMPUTERNAME"
             }
             & git -C $repo remote set-url origin $url
-            # 토큰 도우미는 .git/config 에 직접 씀 (PowerShell 5.1 이 외부 명령 인자의 큰따옴표를 깨뜨리므로 git config 명령을 쓰지 않음)
-            $gitConfig = Join-Path $repo '.git\config'
-            $text = [IO.File]::ReadAllText($gitConfig, $utf8) -replace '(?ms)^\[credential\].*?(?=^\[|\z)', ''
-            if ($cred) {
-                $helper = (Join-Path $PSScriptRoot 'git-cred.ps1') -replace '\\', '/'
-                $text = $text.TrimEnd() + "`n[credential]`n`thelper =`n`thelper = `"!powershell.exe -NoProfile -ExecutionPolicy Bypass -File '$helper' $cred`"`n"
-            }
-            [IO.File]::WriteAllText($gitConfig, $text, $utf8)
+            # 인증 도우미와 macOS · Windows 호환 설정(줄바꿈 변환 끔 등)을 .git/config 에 씀
+            # (PowerShell 5.1 이 외부 명령 인자의 큰따옴표를 깨뜨리므로 git config 명령을 쓰지 않음)
+            Set-KsSyncRepoConfig $repo $helperCmd
             $env:GIT_TERMINAL_PROMPT = '0'
             $done = $false
             for ($attempt = 1; $attempt -le 2 -and -not $done; $attempt++) {
@@ -396,8 +416,8 @@ try {
                     $done = $true
                     continue
                 }
-                & git -C $repo commit -q -m "sync: $env:COMPUTERNAME $((Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ'))"
-                & git -C $repo push -q origin "HEAD:refs/heads/$branch" 2> $null
+                & git -C $repo commit -q --no-verify -m "sync: $env:COMPUTERNAME $((Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ'))"
+                & git -C $repo push -q --no-verify origin "HEAD:refs/heads/$branch" 2> $null
                 if ($LASTEXITCODE -eq 0) {
                     if (Test-Path $newBase) { Move-Item $newBase $baseFile -Force }
                     $done = $true

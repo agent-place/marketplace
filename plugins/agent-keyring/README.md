@@ -12,6 +12,7 @@ AI 가 그 값이 필요한 명령을 실행할 때만 **필요한 항목 · 칸
 | 기본 기능(저장 · 조회 · 명령에 넣기) | OS 기본 도구(`security`, `osascript`(JXA), zsh, `xxd`) | Windows PowerShell 5.1 이상, 자격 증명 관리자 |
 | 동기화 | age — 없으면 셋업 · 동기화 때 `brew install age` 로 자동 설치(Homebrew 필요) | age — 없으면 셋업 · 동기화 때 `winget install FiloSottile.age` 로 자동 설치 |
 | 동기화 - 비공개 git 방식 | git (Xcode Command Line Tools) | Git for Windows |
+| 동기화 - git 인증 GitHub 로그인 | gh — 없으면 `brew install gh` 로 자동 설치 | gh — 없으면 `winget install GitHub.cli` 로 자동 설치 |
 
 - age 는 동기화를 쓸 때만 필요하다(두 OS 모두). 동기화를 쓰지 않으면 설치하지 않는다
 - Node.js 는 필요 없다. `.js` 파일은 macOS 기본 JXA(`osascript -l JavaScript`)로 실행하는 macOS 전용 스크립트다
@@ -124,7 +125,9 @@ powershell -ExecutionPolicy Bypass -File <같은 폴더>\scripts\windows\setting
 - 저장 입력창 상단 오른쪽의 톱니바퀴 버튼으로도 들어간다. 셋업을 마치면 입력하던 값(암호 제외)으로 입력창이 다시 열린다
 - 동기화 방식(사용 안 함 · 비공개 git · 폴더 동기화)과 자동 동기화를 고른다. 고른 방식에 맞는 칸만 보인다. 셸 연동 선택은 2.2.0 에서 없어졌다
 - 저장하면 2.1.x 이하가 넣은 셸 연동 표시 블록을 지운다. 직접 넣은 로드 줄은 건드리지 않고 알린다(위 `clean-shell` 로 지움)
-- git 인증 항목은 입력하면 이름에 그 글자가 든 `keyring/` 항목만 목록에 남는다
+- git 인증 방식은 GitHub 로그인(gh, 기본) · `keyring/` 항목의 토큰 · 이 PC 의 git 설정 중에서 고른다
+  - GitHub 로그인을 고르고 저장하면 gh 가 없을 때 설치하고, 새 터미널(PowerShell) 창에서 `gh auth login --web` 을 열어 브라우저 승인을 기다린다
+  - `keyring/` 항목 칸은 입력하면 이름에 그 글자가 든 항목만 목록에 남는다
 - 동기화를 켜면 PC 마다 age 키를 만든다. age 가 없으면 저장할 때 자동으로 설치한다(macOS Homebrew, Windows winget). 자동 설치가 안 되면 출력의 안내대로 직접 설치한다
 
 ## 업데이트
@@ -146,7 +149,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File <스킬 폴더>\scripts\wind
 
 | 방식 | 동기화 위치 | 인증 |
 |---|---|---|
-| 비공개 git | 저장소의 지정 브랜치 | 토큰을 `keyring/` 항목으로 저장해 셋업에서 고름 |
+| 비공개 git | 저장소의 지정 브랜치 | GitHub 로그인(gh, 브라우저 OAuth) · 토큰이 든 `keyring/` 항목 · 이 PC 의 git 설정 중 셋업에서 고름 |
 | 폴더 동기화 | 구글 드라이브 · iCloud Drive 데스크톱 앱이 동기화하는 로컬 폴더 | 앱 로그인 (Windows 의 iCloud 는 iCloud 앱 필요) |
 
 - 동기화 위치에는 암호문(`secrets.json.age`)과 PC 별 공개 키(`recipients.txt`)만 올라간다. 비밀 키는 각 PC 의 OS 저장소(`keyring/KS_AGE_KEY`)에 있다
@@ -157,6 +160,12 @@ powershell -NoProfile -ExecutionPolicy Bypass -File <스킬 폴더>\scripts\wind
 - 마지막 동기화 기록이 있는데 동기화 파일이 없으면 멈춘다. 받지 않은 파일을 "모든 항목 삭제"로 처리하지 않기 위함이다. iCloud 가 내려 둔 파일은 먼저 받아 본다
 - PC 를 추가하면: 새 PC 에서 셋업 → 동기화(공개 키만 올라감) → 기존 PC 에서 동기화(다시 암호화) → 새 PC 에서 다시 동기화
 - 비공개 저장소 · 개인 폴더만 쓴다
+- git 방식의 GitHub 로그인은 처음 설치한 PC 에도 미리 만든 토큰 없이 쓸 수 있다. 토큰은 gh 가 OS 저장소에 두고 동기화 때 git 이 `gh auth git-credential` 로 받는다.
+  gh 로그인 토큰은 계정의 모든 저장소에 접근할 수 있으므로, 동기화 저장소 하나로 좁히려면 그 저장소만 허용한 fine-grained 토큰을 `keyring/` 항목으로 저장해 쓴다.
+  로그인이 풀리면 동기화가 "GitHub 로그인 필요" 로 멈춘다. "GitHub 로그인해줘" 라고 요청하거나 `gh-login.sh` · `windows\gh-login.ps1` 을 실행한다
+- git 방식은 macOS · Windows 가 같은 저장소를 쓰므로, 동기화 저장소에 PC 의 전역 git 설정과 상관없이 줄바꿈 변환 끔(`core.autocrlf=false` · `core.eol=lf`),
+  실행 권한 · 한글 파일 이름 차이 무시(`core.filemode=false` · `core.quotepath=false` · `core.precomposeunicode=true`), 커밋 서명 끔(`commit.gpgsign=false`)을 고정하고,
+  커밋 · 올리기에 `--no-verify` 를 붙여 전역 훅이 백그라운드 동기화를 막지 않게 한다
 
 ## 항목 구성
 

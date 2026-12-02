@@ -61,7 +61,11 @@ $PS $D/windows/settings.ps1          # Windows
 - 셸 연동은 2.2.0 에서 없어졌다. 셋업을 저장하면 2.1.x 이하가 `~/.zshrc` · PowerShell 프로필(5.1 · 7)에 넣은 표시 블록(`>>> agent-keyring >>>`)을 지운다
     - 표시 블록 밖에 직접 넣은 로드 줄은 건드리지 않고 출력으로 알린다. 아무것도 하지 않는 줄이니 지워도 된다고 사용자에게 전한다
 - 동기화 방식: 사용 안 함 · 비공개 git · 폴더 동기화. 고른 방식에 맞는 입력칸만 보인다
-    - git: 저장소 · 브랜치 · 인증 항목(토큰이 든 keyring/ 항목). 인증 항목 칸은 입력하면 이름에 그 글자가 든 항목만 목록에 남는다(대소문자 무시). 목록에 없는 이름이면 저장하지 않고 다시 묻는다
+    - git: 저장소 · 브랜치 · git 인증 방식
+        - GitHub 로그인(gh, 처음 설치 기본값): 브라우저에서 승인하는 OAuth. 토큰을 미리 만들어 저장할 필요가 없다. 저장소 주소는 `https://` 만 쓴다(아래 "GitHub 로그인" 절)
+        - keyring/ 항목의 토큰: 토큰이 든 keyring/ 항목을 고른다. 칸은 입력하면 이름에 그 글자가 든 항목만 목록에 남는다(대소문자 무시). 목록에 없는 이름이면 저장하지 않고 다시 묻는다
+        - 이 PC 의 git 설정 그대로: 전역 자격 증명 도우미(Git Credential Manager · osxkeychain 등)에 이미 로그인돼 있을 때. 동기화는 창을 띄우지 않으므로 미리 로그인돼 있어야 한다
+        - 예전 설정(인증 방식 값 없음)은 인증 항목이 있으면 keyring/ 항목, 없으면 이 PC 의 git 설정으로 읽는다
     - 폴더 동기화: 구글 드라이브 · iCloud Drive 데스크톱 앱이 만든 로컬 폴더. 감지한 폴더가 목록에 나오고 직접 입력도 된다. 예전 설정 값 `gdrive` · `icloud` 는 폴더 동기화로 읽는다
 - 자동 동기화: 저장 · 이름 변경 · 삭제할 때 자동으로 올릴지 (동기화를 켰을 때만 보인다)
 - age 는 동기화를 쓸 때만 필요하다(두 OS 모두). 없으면 동기화를 고를 때 창 위에 "저장하면 자동 설치" 안내가 나온다
@@ -121,6 +125,28 @@ $PS $D/windows/sync.ps1        # Windows
 - 자동 동기화를 켰으면 저장 · 이름 변경 · 삭제 뒤 백그라운드로 실행되고, 결과는 설정 폴더의 `last-sync.log` 에 남는다
 - 비공개 저장소 · 개인 폴더만 쓴다. 공개 저장소에 올리지 않는다 (암호문이어도 노출 범위를 넓히지 않음)
 - 출력의 "충돌", "받기 실패", "안전 병합", "충돌 사본", "실패:" 줄은 사용자에게 그대로 알린다
+- git 방식은 macOS · Windows 가 같은 저장소를 쓰므로, 동기화 저장소(설정 폴더의 `sync-repo`)에 PC 의 전역 git 설정과 상관없이 아래를 고정한다
+  - `core.autocrlf=false` · `core.eol=lf` · `core.safecrlf=false`: 줄바꿈 변환을 하지 않아 암호문 · 공개 키 파일이 바이트 그대로 오간다
+  - `core.filemode=false` · `core.quotepath=false` · `core.precomposeunicode=true`: 실행 권한 비트 · 한글 파일 이름 차이를 무시한다
+  - `commit.gpgsign=false`, 커밋 · 올리기에 `--no-verify`: 전역 서명 설정 · 훅(pre-commit 등)이 백그라운드 동기화를 막거나 창을 띄우지 않게 한다
+- "GitHub 로그인 필요" 가 나오면 아래 "GitHub 로그인" 절을 따른다
+
+## GitHub 로그인 (git 동기화 인증 방식 gh)
+셋업에서 git 인증을 "GitHub 로그인" 으로 저장하면 셋업이 이어서 실행한다. "GitHub 로그인해줘", 동기화가 "GitHub 로그인 필요" 로 멈췄을 때도 실행한다. timeout 을 넉넉히(400000) 준다.
+```bash
+$D/gh-login.sh --check                          # macOS: 확인만
+$D/gh-login.sh                                  # macOS: 필요하면 터미널 창에서 로그인
+$PS $D/windows/gh-login.ps1 -Check              # Windows: 확인만
+$PS $D/windows/gh-login.ps1                     # Windows: 필요하면 PowerShell 창에서 로그인
+```
+- gh(GitHub CLI)가 없으면 설치한다: macOS `brew install gh`, Windows `winget install GitHub.cli`
+- 로그인돼 있지 않으면 새 터미널(PowerShell) 창에서 `gh auth login --web` 을 실행하고 로그인될 때까지(기본 5분) 기다린다.
+  실행 전에 사용자에게 "새 창에서 Enter 로 브라우저를 열고, 창에 나온 일회용 코드를 입력해 승인" 하라고 알린다
+  - 창의 "Authenticate Git with your GitHub credentials?" 질문은 어느 쪽이든 동기화에 영향 없다. n 이면 전역 git 설정을 바꾸지 않는다
+- 출력 마지막 줄: `gh=ok user=<계정>` · `gh=login-needed`(확인만에서 로그인 안 됨) · `gh=missing`(gh 설치 실패) · `gh=timeout` · `gh=failed`(창을 열지 못함, 출력의 명령을 사용자가 직접 실행)
+- 토큰은 gh 가 자기 저장소(macOS 키체인 · Windows 자격 증명 관리자)에 두고, 동기화 때 git 이 `gh auth git-credential` 로 받는다. 스킬은 토큰을 읽거나 출력하지 않는다
+- gh 로그인 토큰은 계정의 모든 저장소에 접근할 수 있다(`repo` 권한). 동기화 저장소 하나로 좁히려면 그 저장소만 허용한 fine-grained 토큰을 keyring/ 항목으로 저장하고 인증 방식을 "keyring/ 항목의 토큰" 으로 바꾸게 안내한다
+- 동기화 · 자동 동기화는 로그인 창을 띄우지 않는다. 로그인이 풀려 있으면 "GitHub 로그인 필요" 로 멈춘다
 
 ## 목록
 이름 · 사용자 이름 · 웹사이트 · 메모를 탭으로 구분해 보여 준다. 암호는 읽지 않는다.

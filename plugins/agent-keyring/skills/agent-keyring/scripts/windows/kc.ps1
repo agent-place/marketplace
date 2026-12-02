@@ -512,21 +512,59 @@ function Invoke-WithKeyring([string[]]$Names, [scriptblock]$ScriptBlock) {
     }
 }
 
-# age · age-keygen 이 있는지. winget 이 방금 설치해 이 프로세스의 PATH 에 아직 없으면 레지스트리의 PATH 를 다시 읽음
-function Test-KsAge {
-    $has = { [bool]((Get-Command age -ErrorAction SilentlyContinue) -and (Get-Command age-keygen -ErrorAction SilentlyContinue)) }
+# 명령이 모두 있는지. winget 이 방금 설치해 이 프로세스의 PATH 에 아직 없으면 레지스트리의 PATH 를 다시 읽음
+function Test-KsCommands([string[]]$Names) {
+    $has = { -not @($Names | Where-Object { -not (Get-Command $_ -CommandType Application -ErrorAction SilentlyContinue) }).Count }
     if (& $has) { return $true }
     $env:Path = (@([Environment]::GetEnvironmentVariable('Path', 'Machine'), [Environment]::GetEnvironmentVariable('Path', 'User'), $env:Path) |
         Where-Object { $_ }) -join ';'
     return (& $has)
 }
 
-# age 가 없으면 winget 으로 설치(사용자 확인 창 없이). 이미 있거나 설치했으면 $true, winget 이 없거나 실패하면 $false
-function Install-KsAge {
-    if (Test-KsAge) { return $true }
+# winget 으로 설치(사용자 확인 창 없이). 명령이 이미 있거나 설치했으면 $true, winget 이 없거나 실패하면 $false
+function Install-KsWinget([string]$Id, [string[]]$Names) {
+    if (Test-KsCommands $Names) { return $true }
     if (-not (Get-Command winget -ErrorAction SilentlyContinue)) { return $false }
-    & winget install --id FiloSottile.age --exact --silent --accept-source-agreements --accept-package-agreements --disable-interactivity *> $null
-    return (Test-KsAge)
+    & winget install --id $Id --exact --silent --accept-source-agreements --accept-package-agreements --disable-interactivity *> $null
+    return (Test-KsCommands $Names)
+}
+
+function Test-KsAge { Test-KsCommands @('age', 'age-keygen') }
+function Install-KsAge { Install-KsWinget 'FiloSottile.age' @('age', 'age-keygen') }
+
+# gh(GitHub CLI) 경로. 없으면 $null. 시험용 환경 변수 KS_GH 에 실행 파일 경로를 주면 그것을 씀
+function Get-KsGh {
+    if ($env:KS_GH) { return $env:KS_GH }
+    if (-not (Test-KsCommands @('gh'))) { return $null }
+    return (Get-Command gh -CommandType Application | Select-Object -First 1).Source
+}
+function Install-KsGh {
+    if (Get-KsGh) { return $true }
+    return (Install-KsWinget 'GitHub.cli' @('gh'))
+}
+
+# https git 주소의 호스트. https 가 아니면 $null (gh 로그인 방식은 https 로만 인증)
+function Get-KsGitHttpsHost([string]$Url) {
+    if ($Url -match '^https://([^/@]+@)?([A-Za-z0-9.-]+(:[0-9]+)?)/') { return $Matches[2] }
+    return $null
+}
+
+# 동기화 저장소(sync-repo)의 .git/config 에 인증 도우미와 macOS · Windows 호환 설정을 씀.
+#   PowerShell 5.1 이 외부 명령 인자의 큰따옴표를 깨뜨리므로 git config 명령 대신 파일을 직접 고침.
+#   $Helper: git 이 셸로 실행할 도우미 명령('!' 뒤). 비우면 이 PC 의 git 설정(전역 도우미)을 그대로 씀
+#   호환 설정: 줄바꿈 변환 끔(암호문 손상 방지) · 실행 권한 비트 무시 · 한글 파일 이름 그대로 · 커밋 서명 끔(백그라운드에서 서명 창 · 실패 방지)
+function Set-KsSyncRepoConfig([string]$Repo, [string]$Helper) {
+    $utf8 = New-Object Text.UTF8Encoding($false)
+    $gitConfig = Join-Path $Repo '.git\config'
+    $text = [IO.File]::ReadAllText($gitConfig, $utf8) -replace '(?ms)^\[(credential|agent-keyring-compat)\].*?(?=^\[|\z)', ''
+    # 앞서 이 함수가 넣은 core · commit 키를 지운 뒤 다시 넣음 (git 은 같은 키가 여러 번 있으면 마지막 값을 씀)
+    $text = $text -replace '(?m)^\t(autocrlf|eol|safecrlf|filemode|quotepath|precomposeunicode|gpgsign) = .*\r?\n', ''
+    $text = $text.TrimEnd() + "`n[core]`n`tautocrlf = false`n`teol = lf`n`tsafecrlf = false`n`tfilemode = false`n`tquotepath = false`n`tprecomposeunicode = true`n[commit]`n`tgpgsign = false`n"
+    if ($Helper) {
+        $escaped = $Helper.Replace('\', '\\').Replace('"', '\"')
+        $text += "[credential]`n`thelper =`n`thelper = `"!$escaped`"`n"
+    }
+    [IO.File]::WriteAllText($gitConfig, $text, $utf8)
 }
 
 # 셋업에서 자동 동기화를 켰으면 sync.ps1 을 숨은 창으로 실행. 결과는 %APPDATA%\agent-keyring\last-sync.log

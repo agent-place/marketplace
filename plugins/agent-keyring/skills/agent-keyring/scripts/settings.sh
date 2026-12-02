@@ -18,7 +18,7 @@ end='# <<< agent-keyring <<<'
 # 예전 이름의 표시 블록도 지움
 old_begin='# >>> keychain-secrets >>>'
 old_end='# <<< keychain-secrets <<<'
-source "$dir/age.zsh"
+source "$dir/deps.zsh"
 
 # JSON 값 하나를 읽음 (경로 예: sync.method). 없으면 빈 문자열
 json_get() {
@@ -92,12 +92,34 @@ if [[ $method != none && -n $method ]]; then
 fi
 
 print -r -- "$merged" > "$conf"
+
+# git 인증이 GitHub 로그인(gh)이면 gh 를 준비하고, 로그인돼 있지 않으면 터미널 창에서 로그인(브라우저 OAuth)
+auth=$(json_get "$merged" sync.git.auth)
+[[ -n $auth ]] || { [[ -n $(json_get "$merged" sync.git.credential) ]] && auth=keyring || auth=system; }
+gh_note=''
+if [[ $method == git && $auth == gh ]]; then
+  if ks_git_https_host "$(json_get "$merged" sync.git.url)"; then
+    gh_out=$(zsh "$dir/gh-login.sh" "$REPLY")
+    print -r -- "${gh_out%$'\n'*}" | grep -v '^gh='
+    gh_note=${gh_out##*$'\n'}
+  else
+    gh_note='저장소 주소가 https 가 아님. GitHub 로그인(gh) 방식은 https://github.com/<계정>/<저장소>.git 형식만 씀'
+  fi
+fi
+
 print "설정 파일: $conf"
 [[ $shell_removed == true ]] && print "셸 연동 블록 지움: $zshrc (2.2.0 부터 비밀 값은 필요한 명령에만 넣음)"
 [[ $manual_shell == true ]] && print "직접 넣은 로드 줄이 남아 있음: $zshrc (2.2.0 부터 아무것도 하지 않으니 지워도 됨)"
 print "동기화 방식: ${method:-none}"
 case $method in
-  git) print "  저장소: $(json_get "$merged" sync.git.url) ($(json_get "$merged" sync.git.branch)), 인증 항목: $(json_get "$merged" sync.git.credential)" ;;
+  git)
+    print "  저장소: $(json_get "$merged" sync.git.url) ($(json_get "$merged" sync.git.branch))"
+    case $auth in
+      gh) print "  인증: GitHub 로그인 (gh) — ${gh_note:-확인 안 됨}" ;;
+      keyring) print "  인증: keyring/ 항목 $(json_get "$merged" sync.git.credential)" ;;
+      *) print '  인증: 이 PC 의 git 설정' ;;
+    esac
+    ;;
   folder|gdrive|icloud) print "  폴더: $(json_get "$merged" sync.folder)" ;;
 esac
 print "자동 동기화: $(json_get "$merged" sync.autoPush)"
