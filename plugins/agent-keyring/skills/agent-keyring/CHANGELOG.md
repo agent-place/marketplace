@@ -18,6 +18,7 @@
 - 저장 창이 붙여 넣은 토큰의 종류를 알아내 빈 웹사이트 · 메모를 채우고, 잘못 넣은 것으로 보이는 값은 한 번 알린다(창 안에서만, 값은 AI 에게 가지 않음)
 - `.env` · `.netrc` · `.pgpass` · `~/.aws/credentials` · `~/.git-credentials` 의 평문 비밀 값을 키링으로 옮긴다(`import.sh` · `import.ps1`). 원본 삭제는 백업 여부를 정해야 한다
 - 메모의 `만료: YYYY-MM-DD` 가 지났거나 7일 안이면 목록 끝에 알린다
+- 목록을 웹사이트 호스트(`--site`, Windows `-Site`) · 글자(`--match`, Windows `-Match`)로 거른다. AI 는 거른 목록부터 보고, 맞는 항목이 없을 때만 전체 목록을 본다
 - 올릴 때: 동기화하는 PC 를 모두 2.2.0 으로 올리고, PC 마다 셋업 창을 열어 저장한다(새 키로 바뀜). 원격을 읽지 못하면 동기화 위치의 `secrets.json.age` · `recipients.txt` 를 지우고 한 PC 씩 다시 동기화한 뒤 새 PC 를 승인한다
 - 올릴 때: `~/.zshrc` · PowerShell 프로필에 남은 예전 로드 줄을 지운다("키링 셸 로드 줄 정리해줘")
 - 올릴 때: `with-keyring` 첫 인자가 항목 지정(`JIRA` 등)으로 바뀌었고 `Import-KsEnv` 는 없어졌다(`Invoke-WithKeyring NAME { ... }` 사용)

@@ -9,11 +9,16 @@
 #   powershell -File kc.ps1 list             이름 · 사용자 이름 · 웹사이트 · 메모를 탭으로 구분해 출력 (암호 제외)
 #                                            알릴 것(업데이트 · 변경 내역)이 있으면 update.ps1 -Notice 의 출력을 덧붙인다 (KS_NOTICE=0 이면 하지 않음)
 #                                            메모의 만료일이 지났거나 7일 안이면 [agent-keyring 알림] 만료 줄도 덧붙인다
+#   powershell -File kc.ps1 list [-Site 주소] [-Match 단어]
+#                                            거른 목록. -Site: 웹사이트 호스트가 같거나 한쪽이 다른 쪽의 하위 도메인,
+#                                            -Match: 이름 · 사용자 이름 · 웹사이트 · 메모에 든 글자(대소문자 무시). 맞는 항목이 없으면 종료 코드 1
+#                                            (list 단어 = list -Match 단어. 만료 알림은 거른 항목만)
 #   powershell -File kc.ps1 get NAME FIELD   속성 하나 출력 (FIELD: user | site | memo). 항목이 없으면 종료 코드 44
 #   powershell -File kc.ps1 rename OLD NEW   이름만 변경. 새 이름이 있으면 종료 코드 1
 #   powershell -File kc.ps1 delete NAME      삭제(예전 접두어에 남은 같은 이름도). 항목이 없으면 종료 코드 44
 #   powershell -File kc.ps1 migrate [-DryRun] 예전 접두어 항목을 keyring/ 로 옮김. 옮기지 못한 항목이 있으면 종료 코드 1
-param([string]$Command, [string]$Name, [string]$Arg, [switch]$DryRun)
+# -Site · -Match 는 별칭. 이 파일을 점 소싱하면 param 변수가 부른 쪽 변수를 덮으므로(save.ps1 의 $Site 등) 겹치지 않는 이름을 쓴다
+param([string]$Command, [string]$Name, [string]$Arg, [switch]$DryRun, [Alias('Site')][string]$ListSite, [Alias('Match')][string]$ListMatch)
 
 # 2.0.0 이하의 KsCred(UTF-16 저장)가 같은 세션에 올라와 있어도 섞이지 않게 이름을 바꿈
 if (-not ('KsCred2' -as [type])) {
@@ -645,6 +650,38 @@ function Get-KsExpiryNotes($Items, [datetime]$Today = (Get-Date).Date) {
     }
 }
 
+# 웹사이트 값(URL · 호스트 · jdbc:mysql://host:port/db 등)에서 호스트만 소문자로 꺼낸다. macOS kc.js 의 siteHost 와 같은 규칙
+function Get-KsSiteHost([string]$Site) {
+    $s = "$Site".Trim().ToLowerInvariant()
+    $i = $s.IndexOf('://')
+    if ($i -ge 0) { $s = $s.Substring($i + 3) }
+    $s = ($s -split '[/?#]', 2)[0]
+    $s = $s.Substring($s.LastIndexOf('@') + 1)
+    return ($s -replace ':\d*$', '' -replace '^\[|\]$', '' -replace '\.$', '')
+}
+
+# 목록 거르기. macOS kc.js 의 listMatches 와 같은 규칙
+#   $Site: 호스트가 같거나 한쪽이 다른 쪽의 하위 도메인(짧은 쪽에 점이 있을 때만. "net" 같은 최상위 도메인만으로는 맞지 않음)
+#   $Match: 이름 · 사용자 이름 · 웹사이트 · 메모 중 하나에 든 글자(대소문자 무시). 둘 다 주면 둘 다 맞아야 함
+function Test-KsListMatch($Item, [string]$Site, [string]$Match) {
+    if ($Site) {
+        $q = Get-KsSiteHost $Site
+        $h = Get-KsSiteHost $Item.Site
+        if (-not $q -or -not $h) { return $false }
+        $sub = { param($a, $b) $a.EndsWith(".$b", [StringComparison]::Ordinal) -and $b.Contains('.') }
+        if (-not ($q -ceq $h -or (& $sub $q $h) -or (& $sub $h $q))) { return $false }
+    }
+    if ($Match) {
+        $w = $Match.ToLowerInvariant()
+        $hit = $false
+        foreach ($f in @($Item.Name, $Item.User, $Item.Site, $Item.Memo)) {
+            if ("$f".ToLowerInvariant().Contains($w)) { $hit = $true; break }
+        }
+        if (-not $hit) { return $false }
+    }
+    return $true
+}
+
 if (-not $Command) {
     return
 }
@@ -652,13 +689,16 @@ if (-not $Command) {
 [Console]::OutputEncoding = [Text.Encoding]::UTF8
 switch ($Command) {
     'list' {
-        $items = @(Get-KsList)
+        if (-not $ListMatch -and $Name) { $ListMatch = $Name }
+        $filtered = [bool]($ListSite -or $ListMatch)
+        $items = @(Get-KsList | Where-Object { -not $filtered -or (Test-KsListMatch $_ $ListSite $ListMatch) })
         $items | ForEach-Object { "$($_.Name)`t$($_.User)`t$($_.Site)`t$($_.Memo)" }
         # 알릴 것(업데이트 · 변경 내역 · 만료일)이 있으면 덧붙임. 네트워크를 기다리지 않고, 없으면 아무것도 내지 않는다
         if ($env:KS_NOTICE -ne '0') {
             try { & (Join-Path $PSScriptRoot 'update.ps1') -Notice } catch { }
             Get-KsExpiryNotes $items
         }
+        if ($filtered -and -not $items.Count) { exit 1 }
     }
     'get' {
         $item = Get-KsItem $Name
@@ -694,7 +734,7 @@ switch ($Command) {
         if (-not ($ok -is [bool] -and $ok)) { exit 1 }
     }
     default {
-        Write-Error '사용: kc.ps1 list | get NAME user|site|memo | rename OLD NEW | delete NAME | migrate [-DryRun]'
+        Write-Error '사용: kc.ps1 list [-Site 주소] [-Match 단어] | get NAME user|site|memo | rename OLD NEW | delete NAME | migrate [-DryRun]'
         exit 2
     }
 }

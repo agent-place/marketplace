@@ -72,7 +72,11 @@ Windows 의 PowerShell 스크립트는 `powershell.exe -NoProfile -ExecutionPoli
 ```bash
 osascript -l JavaScript $D/kc.js list        # macOS
 $PS $D/windows/kc.ps1 list                   # Windows
+osascript -l JavaScript $D/kc.js list --site jira.example.com --match jira   # 거르기(macOS)
+$PS $D/windows/kc.ps1 list -Site jira.example.com -Match jira                # 거르기(Windows)
 ```
+- 항목을 고를 때는 거른 목록부터 본다. 대상 주소를 알면 `--site`(호스트 · 하위 도메인), 서비스 이름만 알면 `--match`(이름 · 사용자 이름 · 웹사이트 · 메모에 든 글자).
+  맞는 항목이 없으면(종료 코드 1) 그때 전체 목록을 본다. 작업과 무관한 항목 정보를 대화에 들이지 않기 위해서다
 - 끝에 `[agent-keyring 알림]` 줄이 붙으면 위 "그 밖의 작업" 절을 따른다(macOS 는 표준 오류로 나옴). 항목 줄이 아니다
 - 메모의 `만료: YYYY-MM-DD` 가 지났거나 7일 안이면 `[agent-keyring 알림] 만료 지남: NAME` · `만료 임박: NAME` 줄이 붙는다.
   하던 작업을 마친 뒤 알린다. 만료가 지난 항목을 쓰려는 작업이면 쓰기 전에 알리고, 새 값은 같은 제목으로 입력창을 띄워 받는다
@@ -146,7 +150,7 @@ $PS $D/windows/kc.ps1 list                   # Windows
 명령이 끝나면 변수는 사라진다. 다음 명령에서 또 필요하면 다시 넣는다.
 
 **순서**
-1. 목록(이름 · 사용자 이름 · 웹사이트 · 메모)을 보고 쓸 항목을 고른다. 메모의 제약을 먼저 확인한다(아래 메모 절)
+1. 목록(거른 목록 먼저, 위 목록 절)을 보고 쓸 항목을 고른다. 메모의 제약을 먼저 확인한다(아래 메모 절)
 2. 그 명령에 필요한 칸만 고른다. 지정 형식 `NAME[:칸+칸]`, 여러 항목은 쉼표로 잇는다
    | 지정 | 넣는 변수 | 쓰는 경우 |
    |---|---|---|

@@ -5,6 +5,10 @@
 //                                                    알릴 것(업데이트 · 변경 내역)이 있으면 update.sh --notice 의 출력을 표준 오류로 덧붙인다
 //                                                    메모의 만료일이 지났거나 7일 안이면 [agent-keyring 알림] 만료 줄도 표준 오류로 덧붙인다
 //                                                    (KS_NOTICE=0 이면 하지 않음. 이름만 쓰는 내부 호출용)
+//   osascript -l JavaScript kc.js list [--site 주소] [--match 단어]
+//                                                    거른 목록. --site: 웹사이트 호스트가 같거나 한쪽이 다른 쪽의 하위 도메인,
+//                                                    --match: 이름 · 사용자 이름 · 웹사이트 · 메모에 든 글자(대소문자 무시). 맞는 항목이 없으면 종료 코드 1
+//                                                    (list 단어 = list --match 단어. 만료 알림은 거른 항목만)
 //   osascript -l JavaScript kc.js get NAME FIELD     한 항목의 속성 하나 출력 (FIELD: user | site | memo). 항목이 없으면 종료 코드 44
 //   osascript -l JavaScript kc.js svc NAME           그 항목이 실제로 저장된 서비스 이름(keyring/NAME, 없으면 예전 접두어). 없으면 종료 코드 44
 //   osascript -l JavaScript kc.js legacy             아직 예전 접두어로만 있는 항목. 이름 · 서비스 이름을 탭으로 구분(옮길 대상)
@@ -73,6 +77,52 @@ function expiryNotes(items, today) {
 }
 
 /**
+ * 웹사이트 값(URL · 호스트 · jdbc:mysql://host:port/db 등)에서 호스트만 소문자로 꺼낸다. windows/kc.ps1 의 Get-KsSiteHost 와 같은 규칙
+ * @param {string} site
+ * @return {string}
+ */
+function siteHost(site) {
+  let s = String(site || '').trim().toLowerCase();
+  const i = s.indexOf('://');
+  if (i >= 0) {
+    s = s.slice(i + 3);
+  }
+  s = s.split(/[/?#]/)[0];
+  s = s.slice(s.lastIndexOf('@') + 1);
+  return s.replace(/:\d*$/, '').replace(/^\[|\]$/g, '').replace(/\.$/, '');
+}
+
+/**
+ * 목록 거르기. windows/kc.ps1 의 Test-KsListMatch 와 같은 규칙
+ * site: 호스트가 같거나 한쪽이 다른 쪽의 하위 도메인(짧은 쪽에 점이 있을 때만). match: 이름 · 사용자 이름 · 웹사이트 · 메모 중 하나에 든 글자(대소문자 무시).
+ * 둘 다 주면 둘 다 맞아야 한다
+ * @param {{name: string, user: string, site: string, memo: string}} it
+ * @param {string} site
+ * @param {string} match
+ * @return {boolean}
+ */
+function listMatches(it, site, match) {
+  if (site) {
+    const q = siteHost(site);
+    const h = siteHost(it.site);
+    if (!q || !h) {
+      return false;
+    }
+    const sub = (a, b) => a.endsWith('.' + b) && b.includes('.');
+    if (!(q === h || sub(q, h) || sub(h, q))) {
+      return false;
+    }
+  }
+  if (match) {
+    const w = match.toLowerCase();
+    if (![it.name, it.user, it.site, it.memo].some((f) => String(f || '').toLowerCase().includes(w))) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/**
  * 업데이트 · 변경 내역 알림(update.sh --notice)을 표준 오류로 낸다. 네트워크를 기다리지 않고, 알릴 것이 없으면 아무것도 내지 않는다
  */
 function notice() {
@@ -134,7 +184,24 @@ function parse(text) {
  * @return {string} 출력할 문자열
  */
 function main(argv) {
+  const usage = '사용: kc.js list [--site 주소] [--match 단어] | kc.js get NAME user|site|memo | kc.js svc NAME | kc.js legacy';
   if (argv[0] === 'list' || argv[0] === 'legacy') {
+    let site = '';
+    let match = '';
+    for (let i = 1; argv[0] === 'list' && i < argv.length; i++) {
+      if ((argv[i] === '--site' || argv[i] === '--match') && i + 1 < argv.length) {
+        if (argv[i] === '--site') {
+          site = argv[++i];
+        } else {
+          match = argv[++i];
+        }
+      } else if (!argv[i].startsWith('-') && !match) {
+        match = argv[i];
+      } else {
+        console.log(usage);
+        $.exit(2);
+      }
+    }
     // 이름 → 행. PREFIXES 앞쪽 접두어가 우선
     const rows = {};
     parse(exec(['/usr/bin/security', 'dump-keychain']).out).forEach((it) => {
@@ -151,16 +218,26 @@ function main(argv) {
       if (rows[name] && PREFIXES.indexOf(rows[name].prefix) <= PREFIXES.indexOf(prefix)) {
         return;
       }
-      rows[name] = { prefix, memo: it.icmt || '', line: [name, it.acct || '', it.gena || '', it.icmt || ''].join('\t') };
+      rows[name] = {
+        prefix,
+        user: it.acct || '',
+        site: it.gena || '',
+        memo: it.icmt || '',
+        line: [name, it.acct || '', it.gena || '', it.icmt || ''].join('\t'),
+      };
     });
     if (argv[0] === 'legacy') {
       return Object.keys(rows).filter((n) => rows[n].prefix !== PREFIX).sort().map((n) => `${n}\t${rows[n].prefix}${n}`).join('\n');
     }
+    const names = Object.keys(rows).sort().filter((n) => listMatches(Object.assign({ name: n }, rows[n]), site, match));
     notice();
     if ($.getenv('KS_NOTICE') !== '0') {
-      expiryNotes(Object.keys(rows).map((n) => ({ name: n, memo: rows[n].memo }))).forEach((l) => console.log(l));
+      expiryNotes(names.map((n) => ({ name: n, memo: rows[n].memo }))).forEach((l) => console.log(l));
     }
-    return Object.keys(rows).sort().map((n) => rows[n].line).join('\n');
+    if ((site || match) && !names.length) {
+      $.exit(1);
+    }
+    return names.map((n) => rows[n].line).join('\n');
   }
   if (argv[0] === 'svc' && argv.length === 2) {
     const prefix = PREFIXES.find((p) => exec(['/usr/bin/security', 'find-generic-password', '-s', p + argv[1]]).code === 0);
@@ -179,7 +256,7 @@ function main(argv) {
     }
     $.exit(44);
   }
-  console.log('사용: kc.js list | kc.js get NAME user|site|memo | kc.js svc NAME | kc.js legacy');
+  console.log(usage);
   $.exit(2);
 }
 
