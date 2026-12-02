@@ -7,6 +7,7 @@
 #   . kc.ps1                                 함수만 불러옴 (save.ps1 · sync.ps1 · with-keyring.ps1 · export-env.ps1 이 사용)
 #   . kc.ps1; Invoke-WithKeyring JIRA { ... } 고른 항목 · 칸만(NAME[:칸+칸]) 환경 변수로 넣고 스크립트 블록을 실행한 뒤 바로 지움 (PowerShell 도구용)
 #   powershell -File kc.ps1 list             이름 · 사용자 이름 · 웹사이트 · 메모를 탭으로 구분해 출력 (암호 제외)
+#                                            알릴 것(업데이트 · 변경 내역)이 있으면 update.ps1 -Notice 의 출력을 덧붙인다 (KS_NOTICE=0 이면 하지 않음)
 #   powershell -File kc.ps1 get NAME FIELD   속성 하나 출력 (FIELD: user | site | memo). 항목이 없으면 종료 코드 44
 #   powershell -File kc.ps1 rename OLD NEW   이름만 변경. 새 이름이 있으면 종료 코드 1
 #   powershell -File kc.ps1 delete NAME      삭제(예전 접두어에 남은 같은 이름도). 항목이 없으면 종료 코드 44
@@ -602,6 +603,10 @@ if (-not $Command) {
 switch ($Command) {
     'list' {
         Get-KsList | ForEach-Object { "$($_.Name)`t$($_.User)`t$($_.Site)`t$($_.Memo)" }
+        # 알릴 것(업데이트 · 변경 내역)이 있으면 덧붙임. 네트워크를 기다리지 않고, 없으면 아무것도 내지 않는다
+        if ($env:KS_NOTICE -ne '0') {
+            try { & (Join-Path $PSScriptRoot 'update.ps1') -Notice } catch { }
+        }
     }
     'get' {
         $item = Get-KsItem $Name

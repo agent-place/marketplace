@@ -2,6 +2,8 @@
 // 예전 접두어 aisecrets/ (1.3.0) · env/ (1.2.0 이하) 항목도 함께 읽는다(옮기기 전 호환). 같은 이름이 여럿이면 keyring/ · aisecrets/ · env/ 순으로 쓴다
 // 사용:
 //   osascript -l JavaScript kc.js list               이름 · 사용자 이름 · 웹사이트 · 메모를 탭으로 구분해 출력
+//                                                    알릴 것(업데이트 · 변경 내역)이 있으면 update.sh --notice 의 출력을 표준 오류로 덧붙인다
+//                                                    (KS_NOTICE=0 이면 하지 않음. 이름만 쓰는 내부 호출용)
 //   osascript -l JavaScript kc.js get NAME FIELD     한 항목의 속성 하나 출력 (FIELD: user | site | memo). 항목이 없으면 종료 코드 44
 //   osascript -l JavaScript kc.js svc NAME           그 항목이 실제로 저장된 서비스 이름(keyring/NAME, 없으면 예전 접두어). 없으면 종료 코드 44
 //   osascript -l JavaScript kc.js legacy             아직 예전 접두어로만 있는 항목. 이름 · 서비스 이름을 탭으로 구분(옮길 대상)
@@ -34,6 +36,27 @@ function exec(args) {
   task.waitUntilExit;
   const out = $.NSString.alloc.initWithDataEncoding(data, $.NSUTF8StringEncoding);
   return { out: out.isNil() ? '' : out.js, code: task.terminationStatus };
+}
+
+/**
+ * 업데이트 · 변경 내역 알림(update.sh --notice)을 표준 오류로 낸다. 네트워크를 기다리지 않고, 알릴 것이 없으면 아무것도 내지 않는다
+ */
+function notice() {
+  try {
+    if ($.getenv('KS_NOTICE') === '0') {
+      return;
+    }
+    const self = ObjC.deepUnwrap($.NSProcessInfo.processInfo.arguments).find((a) => /(^|\/)kc\.js$/.test(a));
+    if (!self) {
+      return;
+    }
+    const out = exec(['/bin/zsh', self.replace(/kc\.js$/, 'update.sh'), '--notice']).out.trim();
+    if (out) {
+      console.log(out);
+    }
+  } catch (e) {
+    // 알림은 목록에 덧붙는 것이라 실패해도 목록은 그대로 낸다
+  }
 }
 
 /**
@@ -99,6 +122,7 @@ function main(argv) {
     if (argv[0] === 'legacy') {
       return Object.keys(rows).filter((n) => rows[n].prefix !== PREFIX).sort().map((n) => `${n}\t${rows[n].prefix}${n}`).join('\n');
     }
+    notice();
     return Object.keys(rows).sort().map((n) => rows[n].line).join('\n');
   }
   if (argv[0] === 'svc' && argv.length === 2) {

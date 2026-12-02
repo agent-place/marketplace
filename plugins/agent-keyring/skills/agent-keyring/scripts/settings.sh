@@ -30,7 +30,7 @@ current=$( [[ -r $conf ]] && cat "$conf" || print '{}' )
 # 설정은 사용자가 셋업 창에서 고른 값만 쓴다. 예전의 창 없는 경로(KS_SETUP_JSON)는 에이전트가 속으면
 # 사용자 확인 없이 동기화 위치를 바꿔 비밀 값이 새 나갈 수 있어 없앴다
 {
-  names=$(osascript -l JavaScript "$dir/kc.js" list 2>/dev/null | cut -f1 | tr '\n' '\t')
+  names=$(KS_NOTICE=0 osascript -l JavaScript "$dir/kc.js" list 2>/dev/null | cut -f1 | tr '\n' '\t')
   gdrive=( ~/Library/CloudStorage/GoogleDrive-*/(My\ Drive|내\ 드라이브)(N/) )
   icloud=( ~/Library/Mobile\ Documents/com~apple~CloudDocs(N/) )
   has_age=false

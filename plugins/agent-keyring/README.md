@@ -61,8 +61,8 @@ Invoke-WithKeyring JIRA { Invoke-RestMethod "$env:JIRA_URL/rest/api/3/myself" -H
 2.2.0 에서 "셸 시작 때 모든 항목을 환경 변수로 등록" 기능(셸 연동)을 없앴다. 2.1.x 이하에서 셸 연동을 켰거나 README 의 로드 줄을 직접 넣었다면,
 `~/.zshrc` · PowerShell 프로필에 그 줄이 남아 있다. 남은 줄은 2.2.0 에서 아무것도 하지 않지만(빈 `load-env`) 지운다.
 
-1. 플러그인을 2.2.0 으로 올린다 (`/plugin` 에서 agent-place 마켓플레이스 갱신 → agent-keyring 업데이트. 수동 설치는 `update.sh` · `update.ps1`)
-2. Claude Code 에 "키링 셸 로드 줄 정리해줘" 라고 요청하거나 직접 실행한다. 업데이트 확인(`update.sh --check`) · 셋업 출력에도 남은 줄의 위치가 나온다.
+1. 플러그인을 2.2.0 이상으로 올린다 (`/plugin` 에서 agent-place 마켓플레이스 갱신 → agent-keyring 업데이트. 수동 설치는 `update.sh` · `update.ps1`)
+2. Claude Code 에 "키링 셸 로드 줄 정리해줘" 라고 요청하거나 직접 실행한다. 키링 목록의 알림 · 업데이트 확인(`update.sh --check`) · 셋업 출력에도 남은 줄의 위치가 나온다.
    Claude 는 지울지와 백업할지를 먼저 묻는다. 백업 여부(`--backup` · `--no-backup`)를 주지 않으면 스크립트는 지우지 않는다
 
    ```bash
@@ -152,7 +152,13 @@ powershell -NoProfile -ExecutionPolicy Bypass -File <스킬 폴더>\scripts\wind
   - 적용하면 적용한 버전들의 절
   - 플러그인 자동 업데이트처럼 스크립트 밖에서 버전이 바뀌었으면, 그 뒤 처음 확인할 때 바뀐 버전들의 절.
     지난번에 본 버전은 macOS `~/.cache/agent-keyring/seen-version`, Windows `%LOCALAPPDATA%\agent-keyring\seen-version` 에 둔다
-  - Claude Code 는 세션에서 키링을 처음 쓸 때 확인하므로, 바뀐 점과 올릴 때 할 일(`- 올릴 때:` 줄)을 알려 준다
+- 자동 확인: Claude Code 가 따로 확인 명령을 실행하지 않는다(토큰 · 도구 호출을 쓰지 않음). 키링 목록(`kc.js list` · `kc.ps1 list`) 출력 끝에
+  알릴 것이 있을 때만 `[agent-keyring 알림]` 줄이 붙고, Claude Code 가 하던 작업을 마친 뒤 알려 준다. 알릴 것이 없으면 아무것도 붙지 않는다
+  - GitHub 확인은 일주일에 한 번만. 목록은 기다리지 않고 확인용 프로세스를 띄운 뒤 바로 끝나며, 결과는 다음 목록 때 알린다.
+    스케줄 등록 · 상주 프로그램은 없고, 키링 목록을 쓰지 않으면 아무것도 실행되지 않는다
+  - 알리는 것: 바뀐 버전의 변경 내역과 올릴 때 할 일(`- 올릴 때:` 줄, 한 번), 새 버전(확인한 주에 한 번), 예전 셸 로드 줄(일주일에 한 번)
+  - 기록: macOS `~/.cache/agent-keyring/`, Windows `%LOCALAPPDATA%\agent-keyring\` 의 `last-check`(마지막 확인 시각 · 최신 버전) · `notified` · `latest-CHANGELOG.md`
+  - "업데이트 확인해줘" 처럼 직접 요청하면(`--check` · `-Check`) 그 자리에서 GitHub 를 확인한다
 
 ## 동기화
 

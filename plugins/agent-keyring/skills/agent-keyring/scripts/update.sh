@@ -3,19 +3,30 @@
 # 수동 설치(~/.claude/skills/agent-keyring 등)면 스킬 폴더를 최신본으로 바꾼다.
 # 플러그인으로 설치한 경우(경로에 /plugins/cache/ 포함)는 파일을 바꾸지 않고 플러그인 업데이트 방법을 안내한다.
 # 스킬 폴더에는 설정 · 비밀이 없다(설정은 ~/.config/agent-keyring, 비밀은 키체인). 교체해도 항목은 그대로다.
-# 사용: update.sh            새 버전이 있으면 받아 적용
-#       update.sh --check    비교 결과만 출력
-# 출력 첫 줄: current=<이 스킬 버전> latest=<최신 버전> status=<up-to-date|update-available|updated|plugin|unknown>
+# 사용: update.sh            새 버전이 있으면 받아 적용 (사용자가 요청했을 때)
+#       update.sh --check    지금 GitHub 에서 확인하고 비교 결과 출력 (사용자가 요청했을 때)
+#       update.sh --notice   자동 확인. 목록(kc.js list)이 부른다. 네트워크를 기다리지 않고, 알릴 것이 없으면 아무것도 출력하지 않는다
+#         - GitHub 확인은 일주일에 한 번만, 백그라운드(--refresh)로 한다. 결과는 다음 --notice 가 읽는다
+#         - 알릴 것: 지난번 뒤 바뀐 버전의 변경 내역(한 번), 새 버전(확인한 주에 한 번), 예전 셸 로드 줄(확인한 주에 한 번)
+#         - 알릴 것이 있으면 첫 줄이 [agent-keyring 알림]
+#       update.sh --refresh  GitHub 에서 최신 버전 · 변경 내역을 받아 기록만 함 (--notice 가 백그라운드로 실행)
+# --check · 적용의 출력 첫 줄: current=<이 스킬 버전> latest=<최신 버전> status=<up-to-date|update-available|updated|plugin|unknown>
 # 첫 줄 뒤에 변경 내역(스킬 폴더의 CHANGELOG.md)을 보여 준다
 #   == 이번에 적용된 변경 내역 (<이전> → <현재>) ==   지난번 실행 뒤 버전이 바뀌었으면 (플러그인 자동 업데이트 포함)
 #   == 새 버전 변경 내역 (<현재> → <최신>) ==          새 버전이 있으면 (GitHub 의 CHANGELOG.md)
 #   == 적용한 변경 내역 (<이전> → <최신>) ==            이번 실행에서 새 버전을 적용했으면
-#   지난번에 본 버전은 ${XDG_CACHE_HOME:-~/.cache}/agent-keyring/seen-version 에 둔다
+# 기록 (${XDG_CACHE_HOME:-~/.cache}/agent-keyring): seen-version(지난번에 본 버전), last-check(마지막 GitHub 확인 시각 · 그때 최신 버전),
+#   latest-CHANGELOG.md(새 버전이 있을 때 받아 둔 변경 내역), notified(새 버전을 마지막으로 알린 시각)
 # 그 뒤에, 2.1.x 이하가 ~/.zshrc 에 남긴 셸 로드 줄이 있으면 그 위치와 지우는 방법(clean-shell.sh)을 알린다
 # 이전 버전은 ${XDG_CACHE_HOME:-~/.cache}/agent-keyring/backup/<이전 버전> 에 둔다 (스킬 폴더 밖. 안에 두면 같은 스킬이 둘로 보임)
 # 바꿀 때: KS_UPDATE_REPO(기본 agent-place/marketplace), KS_UPDATE_REF(브랜치, 기본 main)
 set -u
 dir=${0:A:h}
+mode=${1:-}
+case $mode in
+  ''|--check|--notice|--refresh) ;;
+  *) print "사용: update.sh [--check | --notice]" >&2; exit 2 ;;
+esac
 
 # ~/.zshrc 에 예전 셸 로드 줄이 남아 있으면 알림 (clean-shell.sh --check 의 둘째 줄부터)
 shell_hint() {
@@ -33,11 +44,38 @@ current=$( [[ -r $skill/VERSION ]] && tr -d ' \r\n' < $skill/VERSION )
 current=${current:-0.0.0}
 cache_dir=${XDG_CACHE_HOME:-$HOME/.cache}/agent-keyring
 seen_file=$cache_dir/seen-version
+check_file=$cache_dir/last-check
+remote_log_file=$cache_dir/latest-CHANGELOG.md
+notified_file=$cache_dir/notified
+week=$(( 7 * 24 * 3600 ))
+now=$(date +%s)
 
 # $2 가 $1 보다 높은 버전이면 참 (x.y.z 숫자 비교)
 newer() {
   [[ $1 != $2 ]] && [[ $(printf '%s\n%s\n' "$1" "$2" | sort -t. -k1,1n -k2,2n -k3,3n | tail -1) == $2 ]]
 }
+
+# GitHub 에서 최신 버전을 받아 $latest 에 두고 기록. 새 버전이면 변경 내역도 받아 둠.
+# 받지 못해도 시각은 기록한다(자동 확인은 일주일 동안 다시 시도하지 않음)
+fetch_latest() {
+  local log=''
+  latest=$(curl -fsSL --max-time 10 "https://raw.githubusercontent.com/$repo/$ref/$sub/VERSION" 2> /dev/null | tr -d ' \r\n')
+  [[ -n $latest ]] && newer "$current" "$latest" &&
+    log=$(curl -fsSL --max-time 10 "https://raw.githubusercontent.com/$repo/$ref/$sub/CHANGELOG.md" 2> /dev/null)
+  mkdir -p "$cache_dir" 2> /dev/null || return 0
+  print -r -- "$now"$'\n'"$latest" > "$check_file" 2> /dev/null
+  if [[ -n $log ]]; then
+    print -r -- "$log" > "$remote_log_file" 2> /dev/null
+  else
+    rm -f "$remote_log_file"
+  fi
+  return 0
+}
+
+if [[ $mode == --refresh ]]; then
+  fetch_latest
+  exit 0
+fi
 
 # 변경 내역 글($1)에서 $2 < 버전 <= $3 인 절만 출력. $2 가 - 이면 $3 절만
 changes_between() {
@@ -85,14 +123,38 @@ fi
 mkdir -p "$cache_dir" 2> /dev/null && print -r -- "$current" > "$seen_file" 2> /dev/null
 show_applied() { [[ -n $applied ]] && print -r -- "$applied"; return 0; }
 
-# 새 버전의 변경 내역 (GitHub 의 CHANGELOG.md). 받지 못하면 조용히 넘어감
+# 새 버전의 변경 내역 (받아 둔 GitHub 의 CHANGELOG.md). 없으면 조용히 넘어감
 show_upcoming() {
-  local remote_log
-  remote_log=$(curl -fsSL --max-time 10 "https://raw.githubusercontent.com/$repo/$ref/$sub/CHANGELOG.md" 2> /dev/null) || return 0
-  print_changes "== 새 버전 변경 내역 ($current → $latest) ==" "$remote_log" "$current" "$latest"
+  [[ -r $remote_log_file ]] || return 0
+  print_changes "== 새 버전 변경 내역 ($current → $latest) ==" "$(cat -- "$remote_log_file")" "$current" "$latest"
 }
 
-latest=$(curl -fsSL --max-time 10 "https://raw.githubusercontent.com/$repo/$ref/$sub/VERSION" 2>/dev/null | tr -d ' \r\n')
+if [[ $mode == --notice ]]; then
+  last=0 latest=''
+  [[ -r $check_file ]] && { read -r last; read -r latest; } < $check_file
+  [[ $last == <-> ]] || last=0
+  notified=$( [[ -r $notified_file ]] && tr -d ' \r\n' < $notified_file )
+  [[ $notified == <-> ]] || notified=0
+  out=$applied
+  # 새 버전: GitHub 을 확인한 뒤 처음 한 번만 알림 (확인이 일주일에 한 번이므로 알림도 일주일에 한 번)
+  if [[ -n $latest ]] && newer "$current" "$latest" && (( last > notified )); then
+    out+=${out:+$'\n'}"== 새 버전 $latest 있음 (현재 $current). 적용은 사용자에게 물은 뒤 update.sh =="
+    up=$(show_upcoming)
+    [[ -n $up ]] && out+=$'\n'$up
+    print -r -- "$now" > "$notified_file" 2> /dev/null
+  fi
+  # 일주일에 한 번: 백그라운드로 GitHub 확인(결과는 다음 번에 읽음), 예전 셸 로드 줄 점검
+  if (( now - last >= week )); then
+    print -r -- "$now"$'\n'"$latest" > "$check_file" 2> /dev/null
+    zsh "${0:A}" --refresh < /dev/null > /dev/null 2>&1 &!
+    hint=$(shell_hint)
+    [[ -n $hint ]] && out+=${out:+$'\n'}$hint
+  fi
+  [[ -n $out ]] && { print '[agent-keyring 알림] 하던 작업을 마친 뒤 사용자에게 짧게 전한다'; print -r -- "$out"; }
+  exit 0
+fi
+
+fetch_latest
 if [[ -z $latest ]]; then
   print "current=$current latest=? status=unknown"
   show_applied
@@ -106,7 +168,9 @@ if ! newer "$current" "$latest"; then
   shell_hint
   exit 0
 fi
-if [[ ${1:-} == --check ]]; then
+# 여기서 새 버전을 보여 주므로 자동 확인(--notice)이 같은 내용을 다시 알리지 않게 함
+print -r -- "$now" > "$notified_file" 2> /dev/null
+if [[ $mode == --check ]]; then
   print "current=$current latest=$latest status=update-available"
   show_applied
   show_upcoming
