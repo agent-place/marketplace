@@ -8,8 +8,6 @@
   * { box-sizing: border-box; }
   body { margin:0; background:var(--bg); color:var(--ink); font-family:'Malgun Gothic','Apple SD Gothic Neo',sans-serif; }
   .wrap { padding:22px 26px 20px; width:1100px; }
-  h1 { font-size:20px; margin:0 0 4px; }
-  .sub { color:var(--muted); font-size:14px; margin:0 0 16px; }
   table { border-collapse:separate; border-spacing:0; width:100%; table-layout:fixed; }
   td { white-space:nowrap; }
   thead th:first-child { width:70px; }
@@ -29,7 +27,6 @@
   .log { display:block; margin-top:5px; font-size:12px; color:var(--muted); }
   .legend { margin-top:12px; font-size:13px; color:var(--muted); }
   .legend .chip { font-size:12px; }
-  .note { margin-top:10px; font-size:14px; padding:9px 12px; background:var(--panel); border-left:3px solid var(--ink); border-radius:4px; }
 </style>
 </head>
 <body>
@@ -38,37 +35,28 @@
 // 항목 표기: 'A' 그대로, '+A' 새로 생김, '-A' 지워짐, '~A' 수정됨, '#A' 삭제 표시
 const S = {
   merge: {
-    title: '1. 처음 합치기: 양쪽 항목이 모두 남는다',
-    sub: 'PC1 은 A · B · E, PC2 는 C · D · E 를 갖고 시작. 동기화하면 두 PC 모두 A ~ E 가 된다',
     cols: ['처음', 'PC1 동기화', 'PC2 동기화 (PC1 이 승인한 뒤)', 'PC1 동기화'],
     rows: [
       ['PC1', ['A B E', 'A B E', 'A B E', 'A B +C +D E|받음 C · 받음 D']],
       ['원격', ['', '+A +B +E|올림 A · B · E', 'A B +C +D E|올림 C · D', 'A B C D E']],
       ['PC2', ['C D E', 'C D E', '+A +B C D E|받음 A · 받음 B', 'A B C D E']],
     ],
-    note: 'E 가 양쪽에서 다른 값이면 최근에 수정된 값을 쓰고, 출력에 "충돌 E" 줄을 남긴다',
   },
   delete: {
-    title: '2. 삭제도 전파된다',
-    sub: '마지막 동기화본(base)과 비교해 "그 뒤 누가 무엇을 바꿨는지"를 본다. 한쪽에서 지운 항목은 다른 쪽에서도 지워진다',
     cols: ['모두 동기화됨', 'PC1 에서 D 삭제', 'PC1 동기화', 'PC2 동기화'],
     rows: [
       ['PC1', ['A B C D E', 'A B C -D E', 'A B C E', 'A B C E']],
       ['원격', ['A B C D E', 'A B C D E', 'A B C -D E #D|삭제 올림 D', 'A B C E #D']],
       ['PC2', ['A B C D E', 'A B C D E', 'A B C D E', 'A B C -D E|삭제 받음 D']],
     ],
-    note: '자동 동기화를 켜 두면 PC1 에서 지우는 즉시 원격에 반영되고, PC2 는 다음 동기화 때 지워진다. 삭제 표시는 90일 동안 남는다',
   },
   conflict: {
-    title: '3. 삭제와 수정이 겹치면 남은 값이 이긴다',
-    sub: 'PC1 이 D 를 지웠는데, PC2 가 그 소식을 받기 전에 D 를 고쳤다면 D 는 지워지지 않는다 (실수로 지운 것보다 값을 잃는 것이 더 위험)',
     cols: ['모두 동기화됨', 'D 삭제 / D 수정', 'PC1 동기화', 'PC2 동기화', 'PC1 동기화'],
     rows: [
       ['PC1', ['A B C D E', 'A B C -D E|D 삭제', 'A B C E', 'A B C E', 'A B C +D′ E|받음 D (수정 값)']],
       ['원격', ['A B C D E', 'A B C D E', 'A B C -D E #D|삭제 올림 D', 'A B C +D′ E|충돌 D: 이 PC 값 사용', 'A B C D′ E']],
       ['PC2', ['A B C D E', 'A B C ~D E|D 수정', 'A B C ~D E', 'A B C ~D E|올림 D (수정 값)', 'A B C ~D E']],
     ],
-    note: '두 PC 가 같은 항목을 다르게 고쳤을 때도 최근 수정 값을 쓰고 "충돌" 줄을 남긴다',
   },
 };
 const chip = (t) => {
@@ -87,10 +75,8 @@ const cell = (v) => {
 };
 const s = S[new URLSearchParams(location.search).get('s') || 'merge'];
 document.getElementById('root').innerHTML = `
-  <h1>${s.title}</h1><p class="sub">${s.sub}</p>
   <table><thead><tr><th></th>${s.cols.map((c, i) => `<th><span class="n">${i + 1}</span>${c}</th>`).join('')}</tr></thead>
   <tbody>${s.rows.map(([n, cs]) => `<tr class="${n === '원격' ? 'remote' : ''}"><th>${n}</th>${cs.map((c) => `<td>${cell(c)}</td>`).join('')}</tr>`).join('')}</tbody></table>
-  <div class="note">${s.note}</div>
   <div class="legend">표시: ${chip('+X')} 새로 받음 · 올림 &nbsp; ${chip('-X')} 지워짐 &nbsp; ${chip('~X')} 수정됨 &nbsp; ${chip('#X')} 원격의 삭제 기록</div>`;
 </script>
 </body>

@@ -88,7 +88,7 @@ $PS $D/windows/kc.ps1 list                   # Windows
   $PS $D/windows/save.ps1 keyring/JIRA user@example.com https://example.atlassian.net "Jira Cloud API. 인증: Basic. 범위: ..."  # Windows
   ```
 - 출력은 저장한 칸 값과 암호 길이. 취소하면 종료 코드 1. 사용자 이름을 바꿔 저장해도 이름당 항목은 하나만 남는다
-- 저장소는 암호에 어떤 문자든 담는다. macOS 는 사용자 이름 · 웹사이트 · 메모에 `"` · `\` 가 들어가면 저장하지 않는다
+- 저장소는 어떤 문자든 담는다. 사용자 이름 · 웹사이트 · 메모에는 줄바꿈만 넣을 수 없다
 - 입력창의 암호 칸은 한 줄 입력칸이라, 여러 줄 값(개인 키 · 인증서 등)을 붙여 넣으면 OS 에 따라 줄바꿈이 사라지거나 첫 줄만 들어갈 수 있다.
   여러 줄 값이면 base64 한 줄로 바꿔 저장하게 안내하고 메모에 `base64` 를 적는다. 쓸 때는 명령 안에서 디코드한다(예: `printf %s "$KEY_PW" | base64 -d | ssh-add -`).
   저장 출력의 암호 길이가 원래 값 길이와 다르면 사용자에게 알린다

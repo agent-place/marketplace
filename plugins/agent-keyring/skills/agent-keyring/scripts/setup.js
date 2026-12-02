@@ -265,8 +265,8 @@ function run(argv) {
       continue;
     }
     if (m === 'git' && a === 'token') {
-      if (/[\r\n]/.test(newToken) || /["\\\r\n]/.test(user)) {
-        alert.informativeText = '토큰에는 줄바꿈, 사용자 이름에는 " \\ 줄바꿈을 넣을 수 없음';
+      if (/[\r\n]/.test(newToken) || /[\r\n]/.test(user)) {
+        alert.informativeText = '토큰과 사용자 이름에는 줄바꿈을 넣을 수 없음';
         continue;
       }
       if (!newToken && !detected.tokenSaved) {

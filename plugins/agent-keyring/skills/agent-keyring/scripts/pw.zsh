@@ -84,21 +84,43 @@ ks_pw_delete() {
   return $any
 }
 
+# ks_q 문자열 : security -i 명령 줄에 넣을 큰따옴표 값. security 는 큰따옴표 안의 \x 를 x 로 읽으므로 \ 와 " 앞에 \ 를 붙인다
+ks_q() {
+  local v=${1//\\/\\\\}
+  v=${v//\"/\\\"}
+  print -rn -- "\"$v\""
+}
+
+# ks_acct 서비스 : 그 항목의 사용자 이름(계정). 없으면 종료 코드 1
+#   security 는 \ · 한글 등 출력할 수 없는 문자가 든 속성을 0x<HEX>  "..." 로 출력하므로 평문 · hex 두 형식을 모두 읽는다
+ks_acct() {
+  local line
+  line=$(security find-generic-password -s "$1" ${KS_KEYCHAIN:+"$KS_KEYCHAIN"} 2>/dev/null | grep -m1 '^ *"acct"<blob>=') || return 1
+  line=${line#*\"acct\"<blob>=}
+  case $line in
+    0x*) line=${line#0x}; print -rn -- "${line%%[[:space:]]*}" | xxd -r -p ;;
+    \"*) line=${line#\"}; print -rn -- "${line%\"}" ;;
+  esac
+}
+
 # ks_pw_write 서비스 계정 웹사이트 메모 값 : 저장한 뒤 다시 읽어 같은 값이면 종료 코드 0
-#   계정 · 웹사이트 · 메모에 " \ 가 있으면 명령 줄이 깨지므로 부른 쪽에서 먼저 막는다
+#   계정 · 웹사이트 · 메모는 ks_q 로 감싸 " \ 도 그대로 저장한다. security -i 는 한 줄씩 읽으므로 줄바꿈이 있으면 쓰지 않고 종료 코드 3
 #   security -i 는 긴 줄을 잘라 실행하므로(값 · 키체인 경로가 잘린 채 저장됨) 줄마다 길이를 먼저 확인하고, 넘으면 아무것도 쓰지 않고 종료 코드 2
 ks_pw_write() {
-  local svc=$1 acct=$2 site=$3 memo=$4 hex cmd kc= REPLY line
+  local svc=$1 acct=$2 site=$3 memo=$4 hex cmd kc= REPLY line qa qs
   local -a cmds
   local -i size=$(( KS_PW_CHUNK * 2 )) off i=2
-  [[ -n ${KS_KEYCHAIN:-} ]] && kc=" \"$KS_KEYCHAIN\""
+  [[ "$svc$acct$site$memo" == *[$'\r\n']* ]] && return 3
+  [[ -n ${KS_KEYCHAIN:-} ]] && kc=" $(ks_q "$KS_KEYCHAIN")"
   hex=$(print -rn -- "$5" | xxd -p | tr -d '\n')
-  cmd="add-generic-password -U -a \"$acct\" -s \"$svc\" -l \"$svc\""
-  [[ -n $site ]] && cmd+=" -G \"$site\""
-  [[ -n $memo ]] && cmd+=" -j \"$memo\""
+  qa=$(ks_q "$acct")
+  cmd="add-generic-password -U -a $qa -s $(ks_q "$svc") -l $(ks_q "$svc")"
+  [[ -n $site ]] && cmd+=" -G $(ks_q "$site")"
+  [[ -n $memo ]] && cmd+=" -j $(ks_q "$memo")"
   cmds=("$cmd -X \"${hex[1,size]}\"$kc")
   for (( off = size + 1; off <= ${#hex}; off += size, i++ )); do
-    cmds+=("add-generic-password -U -a \"$acct\" -s \"$svc~$i\" -l \"$svc~$i\" -X \"${hex[off,off+size-1]}\"$kc")
+    qs=$(ks_q "$svc~$i")
+    cmds+=("add-generic-password -U -a $qa -s $qs -l $qs -X \"${hex[off,off+size-1]}\"$kc")
   done
   unset hex cmd
   for line in $cmds; do

@@ -129,7 +129,7 @@ token_note=''
 if [[ $method == git && $auth == token ]]; then
   source "$dir/pw.zsh"
   token_site=$(json_get "$merged" sync.git.url)
-  [[ $token_site == *[\"\\]* || ${#token_site} -gt 256 ]] && token_site=''
+  [[ $token_site == *[$'\r\n']* || ${#token_site} -gt 256 ]] && token_site=''
   token_memo='agent-keyring git 동기화 토큰. 환경 변수 · 동기화 대상 아님'
   if [[ -n $new_token ]]; then
     if ks_pw_write keyring/KS_GIT_TOKEN "$chosen_token_user" "$token_site" "$token_memo" "$new_token"; then

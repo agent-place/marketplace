@@ -39,7 +39,7 @@ for row in $rows; do
   name=${row%%$'\t'*}
   old=${row#*$'\t'}
   new=keyring/$name
-  user=$(security find-generic-password -s "$old" 2>/dev/null | sed -n 's/^ *"acct"<blob>="\(.*\)"$/\1/p')
+  user=$(ks_acct "$old")
   if [[ -z $user ]]; then
     print "건너뜀: $old (사용자 이름을 읽지 못함)"; failed=1; continue
   fi
@@ -52,7 +52,7 @@ for row in $rows; do
   pw=$REPLY
   if security find-generic-password -s "$new" > /dev/null 2>&1; then
     # 이미 있으면 값이 같을 때만 예전 항목을 지움
-    nuser=$(security find-generic-password -s "$new" 2>/dev/null | sed -n 's/^ *"acct"<blob>="\(.*\)"$/\1/p')
+    nuser=$(ks_acct "$new")
     npw=
     ks_pw_read "$new" "$nuser" && npw=$REPLY
     if [[ $nuser == "$user" && $npw == "$pw" && $(attr "$nuser" "$new" gena) == "$site" && $(attr "$nuser" "$new" icmt) == "$memo" ]]; then
@@ -64,9 +64,9 @@ for row in $rows; do
     unset pw npw REPLY
     continue
   fi
-  if [[ "$user$site$memo" == *[\"\\]* ]]; then
+  if [[ "$user$site$memo" == *[$'\r\n']* ]]; then
     unset pw REPLY
-    print "건너뜀: $old (사용자 이름 · 웹사이트 · 메모에 \" 또는 \\ 가 있어 옮기지 못함. 키체인 접근 앱에서 직접 옮김)"; failed=1; continue
+    print "건너뜀: $old (사용자 이름 · 웹사이트 · 메모에 줄바꿈이 있어 옮기지 못함. 키체인 접근 앱에서 직접 옮김)"; failed=1; continue
   fi
   # ks_pw_write 는 저장한 값을 다시 읽어 같을 때만 성공
   if ks_pw_write "$new" "$user" "$site" "$memo" "$pw"; then

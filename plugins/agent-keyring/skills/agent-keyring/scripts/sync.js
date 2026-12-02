@@ -212,9 +212,14 @@ function same(a, b) {
   return !!a && !!b && a.user === b.user && a.pw === b.pw && a.site === b.site && a.memo === b.memo;
 }
 
-/** security -i 명령 줄의 큰따옴표 값으로 쓸 수 있는지. 암호는 hex 로 넘기므로 보지 않음 */
+/** security -i 명령 줄에 쓸 수 있는지. security -i 는 한 줄씩 읽으므로 줄바꿈만 막는다. 암호는 hex 로 넘기므로 보지 않음 */
 function quotable(item) {
-  return [item.user, item.site, item.memo].every((v) => !/["\\\n]/.test(v || ''));
+  return [item.user, item.site, item.memo].every((v) => !/[\r\n]/.test(v || ''));
+}
+
+/** security -i 명령 줄의 큰따옴표 값. security 는 큰따옴표 안의 \x 를 x 로 읽으므로 \ 와 " 앞에 \ 를 붙인다 */
+function q(text) {
+  return `"${String(text).replace(/[\\"]/g, '\\$&')}"`;
 }
 
 /** 문자열을 UTF-8 바이트의 소문자 hex 로 */
@@ -286,18 +291,18 @@ function deleteParts(svc) {
  */
 function writePw(svc, item) {
   const hex = toHex(item.pw);
-  const kc = KEYCHAIN ? ` "${KEYCHAIN}"` : '';
-  let first = `add-generic-password -U -a "${item.user}" -s "${svc}" -l "${svc}"`;
+  const kc = KEYCHAIN ? ` ${q(KEYCHAIN)}` : '';
+  let first = `add-generic-password -U -a ${q(item.user)} -s ${q(svc)} -l ${q(svc)}`;
   if (item.site) {
-    first += ` -G "${item.site}"`;
+    first += ` -G ${q(item.site)}`;
   }
   if (item.memo) {
-    first += ` -j "${item.memo}"`;
+    first += ` -j ${q(item.memo)}`;
   }
   const size = CHUNK * 2;
   const lines = [`${first} -X "${hex.slice(0, size)}"${kc}`];
   for (let off = size, i = 2; off < hex.length; off += size, i++) {
-    lines.push(`add-generic-password -U -a "${item.user}" -s "${svc}~${i}" -l "${svc}~${i}" -X "${hex.slice(off, off + size)}"${kc}`);
+    lines.push(`add-generic-password -U -a ${q(item.user)} -s ${q(`${svc}~${i}`)} -l ${q(`${svc}~${i}`)} -X "${hex.slice(off, off + size)}"${kc}`);
   }
   if (lines.some((l) => unescape(encodeURIComponent(l)).length > LINE_MAX)) {
     return false;
@@ -834,7 +839,7 @@ function run(argv) {
         log.push(`받음 ${n}`);
       } else {
         result[n] = L || R;
-        log.push(`받기 실패 ${n} (사용자 이름 · 웹사이트 · 메모에 " 또는 \\ 가 있거나 키체인 저장 확인 실패)`);
+        log.push(`받기 실패 ${n} (사용자 이름 · 웹사이트 · 메모에 줄바꿈이 있거나 키체인 저장 확인 실패)`);
       }
     } else if (take === 'delete') {
       deleteLocal(n);
