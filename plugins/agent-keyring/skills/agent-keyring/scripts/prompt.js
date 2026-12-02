@@ -3,37 +3,77 @@
 // 저장을 누르면 stdout 에 제목 · 사용자 이름 · 웹사이트 · 메모 · 암호를 한 줄씩 쓰고 종료 코드 0.
 // 암호를 마지막 줄에 두어 앞 칸에 무엇이 들어가도 암호 줄 위치가 바뀌지 않게 함. 취소하면 출력 없이 종료 코드 1
 // 상단 톱니바퀴 버튼(셋업)을 누르면 제목 · 사용자 이름 · 웹사이트 · 메모만 한 줄씩 쓰고 종료 코드 3. 암호는 쓰지 않는다
+// 처음 저장을 누르면 암호 칸의 값을 이 창 안에서만 살펴(inspectSecret) 토큰 종류에 맞게 빈 칸을 채우거나 잘못 넣은 값을 알리고,
+// 그런 것이 있으면 창을 다시 보여 준다. 다시 저장을 누르면 그대로 저장한다. 값은 밖으로 내지 않는다
 ObjC.import('Cocoa');
 ObjC.import('stdlib');
+
+// 붙여 넣은 토큰의 앞부분으로 종류를 알아낸다. 웹사이트 · 메모(· 사용자 이름)가 비어 있을 때만 채운다
+const TOKEN_KINDS = [
+  { re: /^github_pat_/, kind: 'GitHub fine-grained 토큰', site: 'https://github.com', auth: 'Bearer' },
+  { re: /^gh[pousr]_/, kind: 'GitHub 토큰', site: 'https://github.com', auth: 'Bearer' },
+  { re: /^glpat-/, kind: 'GitLab 액세스 토큰', site: 'https://gitlab.com', auth: 'Bearer' },
+  { re: /^xox[abp]-/, kind: 'Slack 토큰', site: 'https://slack.com', auth: 'Bearer' },
+  { re: /^sk-ant-/, kind: 'Anthropic API 키', site: 'https://api.anthropic.com', auth: 'x-api-key 헤더' },
+  { re: /^sk-proj-/, kind: 'OpenAI API 키', site: 'https://api.openai.com', auth: 'Bearer' },
+  { re: /^ATATT/, kind: 'Atlassian API 토큰', site: '', auth: 'Basic, 사용자 이름은 Atlassian 이메일' },
+  { re: /^npm_/, kind: 'npm 액세스 토큰', site: 'https://registry.npmjs.org', auth: 'Bearer' },
+  { re: /^pypi-/, kind: 'PyPI API 토큰', site: 'https://upload.pypi.org', auth: '사용자 이름 __token__', user: '__token__' },
+  { re: /^eyJ[\w-]*\.[\w-]*\.[\w-]*$/, kind: 'JWT 토큰', site: '', auth: 'Bearer' },
+];
+
+/**
+ * 암호 칸의 값을 살펴 빈 칸에 넣을 제안값과 알릴 점을 돌려준다. 값 자체는 돌려주지 않는다
+ * windows/kc.ps1 의 Get-KsSecretHint 와 같은 규칙
+ * @return {{user: string, site: string, memo: string, notes: string[], warnings: string[]}}
+ */
+function inspectSecret(pw, user, site, memo) {
+  const r = { user, site, memo, notes: [], warnings: [] };
+  if (!pw) {
+    return r;
+  }
+  const k = TOKEN_KINDS.find((t) => t.re.test(pw));
+  if (k) {
+    const filled = [];
+    if (!site && k.site) {
+      r.site = k.site;
+      filled.push('웹사이트');
+    }
+    if (!memo) {
+      r.memo = `${k.kind}. 인증: ${k.auth}`;
+      filled.push('메모');
+    }
+    if (!user && k.user) {
+      r.user = k.user;
+      filled.push('사용자 이름');
+    }
+    r.notes.push(`토큰 종류: ${k.kind}${filled.length ? `. ${filled.join(' · ')} 칸을 채웠음` : ''}`);
+  }
+  if (/^https?:\/\//i.test(pw)) {
+    r.warnings.push('암호 칸에 URL 이 들어 있음');
+  }
+  if (/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(pw)) {
+    r.warnings.push('암호 칸에 이메일 주소가 들어 있음');
+  }
+  if (pw !== pw.trim()) {
+    r.warnings.push('암호 앞뒤에 공백이 있음');
+  }
+  if (user && pw === user) {
+    r.warnings.push('암호가 사용자 이름과 같음');
+  }
+  if (/^(AKIA|ASIA)[A-Z0-9]{16}$/.test(pw)) {
+    r.warnings.push('AWS 액세스 키 ID 로 보임. 키 ID 는 사용자 이름 칸, 비밀 액세스 키는 암호 칸에 넣음');
+  }
+  if (/-----BEGIN [A-Z0-9 ]+-----/.test(pw)) {
+    r.warnings.push('키 · 인증서로 보임. 줄바꿈이 사라졌을 수 있으므로 base64 한 줄로 바꿔 저장');
+  }
+  return r;
+}
 
 function run(argv) {
   const app = $.NSApplication.sharedApplication;
   app.setActivationPolicy($.NSApplicationActivationPolicyAccessory);
   installEditMenu(app);
-
-  const alert = $.NSAlert.alloc.init;
-  alert.messageText = '키체인 저장';
-  alert.informativeText = '제목은 keyring/ 로 시작 (keyring/ 뒤는 영문 대문자 · 숫자 · _)';
-  alert.addButtonWithTitle('저장');
-  alert.addButtonWithTitle('취소');
-  const icon = $.NSWorkspace.sharedWorkspace.iconForFile('/System/Applications/Passwords.app');
-  if (icon) {
-    alert.icon = icon;
-  }
-
-  // out 은 stdout 에 쓰는 순서. 암호(out 4)는 마지막
-  const fields = [
-    { label: '제목', secure: false, value: argv[0] || 'keyring/', out: 0 },
-    { label: '사용자 이름', secure: false, value: argv[1] || '', out: 1 },
-    { label: '암호', secure: true, value: '', out: 4 },
-    { label: '웹사이트', secure: false, value: argv[2] || '', out: 2 },
-    { label: '메모', secure: false, value: argv[3] || '', out: 3 },
-  ];
-  const labelWidth = 90;
-  const inputWidth = 300;
-  const row = 30;
-  const header = 28;
-  const view = $.NSView.alloc.initWithFrame($.NSMakeRect(0, 0, labelWidth + inputWidth, row * fields.length + header));
 
   // 상단 오른쪽 셋업 버튼. 누르면 창을 닫고 종료 코드 3 으로 알려 save.sh 가 셋업 창을 띄운 뒤 이 창을 다시 연다
   const SETUP_RESPONSE = 1100;
@@ -44,6 +84,65 @@ function run(argv) {
     },
   });
   const controller = $.KSPromptController.alloc.init;
+
+  let values = { title: argv[0] || 'keyring/', user: argv[1] || '', pw: '', site: argv[2] || '', memo: argv[3] || '' };
+  let info = '제목은 keyring/ 로 시작 (keyring/ 뒤는 영문 대문자 · 숫자 · _)';
+  let checked = false;
+  for (;;) {
+    const r = ask(app, controller, SETUP_RESPONSE, values, info);
+    if (r.setup) {
+      // 암호는 버리고 나머지만 넘김
+      const keep = [r.values.title, r.values.user, r.values.site, r.values.memo].join('\n');
+      $.NSFileHandle.fileHandleWithStandardOutput.writeData($(keep + '\n').dataUsingEncoding($.NSUTF8StringEncoding));
+      $.exit(3);
+    }
+    if (!r.ok) {
+      $.exit(1);
+    }
+    values = r.values;
+    if (!checked) {
+      checked = true;
+      const x = inspectSecret(values.pw, values.user, values.site, values.memo);
+      if (x.notes.length || x.warnings.length) {
+        values.user = x.user;
+        values.site = x.site;
+        values.memo = x.memo;
+        info = x.notes.concat(x.warnings).join('\n') + '\n확인한 뒤 다시 저장을 누름';
+        continue;
+      }
+    }
+    return [values.title, values.user, values.site, values.memo, values.pw].join('\n');
+  }
+}
+
+/**
+ * 입력창을 한 번 띄운다. 암호 칸에는 values.pw 를 다시 넣어 두어 경고 뒤 다시 입력하지 않게 한다
+ * @return {{ok: boolean, setup: boolean, values: Object}}
+ */
+function ask(app, controller, setupResponse, values, info) {
+  const alert = $.NSAlert.alloc.init;
+  alert.messageText = '키체인 저장';
+  alert.informativeText = info;
+  alert.addButtonWithTitle('저장');
+  alert.addButtonWithTitle('취소');
+  const icon = $.NSWorkspace.sharedWorkspace.iconForFile('/System/Applications/Passwords.app');
+  if (icon) {
+    alert.icon = icon;
+  }
+
+  const fields = [
+    { key: 'title', label: '제목', secure: false },
+    { key: 'user', label: '사용자 이름', secure: false },
+    { key: 'pw', label: '암호', secure: true },
+    { key: 'site', label: '웹사이트', secure: false },
+    { key: 'memo', label: '메모', secure: false },
+  ];
+  const labelWidth = 90;
+  const inputWidth = 300;
+  const row = 30;
+  const header = 28;
+  const view = $.NSView.alloc.initWithFrame($.NSMakeRect(0, 0, labelWidth + inputWidth, row * fields.length + header));
+
   const gear = $.NSImage.imageWithSystemSymbolNameAccessibilityDescription('gearshape', '셋업');
   const setupButton = gear && !gear.isNil()
     ? $.NSButton.buttonWithImageTargetAction(gear, controller, 'openSetup:')
@@ -59,7 +158,7 @@ function run(argv) {
     label.frame = $.NSMakeRect(0, top + 3, labelWidth - 8, 18);
     const input = (f.secure ? $.NSSecureTextField : $.NSTextField).alloc
       .initWithFrame($.NSMakeRect(labelWidth, top, inputWidth, 24));
-    input.stringValue = f.value;
+    input.stringValue = values[f.key];
     view.addSubview(label);
     view.addSubview(input);
     return input;
@@ -73,23 +172,18 @@ function run(argv) {
 
   app.activateIgnoringOtherApps(true);
   const answer = alert.runModal;
-  const out = [];
+  const out = {};
   fields.forEach((f, i) => {
     // 제목 · 사용자 이름 · 웹사이트 · 메모는 한 줄 값이라 줄바꿈을 공백으로 바꾼다. 암호는 바꾸지 않는다(맨 끝에 두어 save.sh 가 나머지 전부를 암호로 읽음)
     const v = inputs[i].stringValue.js;
-    out[f.out] = f.secure ? v : v.replace(/[\r\n]+/g, ' ');
+    out[f.key] = f.secure ? v : v.replace(/[\r\n]+/g, ' ');
   });
   // runModal 이 JXA 에서 문자열로 올 수 있어 숫자로 바꿔 비교
-  if (Number(answer) === SETUP_RESPONSE) {
-    // 암호(out 4)는 버리고 나머지만 넘김
-    const keep = out.slice(0, 4).join('\n');
-    $.NSFileHandle.fileHandleWithStandardOutput.writeData($(keep + '\n').dataUsingEncoding($.NSUTF8StringEncoding));
-    $.exit(3);
-  }
-  if (answer !== $.NSAlertFirstButtonReturn) {
-    $.exit(1);
-  }
-  return out.join('\n');
+  return {
+    ok: Number(answer) === Number($.NSAlertFirstButtonReturn),
+    setup: Number(answer) === setupResponse,
+    values: out,
+  };
 }
 
 // ⌘X · ⌘C · ⌘V · ⌘A · ⌘Z 는 메뉴 막대의 편집 메뉴 단축키로 동작한다.

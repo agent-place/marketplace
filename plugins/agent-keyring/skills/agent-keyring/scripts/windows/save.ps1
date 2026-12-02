@@ -103,6 +103,30 @@ function Show-SaveForm([string]$Title, [string]$User, [string]$Site, [string]$Me
     $layout.Controls.Add($buttons, 0, $row)
     $layout.SetColumnSpan($buttons, 2)
 
+    # 암호 칸에 토큰을 붙여 넣으면 종류에 맞게 빈 칸(웹사이트 · 메모 · 사용자 이름)을 채우고 위 안내에 알린다(Get-KsSecretHint).
+    # 저장을 누를 때 잘못 넣은 값으로 보이면 한 번 멈추고 알린다. 다시 저장을 누르면 그대로 저장한다. 값은 이 창 밖으로 내지 않는다
+    $state = @{ Warned = $false; Hint = $hint.Text; Color = $hint.ForeColor }
+    $boxes['암호'].Add_TextChanged({
+        $h = Get-KsSecretHint $boxes['암호'].Text $boxes['사용자 이름'].Text.Trim() $boxes['웹사이트'].Text.Trim() $boxes['메모'].Text.Trim()
+        if ($h.User -cne $boxes['사용자 이름'].Text.Trim()) { $boxes['사용자 이름'].Text = $h.User }
+        if ($h.Site -cne $boxes['웹사이트'].Text.Trim()) { $boxes['웹사이트'].Text = $h.Site }
+        if ($h.Memo -cne $boxes['메모'].Text.Trim()) { $boxes['메모'].Text = $h.Memo }
+        $hint.Text = $(if ($h.Notes) { $h.Notes -join "`n" } else { $state.Hint })
+        $hint.ForeColor = $state.Color
+        $state.Warned = $false
+    })
+    $form.Add_FormClosing({
+        param($sender, $e)
+        if ($form.DialogResult -ne 'OK' -or $state.Warned) { return }
+        $h = Get-KsSecretHint $boxes['암호'].Text $boxes['사용자 이름'].Text.Trim() $boxes['웹사이트'].Text.Trim() $boxes['메모'].Text.Trim()
+        if ($h.Warnings.Count) {
+            $e.Cancel = $true
+            $state.Warned = $true
+            $hint.Text = (@($h.Warnings) + '확인한 뒤 다시 저장을 누름') -join "`n"
+            $hint.ForeColor = [System.Drawing.Color]::Firebrick
+        }
+    })
+
     $form.Controls.Add($layout)
     $form.AcceptButton = $save
     $form.CancelButton = $cancel

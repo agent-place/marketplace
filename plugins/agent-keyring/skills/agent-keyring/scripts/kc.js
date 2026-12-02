@@ -3,6 +3,7 @@
 // 사용:
 //   osascript -l JavaScript kc.js list               이름 · 사용자 이름 · 웹사이트 · 메모를 탭으로 구분해 출력
 //                                                    알릴 것(업데이트 · 변경 내역)이 있으면 update.sh --notice 의 출력을 표준 오류로 덧붙인다
+//                                                    메모의 만료일이 지났거나 7일 안이면 [agent-keyring 알림] 만료 줄도 표준 오류로 덧붙인다
 //                                                    (KS_NOTICE=0 이면 하지 않음. 이름만 쓰는 내부 호출용)
 //   osascript -l JavaScript kc.js get NAME FIELD     한 항목의 속성 하나 출력 (FIELD: user | site | memo). 항목이 없으면 종료 코드 44
 //   osascript -l JavaScript kc.js svc NAME           그 항목이 실제로 저장된 서비스 이름(keyring/NAME, 없으면 예전 접두어). 없으면 종료 코드 44
@@ -36,6 +37,39 @@ function exec(args) {
   task.waitUntilExit;
   const out = $.NSString.alloc.initWithDataEncoding(data, $.NSUTF8StringEncoding);
   return { out: out.isNil() ? '' : out.js, code: task.terminationStatus };
+}
+
+/**
+ * 메모의 "만료: YYYY-MM-DD" 가 지났거나 7일 안에 오는 항목의 알림 줄. windows/kc.ps1 의 Get-KsExpiryNotes 와 같은 규칙
+ * @param {{name: string, memo: string}[]} items
+ * @param {Date} today 시험용. 없으면 오늘
+ * @return {string[]}
+ */
+function expiryNotes(items, today) {
+  const t = today || new Date();
+  const base = Date.UTC(t.getFullYear(), t.getMonth(), t.getDate());
+  const out = [];
+  items.slice().sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0)).forEach((it) => {
+    const m = /만료\s*[:：]?\s*(\d{4})-(\d{2})-(\d{2})/.exec(it.memo || '');
+    if (!m) {
+      return;
+    }
+    const y = Number(m[1]);
+    const mo = Number(m[2]);
+    const d = Number(m[3]);
+    const when = new Date(Date.UTC(y, mo - 1, d));
+    if (when.getUTCFullYear() !== y || when.getUTCMonth() !== mo - 1 || when.getUTCDate() !== d) {
+      return;
+    }
+    const left = Math.round((when.getTime() - base) / 86400000);
+    const ymd = `${m[1]}-${m[2]}-${m[3]}`;
+    if (left < 0) {
+      out.push(`[agent-keyring 알림] 만료 지남: ${it.name} (${ymd}). 새 값으로 저장하거나 지우기를 권함`);
+    } else if (left <= 7) {
+      out.push(`[agent-keyring 알림] 만료 임박: ${it.name} (${ymd}, ${left}일 남음)`);
+    }
+  });
+  return out;
 }
 
 /**
@@ -117,12 +151,15 @@ function main(argv) {
       if (rows[name] && PREFIXES.indexOf(rows[name].prefix) <= PREFIXES.indexOf(prefix)) {
         return;
       }
-      rows[name] = { prefix, line: [name, it.acct || '', it.gena || '', it.icmt || ''].join('\t') };
+      rows[name] = { prefix, memo: it.icmt || '', line: [name, it.acct || '', it.gena || '', it.icmt || ''].join('\t') };
     });
     if (argv[0] === 'legacy') {
       return Object.keys(rows).filter((n) => rows[n].prefix !== PREFIX).sort().map((n) => `${n}\t${rows[n].prefix}${n}`).join('\n');
     }
     notice();
+    if ($.getenv('KS_NOTICE') !== '0') {
+      expiryNotes(Object.keys(rows).map((n) => ({ name: n, memo: rows[n].memo }))).forEach((l) => console.log(l));
+    }
     return Object.keys(rows).sort().map((n) => rows[n].line).join('\n');
   }
   if (argv[0] === 'svc' && argv.length === 2) {
