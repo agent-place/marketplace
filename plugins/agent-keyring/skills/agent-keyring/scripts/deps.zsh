@@ -1,5 +1,5 @@
 # 외부 도구 준비 (macOS). settings.sh · sync.sh · gh-login.sh 가 source 한다.
-# ks_ensure_age: age · age-keygen 이 있으면 0. 없으면 Homebrew 로 설치(묻지 않음)하고 PATH 에 넣은 뒤 0, Homebrew 가 없거나 실패하면 1
+# ks_ensure_age: age · age-keygen 이 있으면 0. 없으면 Homebrew 로 자동 설치해 PATH 에 넣은 뒤 0. Homebrew 없음 · 설치 실패면 1
 # ks_ensure_gh:  gh(GitHub CLI) 도 같은 방식. 시험용 환경 변수 KS_GH 에 실행 파일 경로를 주면 그것을 쓴다
 # ks_gh:         쓸 gh 경로를 REPLY 에 넣음 (ks_ensure_gh 뒤에 부름)
 # ks_git_https_host: https git 주소의 호스트를 REPLY 에 넣음
@@ -27,7 +27,7 @@ ks_has_all() {
   done
 }
 
-# ks_ensure_brew_pkg <formula> <명령...>: 명령이 모두 있으면 0, 없으면 Homebrew 로 설치
+# ks_ensure_brew_pkg <formula> <명령...>: 명령이 모두 있으면 0, 없으면 Homebrew 로 자동 설치
 ks_ensure_brew_pkg() {
   local formula=$1
   shift

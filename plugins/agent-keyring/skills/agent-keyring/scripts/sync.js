@@ -168,6 +168,18 @@ function readLocal(filter) {
   return items;
 }
 
+/** 원격을 읽지 못할 때: 다른 PC 키가 모두 예전 형식(X25519)이면 그 까닭과 할 일 */
+function oldOnlyHint(entries, pub) {
+  const others = entries.filter((e) => e.key !== pub);
+  if (!others.length || others.some((e) => e.key.startsWith('age1pq1'))) {
+    return [];
+  }
+  return [
+    '원격 파일은 예전 형식(X25519) 키로만 암호화돼 있어 이 PC(양자 내성 키)가 읽을 수 없음. 그 PC 에서 셋업을 다시 저장해 양자 내성 키로 바꾼 뒤 이 PC 를 승인하거나,',
+    '원격 데이터를 버리려면 동기화 위치의 secrets.json.age · recipients.txt 를 지운 뒤 다시 동기화',
+  ];
+}
+
 /** age 로 복호화한 JSON. 파일이 없으면 빈 묶음. 복호화하지 못하면 soft 일 때 null, 아니면 실패로 끝냄 */
 function decrypt(path, identity, soft) {
   if (!fileExists(path)) {
@@ -643,6 +655,10 @@ function run(argv) {
   if (!pub.startsWith('age1')) {
     fail('age 공개 키를 만들지 못함');
   }
+  // 동기화는 양자 내성 키만 쓴다(age 는 예전 X25519 키와 섞어 암호화하지 않음)
+  if (!pub.startsWith('age1pq1')) {
+    fail('이 PC 의 age 키가 예전 형식(X25519)임. 동기화는 양자 내성 키만 씀. 셋업 창을 열어 저장하면 새 키로 바뀜');
+  }
 
   // base 가 있는데 원격 파일이 없으면 멈춤. 받지 않은(또는 지워진) 파일을 "모두 삭제됨"으로 읽어
   // 이 PC 와 다른 PC 의 항목을 전부 지우지 않게 하기 위함. iCloud 가 내려 둔 파일이면 먼저 받아 봄
@@ -687,7 +703,7 @@ function run(argv) {
       `승인 대기(이 PC): ${describe(selfEntry)}`,
       '원격 항목을 아직 읽을 수 없음. 이미 쓰고 있는 PC 에서 이 PC 를 승인해야 한다("키링 동기화 승인" → sync --approve).',
       '그 PC 가 승인하고 동기화하면 이 PC 도 읽도록 다시 암호화되니, 그 뒤 이 PC 에서 다시 동기화',
-    ].concat(approveSel.length || removeSel.length ? ['승인 · 승인 취소는 승인된 PC 에서만 할 수 있어 하지 않음'] : []).join('\n');
+    ].concat(oldOnlyHint(entries, pub)).concat(approveSel.length || removeSel.length ? ['승인 · 승인 취소는 승인된 PC 에서만 할 수 있어 하지 않음'] : []).join('\n');
   }
   const log = [];
 
@@ -716,8 +732,20 @@ function run(argv) {
     fail(lines.join('\n'));
   }
   trust.log.forEach((l) => log.push(l));
-  if (trust.removedKeys.length) {
-    writeFile(recipientsFile, removeEntries(recipientsText, trust.removedKeys));
+  // 양자 내성 키만 받는 PC 로 둔다. 예전 형식(X25519) 키는 승인 목록 · 승인 대기 · recipients.txt 에서 뺌
+  const oldKeys = Array.from(new Set(Object.keys(trust.approved).concat(trust.pending.map((e) => e.key))))
+    .filter((k) => !k.startsWith('age1pq1')).sort();
+  oldKeys.forEach((k) => {
+    const info = trust.approved[k] || trust.pending.find((e) => e.key === k) || {};
+    delete trust.approved[k];
+    log.push(`예전 형식(X25519) 키라 뺌: ${describe({
+      key: k, name: info.name || '', os: info.os || '', added: info.added || '',
+    })}. 그 PC 에서 셋업을 다시 저장하면 양자 내성 키로 다시 올라옴`);
+  });
+  trust.pending = trust.pending.filter((e) => e.key.startsWith('age1pq1'));
+  const dropKeys = trust.removedKeys.concat(oldKeys);
+  if (dropKeys.length) {
+    writeFile(recipientsFile, removeEntries(recipientsText, dropKeys));
   }
 
   // base 와 원격이 이어져 있는지. base 가 예전 형식(id 없음)이면 확인할 수 없어 이어진 것으로 봄

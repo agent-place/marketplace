@@ -1,6 +1,6 @@
 #!/bin/zsh
 # agent-keyring 동기화 (macOS). 셋업에서 고른 방식으로 키체인 keyring/ 항목을 다른 PC 와 맞춘다.
-#   git: ${XDG_CONFIG_HOME:-~/.config}/agent-keyring/sync-repo 에 저장소 브랜치를 받아 병합 후 올림. 인증은 셋업에서 고른 방식(gh 로그인 · keyring/ 토큰 항목 · 이 PC 의 git 설정)
+#   git: ${XDG_CONFIG_HOME:-~/.config}/agent-keyring/sync-repo 에 저장소 브랜치를 받아 병합 후 올림. 인증은 셋업에서 고른 방식(gh 로그인 · 토큰 입력(keyring/KS_GIT_TOKEN). 예전 설정의 keyring/ 항목 · 이 PC 의 git 설정도 읽음)
 #   folder: 셋업에서 고른 폴더(구글 드라이브 · iCloud Drive 데스크톱 앱이 동기화)에 바로 씀. 예전 값 gdrive · icloud 도 같게 처리
 # 병합 기준(base)은 올리기에 성공한 뒤에만 갱신한다. 실패한 동기화가 다음 동기화를 되돌리지 않게 하기 위함
 # 사용: sync.sh                          동기화
@@ -53,10 +53,10 @@ done
 trap 'rmdir "$lock" 2> /dev/null' EXIT
 method=$(json_get "$cfg" sync.method)
 
-# 동기화를 켰으면 age 가 필요. 없으면 Homebrew 로 설치
+# 동기화를 켰으면 age 가 필요. 없으면 Homebrew 로 자동 설치
 if [[ -n $method && $method != none ]]; then
   source "$dir/deps.zsh"
-  ks_ensure_age || { print '실패: age 가 없고 자동 설치에 실패. brew install age 로 직접 설치'; exit 1; }
+  ks_ensure_age || { print '실패: 동기화에 age 가 필요함 (자동 설치 실패). brew install age 로 설치한 뒤 다시 동기화'; exit 1; }
 fi
 
 # 병합 엔진 실행. 새 base 는 $base.new 에 쓰고, 올리기 성공 뒤 제자리로 옮김
@@ -86,7 +86,8 @@ case $method in
     url=$(json_get "$cfg" sync.git.url)
     branch=$(json_get "$cfg" sync.git.branch)
     cred=$(json_get "$cfg" sync.git.credential)
-    # 인증 방식: gh(GitHub 로그인) · keyring(토큰이 든 keyring/ 항목) · system(이 PC 의 git 설정). 예전 설정은 인증 항목이 있으면 keyring
+    # 인증 방식: gh(GitHub 로그인) · token(셋업에서 입력한 토큰, keyring/KS_GIT_TOKEN).
+    #   예전 설정: keyring(사용자가 고른 keyring/ 항목) · system(이 PC 의 git 설정). auth 가 없으면 인증 항목이 있을 때 keyring
     auth=$(json_get "$cfg" sync.git.auth)
     [[ -n $auth ]] || { [[ -n $cred ]] && auth=keyring || auth=system; }
     [[ -n $url ]] || { print 'git 저장소 주소가 비어 있음. 셋업에서 고름'; exit 1; }
@@ -98,7 +99,17 @@ case $method in
     repo=$conf_dir/sync-repo
     git_c=(git -C "$repo")
     case $auth in
-      keyring)
+      token|keyring|gh)
+        if [[ $auth == token ]]; then
+          cred=KS_GIT_TOKEN
+          osascript -l JavaScript "$dir/kc.js" svc "$cred" > /dev/null 2>&1 || { print 'git 토큰 없음. 셋업에서 토큰을 입력'; exit 1; }
+        elif [[ $auth == gh ]]; then
+          # 셋업 창에서 로그인한 계정의 토큰(keyring/KS_GH_TOKEN)만 쓴다. 이 PC 의 gh 로그인은 쓰지 않음.
+          # 동기화(자동 동기화 포함)에서는 로그인 창을 띄우지 않음. 로그인은 셋업 창 · gh-login.sh 에서
+          ks_git_https_host "$url" || { print "GitHub 로그인(gh) 방식은 https 주소만 씀 (예: https://github.com/<계정>/<저장소>.git): $url"; exit 1; }
+          cred=KS_GH_TOKEN
+          [[ $(osascript -l JavaScript "$dir/kc.js" get "$cred" site 2> /dev/null) == "https://$REPLY" ]] || { print "GitHub 로그인 필요 ($REPLY). 셋업 창에서 로그인"; exit 1; }
+        fi
         [[ -n $cred ]] || { print 'git 인증 항목이 비어 있음. 셋업에서 고름'; exit 1; }
         # 인증 항목 이름 · 도우미 경로는 git 이 셸로 실행하는 명령 문자열에 들어가므로 규칙에 맞는지 먼저 확인
         [[ $cred =~ '^[A-Z0-9_]+$' ]] || { print "인증 항목 이름이 규칙에 맞지 않음: $cred"; exit 1; }
@@ -106,17 +117,6 @@ case $method in
         [[ $dir != *\'* ]] || { print "스킬 경로에 ' 가 있어 git 인증 도우미를 등록하지 못함: $dir"; exit 1; }
         # 토큰은 git 이 요청할 때 git-cred.sh 가 키체인에서 읽어 줌. 사용자 이름 · 토큰은 명령 문자열에 넣지 않음. 다른 자격 증명 도우미는 쓰지 않음
         git_c+=(-c credential.helper= -c "credential.helper=!'$dir/git-cred.sh' $cred")
-        ;;
-      gh)
-        ks_git_https_host "$url" || { print "GitHub 로그인(gh) 방식은 https 주소만 씀 (예: https://github.com/<계정>/<저장소>.git): $url"; exit 1; }
-        host=$REPLY
-        ks_ensure_gh && ks_gh || { print '실패: gh 가 없고 자동 설치에 실패. brew install gh 로 직접 설치'; exit 1; }
-        gh=$REPLY
-        [[ $gh != *\'* ]] || { print "gh 경로에 ' 가 있어 git 인증 도우미를 등록하지 못함: $gh"; exit 1; }
-        # 동기화(자동 동기화 포함)에서는 로그인 창을 띄우지 않음. 로그인은 셋업 · gh-login.sh 에서
-        "$gh" auth status --hostname "$host" > /dev/null 2>&1 || { print "GitHub 로그인 필요 ($host). 셋업을 다시 저장하거나 gh-login.sh 실행"; exit 1; }
-        # 토큰은 git 이 요청할 때 gh 가 자기 저장소에서 읽어 줌. 다른 자격 증명 도우미는 쓰지 않음
-        git_c+=(-c credential.helper= -c "credential.helper=!'$gh' auth git-credential")
         ;;
       system) ;;
       *)

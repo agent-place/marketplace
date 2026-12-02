@@ -1,6 +1,6 @@
 ﻿# agent-keyring 동기화 (Windows). macOS 의 sync.sh + sync.js 와 같은 규칙 · 같은 파일 형식으로 자격 증명 관리자의 keyring/ 항목(옮기기 전 예전 접두어 포함)을 맞춘다.
 #   동기화 위치: secrets.json.age(전체 항목, 모든 PC 공개 키로 암호화) · recipients.txt(PC 별 공개 키)
-#   git: %APPDATA%\agent-keyring\sync-repo 에 저장소 브랜치를 받아 병합 후 올림. 인증은 셋업에서 고른 방식(gh 로그인 · keyring/ 토큰 항목(git-cred.ps1) · 이 PC 의 git 설정)
+#   git: %APPDATA%\agent-keyring\sync-repo 에 저장소 브랜치를 받아 병합 후 올림. 인증은 셋업에서 고른 방식(gh 로그인 · 토큰 입력(keyring/KS_GIT_TOKEN, git-cred.ps1). 예전 설정의 keyring/ 항목 · 이 PC 의 git 설정도 읽음)
 #   folder: 셋업에서 고른 폴더(구글 드라이브 · iCloud Drive 데스크톱 앱이 동기화)에 바로 씀. 예전 값 gdrive · icloud 도 같게 처리
 #   병합: 마지막 동기화본(base) 기준 3방향. 한쪽만 바뀌면 그쪽, 양쪽이 다르면 최근 수정 우선(삭제보다 남은 값 우선)
 #   base 는 올리기에 성공한 뒤에만 갱신한다. 값 · 비밀 키는 age 의 표준 입력으로만 넘긴다
@@ -45,8 +45,7 @@ if (-not $method -or $method -eq 'none') {
     exit 0
 }
 if (-not (Test-KsAge)) {
-    'age 가 없어 winget 으로 설치'
-    if (-not (Install-KsAge)) { Stop-Sync 'age 가 없고 자동 설치에 실패. winget install FiloSottile.age 로 직접 설치' }
+    if (-not (Install-KsAge)) { Stop-Sync '동기화에 age 가 필요함 (자동 설치 실패). winget install FiloSottile.age 로 설치한 뒤 다시 동기화' }
 }
 $filter =if ($env:KS_SYNC_FILTER) { $env:KS_SYNC_FILTER } else { $null }
 
@@ -163,6 +162,8 @@ function Invoke-Merge([string]$Dir, [string]$NewBase) {
     $key.Password = $null
     $pub = (Invoke-Native 'age-keygen' @('-y') ($identity + "`n")).Out.Trim()
     if (-not $pub.StartsWith('age1')) { Stop-Sync 'age 공개 키를 만들지 못함' }
+    # 동기화는 양자 내성 키만 쓴다(age 는 예전 X25519 키와 섞어 암호화하지 않음)
+    if (-not $pub.StartsWith('age1pq1')) { Stop-Sync '이 PC 의 age 키가 예전 형식(X25519)임. 동기화는 양자 내성 키만 씀. 셋업 창을 열어 저장하면 새 키로 바뀜' }
 
     # base 가 있는데 원격 파일이 없으면 멈춤. 받지 않은(또는 지워진) 파일을 "모두 삭제됨"으로 읽어
     # 이 PC 와 다른 PC 의 항목을 전부 지우지 않게 하기 위함
@@ -200,6 +201,11 @@ function Invoke-Merge([string]$Dir, [string]$NewBase) {
         $log.Add("승인 대기(이 PC): $(Format-KsDevice $selfEntry)")
         $log.Add('원격 항목을 아직 읽을 수 없음. 이미 쓰고 있는 PC 에서 이 PC 를 승인해야 한다("키링 동기화 승인" → sync --approve).')
         $log.Add('그 PC 가 승인하고 동기화하면 이 PC 도 읽도록 다시 암호화되니, 그 뒤 이 PC 에서 다시 동기화')
+        $others = @($entries | Where-Object { $_.key -cne $pub })
+        if ($others.Count -and -not @($others | Where-Object { "$($_.key)".StartsWith('age1pq1') }).Count) {
+            $log.Add('원격 파일은 예전 형식(X25519) 키로만 암호화돼 있어 이 PC(양자 내성 키)가 읽을 수 없음. 그 PC 에서 셋업을 다시 저장해 양자 내성 키로 바꾼 뒤 이 PC 를 승인하거나,')
+            $log.Add('원격 데이터를 버리려면 동기화 위치의 secrets.json.age · recipients.txt 를 지운 뒤 다시 동기화')
+        }
         if ($approveSel.Count -or $removeSel.Count) { $log.Add('승인 · 승인 취소는 승인된 PC 에서만 할 수 있어 하지 않음') }
         return @{ Ok = $false; Log = $log }
     }
@@ -229,8 +235,17 @@ function Invoke-Merge([string]$Dir, [string]$NewBase) {
         Stop-Sync ($lines -join "`n")
     }
     foreach ($l in $trust.Log) { $log.Add($l) }
-    if ($trust.RemovedKeys.Count) {
-        [IO.File]::WriteAllText($recipientsFile, (Remove-KsRecipientEntries $recipientsText $trust.RemovedKeys), $utf8)
+    # 양자 내성 키만 받는 PC 로 둔다. 예전 형식(X25519) 키는 승인 목록 · 승인 대기 · recipients.txt 에서 뺌
+    $oldKeys = @(@($trust.Approved.Keys) + @($trust.Pending | ForEach-Object { $_.key }) | Where-Object { -not "$_".StartsWith('age1pq1') } | Sort-Object -Unique)
+    foreach ($k in $oldKeys) {
+        $info = if ($trust.Approved.ContainsKey($k)) { $trust.Approved[$k] } else { $trust.Pending | Where-Object { $_.key -ceq $k } | Select-Object -First 1 }
+        [void]$trust.Approved.Remove($k)
+        $log.Add("예전 형식(X25519) 키라 뺌: $(Format-KsDevice @{ key = $k; name = $info.name; os = $info.os; added = $info.added }). 그 PC 에서 셋업을 다시 저장하면 양자 내성 키로 다시 올라옴")
+    }
+    $trust.Pending = @($trust.Pending | Where-Object { "$($_.key)".StartsWith('age1pq1') })
+    $dropKeys = @($trust.RemovedKeys) + $oldKeys
+    if ($dropKeys.Count) {
+        [IO.File]::WriteAllText($recipientsFile, (Remove-KsRecipientEntries $recipientsText $dropKeys), $utf8)
     }
 
     # base 와 원격이 이어져 있는지. base 가 예전 형식(id 없음)이면 확인할 수 없어 이어진 것으로 봄
@@ -407,7 +422,8 @@ try {
             $url = $config.sync.git.url
             $branch = if ($config.sync.git.branch) { $config.sync.git.branch } else { 'main' }
             $cred = $config.sync.git.credential
-            # 인증 방식. 예전 설정(auth 없음)은 인증 항목이 있으면 keyring, 없으면 system
+            # 인증 방식: gh(GitHub 로그인) · token(셋업에서 입력한 토큰, keyring/KS_GIT_TOKEN).
+            #   예전 설정: keyring(사용자가 고른 keyring/ 항목) · system(이 PC 의 git 설정). auth 가 없으면 인증 항목이 있을 때 keyring
             $auth = $config.sync.git.auth
             if (-not $auth) { $auth = if ($cred) { 'keyring' } else { 'system' } }
             if (-not $url) { Stop-Sync 'git 저장소 주소가 비어 있음. 셋업에서 고름' }
@@ -417,25 +433,25 @@ try {
             # 도우미 명령은 git 이 셸로 실행하는 문자열에 들어가므로 이름 · 경로가 규칙에 맞는지 먼저 확인
             $helperCmd = ''
             switch ($auth) {
-                'keyring' {
+                { $_ -in 'token', 'keyring', 'gh' } {
+                    if ($auth -eq 'token') {
+                        $cred = 'KS_GIT_TOKEN'
+                        if (-not (Get-KsItem $cred)) { Stop-Sync 'git 토큰 없음. 셋업에서 토큰을 입력' }
+                    } elseif ($auth -eq 'gh') {
+                        # 셋업 창에서 로그인한 계정의 토큰(keyring/KS_GH_TOKEN)만 쓴다. 이 PC 의 gh 로그인은 쓰지 않음.
+                        # 동기화(자동 동기화 포함)에서는 로그인 창을 띄우지 않음. 로그인은 셋업 창 · gh-login.ps1 에서
+                        $ghHost = Get-KsGitHttpsHost $url
+                        if (-not $ghHost) { Stop-Sync "GitHub 로그인(gh) 방식은 https 주소만 씀 (예: https://github.com/<계정>/<저장소>.git): $url" }
+                        $cred = 'KS_GH_TOKEN'
+                        $ghItem = Get-KsItem $cred
+                        if (-not $ghItem -or $ghItem.Site -ne "https://$ghHost") { Stop-Sync "GitHub 로그인 필요 ($ghHost). 셋업 창에서 로그인" }
+                    }
                     if (-not $cred) { Stop-Sync 'git 인증 항목이 비어 있음. 셋업에서 고름' }
                     if (-not (Test-KsName $cred)) { Stop-Sync "인증 항목 이름이 규칙에 맞지 않음: $cred" }
                     if (-not (Get-KsItem $cred)) { Stop-Sync "인증 항목 없음: keyring/$cred" }
                     if ($PSScriptRoot.Contains("'")) { Stop-Sync "스킬 경로에 ' 가 있어 git 인증 도우미를 등록하지 못함: $PSScriptRoot" }
                     $helper = (Join-Path $PSScriptRoot 'git-cred.ps1') -replace '\\', '/'
                     $helperCmd = "powershell.exe -NoProfile -ExecutionPolicy Bypass -File '$helper' $cred"
-                }
-                'gh' {
-                    $ghHost = Get-KsGitHttpsHost $url
-                    if (-not $ghHost) { Stop-Sync "GitHub 로그인(gh) 방식은 https 주소만 씀 (예: https://github.com/<계정>/<저장소>.git): $url" }
-                    if (-not (Install-KsGh)) { Stop-Sync '실패: gh 가 없고 자동 설치에 실패. winget install GitHub.cli 로 직접 설치' }
-                    $gh = Get-KsGh
-                    if ($gh.Contains("'")) { Stop-Sync "gh 경로에 ' 가 있어 git 인증 도우미를 등록하지 못함: $gh" }
-                    # 동기화(자동 동기화 포함)에서는 로그인 창을 띄우지 않음. 로그인은 셋업 · gh-login.ps1 에서
-                    & $gh auth status --hostname $ghHost *> $null
-                    if ($LASTEXITCODE -ne 0) { Stop-Sync "GitHub 로그인 필요 ($ghHost). 셋업을 다시 저장하거나 gh-login.ps1 실행" }
-                    # 토큰은 git 이 요청할 때 gh 가 자기 저장소에서 읽어 줌. git 이 도우미를 실행하는 셸(sh)에서 쓰도록 / 경로로 바꿈
-                    $helperCmd = "'$($gh -replace '\\', '/')' auth git-credential"
                 }
                 'system' { }
                 default { Stop-Sync "알 수 없는 git 인증 방식: $auth" }

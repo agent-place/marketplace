@@ -522,16 +522,18 @@ function Test-KsCommands([string[]]$Names) {
     return (& $has)
 }
 
-# winget 으로 설치(사용자 확인 창 없이). 명령이 이미 있거나 설치했으면 $true, winget 이 없거나 실패하면 $false
-function Install-KsWinget([string]$Id, [string[]]$Names) {
+# winget 으로 자동 설치. 명령이 이미 있거나 설치했으면 $true, winget 없음 · 실패면 $false.
+#   진행 안내는 호스트 화면에만 쓴다(Write-Host). 함수 출력에 섞으면 결과 값이 배열이 됨
+function Install-KsWinget([string]$Id, [string[]]$Names, [string]$Label) {
     if (Test-KsCommands $Names) { return $true }
     if (-not (Get-Command winget -ErrorAction SilentlyContinue)) { return $false }
+    Write-Host "$Label 가 없어 winget 으로 설치 (winget install $Id)"
     & winget install --id $Id --exact --silent --accept-source-agreements --accept-package-agreements --disable-interactivity *> $null
     return (Test-KsCommands $Names)
 }
 
 function Test-KsAge { Test-KsCommands @('age', 'age-keygen') }
-function Install-KsAge { Install-KsWinget 'FiloSottile.age' @('age', 'age-keygen') }
+function Install-KsAge { Install-KsWinget 'FiloSottile.age' @('age', 'age-keygen') 'age' }
 
 # gh(GitHub CLI) 경로. 없으면 $null. 시험용 환경 변수 KS_GH 에 실행 파일 경로를 주면 그것을 씀
 function Get-KsGh {
@@ -541,7 +543,7 @@ function Get-KsGh {
 }
 function Install-KsGh {
     if (Get-KsGh) { return $true }
-    return (Install-KsWinget 'GitHub.cli' @('gh'))
+    return (Install-KsWinget 'GitHub.cli' @('gh') 'gh (GitHub CLI)')
 }
 
 # https git 주소의 호스트. https 가 아니면 $null (gh 로그인 방식은 https 로만 인증)
