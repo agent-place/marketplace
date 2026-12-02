@@ -3,10 +3,33 @@
 #   git: ${XDG_CONFIG_HOME:-~/.config}/agent-keyring/sync-repo 에 저장소 브랜치를 받아 병합 후 올림. 인증은 셋업에서 고른 방식(gh 로그인 · keyring/ 토큰 항목 · 이 PC 의 git 설정)
 #   folder: 셋업에서 고른 폴더(구글 드라이브 · iCloud Drive 데스크톱 앱이 동기화)에 바로 씀. 예전 값 gdrive · icloud 도 같게 처리
 # 병합 기준(base)은 올리기에 성공한 뒤에만 갱신한다. 실패한 동기화가 다음 동기화를 되돌리지 않게 하기 위함
-# 사용: sync.sh   (시험용 환경 변수 KS_SYNC_FILTER 는 sync.js 로 넘어감)
+# 사용: sync.sh                          동기화
+#       sync.sh --approve <키|이름>       승인을 기다리는 새 PC 를 승인하고 동기화 (공개 키 전체 · 앞부분(age1 포함 10자 이상) · 기기 이름)
+#       sync.sh --remove <키|이름>        PC 승인 취소(recipients.txt 에서도 지움)하고 동기화
+#   --approve · --remove 는 여러 번 · 쉼표로 여럿 줄 수 있다. 사용자가 PC 정보를 보고 확인한 뒤에만 쓴다
+#   (시험용 환경 변수 KS_SYNC_FILTER 는 sync.js 로 넘어감)
 # 출력: 항목별 처리 요약. 값은 출력하지 않는다
 set -u
 dir=${0:A:h}
+# 승인 · 승인 취소 인자는 sync.js 로 --approve=<값> 형태로 넘김
+js_args=()
+while (( $# )); do
+  case $1 in
+    --approve|--remove)
+      (( $# >= 2 )) || { print '사용: sync.sh [--approve <키|이름>] [--remove <키|이름>]'; exit 2; }
+      js_args+=("$1=$2")
+      shift 2
+      ;;
+    --approve=*|--remove=*)
+      js_args+=("$1")
+      shift
+      ;;
+    *)
+      print "모르는 인자: $1"
+      exit 2
+      ;;
+  esac
+done
 conf_dir=${XDG_CONFIG_HOME:-$HOME/.config}/agent-keyring
 # 예전 이름(keychain-secrets)의 설정 폴더만 있으면 새 이름으로 옮김 (설정 · 동기화 기준 파일 유지)
 [[ ! -e $conf_dir && -d ${conf_dir:h}/keychain-secrets ]] && mv "${conf_dir:h}/keychain-secrets" "$conf_dir"
@@ -40,7 +63,7 @@ fi
 merge() {
   rm -f "$base.new"
   [[ -f $base ]] && cp -p "$base" "$base.new"
-  osascript -l JavaScript "$dir/sync.js" "$1" "$base.new"
+  osascript -l JavaScript "$dir/sync.js" "$1" "$base.new" "${js_args[@]}"
 }
 
 commit_base() {
@@ -67,6 +90,11 @@ case $method in
     auth=$(json_get "$cfg" sync.git.auth)
     [[ -n $auth ]] || { [[ -n $cred ]] && auth=keyring || auth=system; }
     [[ -n $url ]] || { print 'git 저장소 주소가 비어 있음. 셋업에서 고름'; exit 1; }
+    # 공개 저장소면 올리지 않음. 암호문이어도 누구나 받아 가 두고두고 풀어 볼 수 있고, 지워도 기록 · 포크에 남는다
+    if ks_github_public "$url"; then
+      print "실패: 동기화 저장소 $REPLY 가 공개 저장소임. 비공개로 바꾼 뒤 동기화 (GitHub 저장소 Settings → General → Danger Zone → Change visibility)"
+      exit 1
+    fi
     repo=$conf_dir/sync-repo
     git_c=(git -C "$repo")
     case $auth in

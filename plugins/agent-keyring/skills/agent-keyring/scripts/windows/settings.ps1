@@ -1,14 +1,13 @@
 ﻿# agent-keyring 셋업 (Windows). 셋업 창을 띄워 동기화 방식을 고르고 적용한다. 비밀 값은 받지 않는다.
 #   - 설정 파일(비밀 없음): %APPDATA%\agent-keyring\config.json
 #   - 2.2.0 부터 셸 연동(셸 시작 때 모든 항목을 환경 변수로 올림)이 없다. 2.1.x 이하가 PowerShell 프로필($PROFILE)에 넣은
-#     표시 블록(>>> agent-keyring >>> ~ <<< agent-keyring <<<)이 있으면 지운다. 표시 블록 밖에 직접 넣은 로드 줄은 건드리지 않고 알린다
+#     셸 연동 코드가 남아 있으면 프로필은 고치지 않고 clean-shell.ps1 -Check 결과로 알리기만 한다(지우기 · 백업 여부는 사용자에게 물어 clean-shell.ps1 로)
 #   - git 인증: gh(GitHub 로그인, 브라우저 OAuth) · keyring(토큰이 든 keyring/ 항목) · system(이 PC 의 git 설정).
 #     gh 를 고르면 gh 가 없을 때 winget 으로 설치하고, 로그인돼 있지 않으면 PowerShell 창에서 로그인을 진행(gh-login.ps1)
 #   - 동기화를 켜면 age 가 없을 때 winget 으로 설치하고, 이 PC 의 age 키를 만들어 비밀 키는 자격 증명 keyring/KS_AGE_KEY 에, 공개 키는 설정 파일에 둠
 # 사용: powershell -NoProfile -ExecutionPolicy Bypass -File settings.ps1
 #   설정은 셋업 창에서만 바꾼다. 예전의 창 없는 경로(-Json)는 에이전트가 속으면 사용자 확인 없이
 #   동기화 위치를 바꿔 비밀 값이 새 나갈 수 있어 없앴다
-#   프로필을 고치기 전에 <프로필>.bak-agent-keyring 에 백업한다
 # 출력: 적용한 설정 요약. 비밀 키는 출력하지 않는다. 취소하면 종료 코드 1
 
 . (Join-Path $PSScriptRoot 'kc.ps1')
@@ -16,21 +15,13 @@
 
 $confDir = Get-KsConfDir
 $conf = Join-Path $confDir 'config.json'
-$begin = '# >>> agent-keyring >>>'
-$end = '# <<< agent-keyring <<<'
-# 예전 이름의 표시 블록도 지움
-$oldBegin = '# >>> keychain-secrets >>>'
-$oldEnd = '# <<< keychain-secrets <<<'
 # 구글 드라이브 · iCloud Drive 는 둘 다 데스크톱 앱이 동기화하는 로컬 폴더라 '폴더 동기화' 하나로 둔다.
 # 예전 설정의 gdrive · icloud 는 folder 로 읽는다
 $methods = [ordered]@{ 'none' = '사용 안 함'; 'git' = '비공개 git 저장소'; 'folder' = '폴더 동기화 (구글 드라이브 · iCloud Drive 등)' }
 $auths = [ordered]@{ 'gh' = 'GitHub 로그인 (gh · 브라우저에서 승인)'; 'keyring' = 'keyring/ 항목의 토큰'; 'system' = '이 PC 의 git 설정 그대로' }
 $noCredential = '(인증 없음)'
-# 표시 블록이든 직접 넣은 줄이든 로드 줄을 찾는 패턴
-$loadLinePattern = '(agent-keyring|keychain-secrets)[\\/].*load-env\.ps1'
 
 $current = if (Test-Path $conf) { Get-Content $conf -Raw -Encoding UTF8 | ConvertFrom-Json } else { [pscustomobject]@{} }
-$profilePath = $PROFILE.CurrentUserCurrentHost
 
 # 설정 값 하나를 읽음. 없으면 기본값
 function Get-Conf($Object, [string]$Path, $Default) {
@@ -289,30 +280,8 @@ foreach ($p in $chosen.PSObject.Properties) {
 $merged.Remove('shell')
 $merged = [pscustomobject]$merged
 
-# 2.1.x 이하가 넣은 셸 연동 표시 블록을 지움. Windows PowerShell 5.1 · PowerShell 7 프로필 모두 보고, 바뀐 파일만 다시 씀(원래 BOM 유지)
-$docs = [Environment]::GetFolderPath('MyDocuments')
-$profiles = @($profilePath,
-    (Join-Path $docs 'WindowsPowerShell\Microsoft.PowerShell_profile.ps1'),
-    (Join-Path $docs 'PowerShell\Microsoft.PowerShell_profile.ps1')) | Select-Object -Unique
-$removedFrom = New-Object Collections.Generic.List[string]
-$manualIn = New-Object Collections.Generic.List[string]
-foreach ($pf in $profiles) {
-    if (-not (Test-Path -LiteralPath $pf)) { continue }
-    $bytes = [IO.File]::ReadAllBytes($pf)
-    $bom = $bytes.Length -ge 3 -and $bytes[0] -eq 0xEF -and $bytes[1] -eq 0xBB -and $bytes[2] -eq 0xBF
-    $text = [IO.File]::ReadAllText($pf, [Text.Encoding]::UTF8)
-    $new = $text
-    foreach ($pair in @(@($begin, $end), @($oldBegin, $oldEnd))) {
-        $pattern = '(?s)\r?\n?' + [regex]::Escape($pair[0]) + '.*?' + [regex]::Escape($pair[1]) + '\r?\n?'
-        $new = [regex]::Replace($new, $pattern, "`r`n")
-    }
-    if ($new -ne $text) {
-        Copy-Item -LiteralPath $pf -Destination ($pf + '.bak-agent-keyring') -Force
-        [IO.File]::WriteAllText($pf, $new.TrimEnd() + "`r`n", (New-Object Text.UTF8Encoding($bom)))
-        $removedFrom.Add($pf)
-    }
-    if ($new -match $loadLinePattern) { $manualIn.Add($pf) }
-}
+# 2.1.x 이하가 프로필에 남긴 셸 연동 코드는 고치지 않고 알리기만 함 (지우기 · 백업 여부는 사용자가 정해 clean-shell.ps1 로)
+$shellCheck = @(& (Join-Path $PSScriptRoot 'clean-shell.ps1') -Check)
 
 # 동기화를 켰으면 age 준비(없으면 winget 으로 설치)와 이 PC 의 age 키
 $method = Get-Conf $merged 'sync.method' 'none'
@@ -360,12 +329,15 @@ if ($method -eq 'git' -and $gitAuth -eq 'gh') {
     }
 }
 "설정 파일: $conf"
-foreach ($pf in $removedFrom) { "셸 연동 블록 지움: $pf (2.2.0 부터 비밀 값은 필요한 명령에만 넣음)" }
-foreach ($pf in $manualIn) { "직접 넣은 로드 줄이 남아 있음: $pf (2.2.0 부터 아무것도 하지 않으니 지워도 됨)" }
+if ($shellCheck.Count -and $shellCheck[0] -ne 'shell=clean') {
+    $shellCheck | Select-Object -Skip 1
+}
 "동기화 방식: $method"
 switch ($method) {
     'git' {
         "  저장소: $(Get-Conf $merged 'sync.git.url' '') ($(Get-Conf $merged 'sync.git.branch' 'main'))"
+        $publicRepo = Test-KsGitHubPublic (Get-Conf $merged 'sync.git.url' '')
+        if ($publicRepo) { "  경고: $publicRepo 는 공개 저장소임. 비공개로 바꾸기 전에는 동기화가 멈춘다" }
         switch ($gitAuth) {
             'gh' { "  인증: GitHub 로그인 (gh) — $(if ($ghNote) { $ghNote } else { '확인 안 됨' })" }
             'keyring' { "  인증: keyring/ 항목 $(Get-Conf $merged 'sync.git.credential' '')" }

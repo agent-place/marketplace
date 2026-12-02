@@ -1,10 +1,9 @@
 #!/bin/zsh
 # agent-keyring 셋업 (macOS). 셋업 창(setup.js)을 띄워 고른 내용을 적용한다.
 #   - 설정 파일(비밀 없음): ${XDG_CONFIG_HOME:-~/.config}/agent-keyring/config.json
-#   - 2.2.0 부터 셸 연동(셸 시작 때 모든 항목을 환경 변수로 올림)이 없다. 2.1.x 이하가 ~/.zshrc 에 넣은
-#     표시 블록(>>> agent-keyring >>> ~ <<< agent-keyring <<<)이 있으면 지운다. 표시 블록 밖에 직접 넣은 로드 줄은 건드리지 않고 알린다
+#   - 2.2.0 부터 셸 연동(셸 시작 때 모든 항목을 환경 변수로 올림)이 없다. ~/.zshrc 는 고치지 않는다.
+#     2.1.x 이하가 넣은 셸 연동 코드가 남아 있으면 clean-shell.sh --check 결과로 알리기만 한다(지우기 · 백업 여부는 사용자에게 물어 clean-shell.sh 로)
 #   - 동기화를 켜면 age 가 없을 때 Homebrew 로 설치하고, 이 PC 의 age 키를 만들어 비밀 키는 키체인 keyring/KS_AGE_KEY 에, 공개 키는 설정 파일에 둠
-#   - ~/.zshrc 는 clean-shell.sh --blocks-only 로 고친다(~/.zshrc.bak-agent-keyring 백업, 끝 표시가 없으면 시작 표시 줄만 지움)
 # 사용: settings.sh   (설정은 셋업 창에서만 바꾼다. 창 없이 동기화 위치를 바꾸는 경로는 두지 않음)
 # 출력: 적용한 설정 요약. 비밀 키는 출력하지 않는다. 취소하면 종료 코드 1
 set -u
@@ -45,14 +44,8 @@ merged=$(json_merge "$current" "$chosen")
 # 2.1.x 이하의 셸 연동 설정 값은 더 쓰지 않음
 merged=$(osascript -l JavaScript -e 'function run(a) { const c = JSON.parse(a[0] || "{}"); delete c.shell; return JSON.stringify(c, null, 2); }' "$merged")
 
-# 2.1.x 이하가 넣은 셸 연동 표시 블록을 지움. 표시 블록 밖에 직접 넣은 로드 줄은 건드리지 않고 알림
-shell_removed=false
-manual_shell=false
-if [[ -f $zshrc ]]; then
-  # clean-shell.sh 가 백업을 남기고, 끝 표시 줄이 있는 완전한 블록만 지운다(끝 표시가 없으면 시작 표시 줄만)
-  [[ $(zsh "$dir/clean-shell.sh" --blocks-only | head -1) == shell=cleaned ]] && shell_removed=true
-  grep -qE '(agent-keyring|keychain-secrets)/.*load-env\.zsh' "$zshrc" && manual_shell=true
-fi
+# 2.1.x 이하가 남긴 셸 연동 코드는 고치지 않고 알리기만 함 (지우기 · 백업 여부는 사용자가 정해 clean-shell.sh 로)
+shell_check=$(zsh "$dir/clean-shell.sh" --check)
 
 # 동기화를 켰으면 age 준비(없으면 Homebrew 로 설치)와 이 PC 의 age 키
 method=$(json_get "$merged" sync.method)
@@ -98,12 +91,14 @@ if [[ $method == git && $auth == gh ]]; then
 fi
 
 print "설정 파일: $conf"
-[[ $shell_removed == true ]] && print "셸 연동 블록 지움: $zshrc (백업: $zshrc.bak-agent-keyring. 2.2.0 부터 비밀 값은 필요한 명령에만 넣음)"
-[[ $manual_shell == true ]] && print "직접 넣은 로드 줄이 남아 있음: $zshrc (2.2.0 부터 아무것도 하지 않으니 지워도 됨)"
+if [[ ${shell_check%%$'\n'*} != shell=clean ]]; then
+  print -r -- "${shell_check#*$'\n'}"
+fi
 print "동기화 방식: ${method:-none}"
 case $method in
   git)
     print "  저장소: $(json_get "$merged" sync.git.url) ($(json_get "$merged" sync.git.branch))"
+    ks_github_public "$(json_get "$merged" sync.git.url)" && print "  경고: $REPLY 는 공개 저장소임. 비공개로 바꾸기 전에는 동기화가 멈춘다"
     case $auth in
       gh) print "  인증: GitHub 로그인 (gh) — ${gh_note:-확인 안 됨}" ;;
       keyring) print "  인증: keyring/ 항목 $(json_get "$merged" sync.git.credential)" ;;

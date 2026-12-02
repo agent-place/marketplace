@@ -4,13 +4,21 @@
 #   folder: 셋업에서 고른 폴더(구글 드라이브 · iCloud Drive 데스크톱 앱이 동기화)에 바로 씀. 예전 값 gdrive · icloud 도 같게 처리
 #   병합: 마지막 동기화본(base) 기준 3방향. 한쪽만 바뀌면 그쪽, 양쪽이 다르면 최근 수정 우선(삭제보다 남은 값 우선)
 #   base 는 올리기에 성공한 뒤에만 갱신한다. 값 · 비밀 키는 age 의 표준 입력으로만 넘긴다
-#   묶음 형식(version 2): rev(쓸 때마다 1 증가) · id(쓸 때마다 새 값) · history(이전 id 목록) · writer · updated · recipients · items · deleted
+#   묶음 형식(version 2): rev(쓸 때마다 1 증가) · id(쓸 때마다 새 값) · history(이전 id 목록) · writer · updated · recipients · approved · revoked · items · deleted
+#   승인된 PC(approved)의 공개 키로만 암호화한다. 승인 규칙은 trust.ps1 (macOS sync.js 와 같음)
 #   base 의 id 가 원격 id 또는 history 에 있으면 이어진 것으로 보고 3방향 병합, 아니면(클라우드 미반영 · 동시 쓰기 · 충돌 사본) 안전 병합
 #   base 가 있는데 원격 파일이 없으면 멈춘다(받지 않은 파일을 "전부 삭제됨"으로 읽어 모든 PC 의 항목을 지우지 않게)
 #   시험용 환경 변수 KS_SYNC_FILTER: 정규식에 맞는 이름만 다룸
-# 사용: powershell -NoProfile -ExecutionPolicy Bypass -File sync.ps1
+# 사용: powershell -NoProfile -ExecutionPolicy Bypass -File sync.ps1 [-Approve <키|이름>] [-Remove <키|이름>]
+#   -Approve: recipients.txt 에서 승인을 기다리는 새 PC 를 승인 (공개 키 전체 · 앞부분(age1 포함 10자 이상) · 기기 이름)
+#   -Remove: PC 승인 취소(recipients.txt 에서도 지움). 둘 다 쉼표로 여럿. 사용자가 PC 정보를 보고 확인한 뒤에만 쓴다
 # 출력: 항목별 처리 요약. 값은 출력하지 않는다. 종료 코드: 0 성공, 1 실패
+param([string[]]$Approve = @(), [string[]]$Remove = @())
+# -File 로 부르면 배열 인자가 "a,b" 한 문자열로 오므로 쉼표로 나눔
+$approveSel = @($Approve | ForEach-Object { "$_".Split(',') } | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+$removeSel = @($Remove | ForEach-Object { "$_".Split(',') } | ForEach-Object { $_.Trim() } | Where-Object { $_ })
 . (Join-Path $PSScriptRoot 'kc.ps1')
+. (Join-Path $PSScriptRoot 'trust.ps1')
 [Console]::OutputEncoding = [Text.Encoding]::UTF8
 # 외부 명령(git)의 stderr 가 오류로 바뀌어 멈추지 않게 Continue 로 두고 종료 코드로 판단
 $ErrorActionPreference = 'Continue'
@@ -54,7 +62,12 @@ function Invoke-Native([string]$Exe, [string[]]$Arguments, [string]$InputText = 
     $psi.RedirectStandardError = $true
     $psi.StandardOutputEncoding = $utf8
     $psi.StandardErrorEncoding = $utf8
-    $p = [Diagnostics.Process]::Start($psi)
+    # .NET Framework 는 표준 입력 쓰기 도구를 Console.InputEncoding 으로 만들고 시작하자마자 비워(AutoFlush) 그 인코딩의 BOM 을 먼저 보낸다.
+    # 콘솔 코드 페이지가 UTF-8(65001)이면 age 입력 앞에 BOM 이 붙어 비밀 키를 읽지 못하거나, 암호문 안 JSON 앞에 BOM 이 들어가 macOS 가 읽지 못함.
+    # 프로세스를 시작하는 동안만 BOM 없는 UTF-8 로 바꿈 (콘솔이 없는 숨은 창이면 바꾸지 못해도 그대로 진행)
+    $savedInput = $null
+    try { $savedInput = [Console]::InputEncoding; [Console]::InputEncoding = $utf8 } catch { }
+    try { $p = [Diagnostics.Process]::Start($psi) } finally { if ($savedInput) { try { [Console]::InputEncoding = $savedInput } catch { } } }
     $outTask = $p.StandardOutput.ReadToEndAsync()
     $errTask = $p.StandardError.ReadToEndAsync()
     if ($null -ne $InputText) {
@@ -79,7 +92,7 @@ function ConvertTo-Hash($Object) {
 }
 
 function Read-Bundle([string]$Path, [string]$Identity, [switch]$Soft) {
-    if (-not (Test-Path -LiteralPath $Path)) { return @{ items = @{}; deleted = @{}; recipients = @(); history = @(); id = $null; rev = 0; writer = ''; updated = '' } }
+    if (-not (Test-Path -LiteralPath $Path)) { return @{ items = @{}; deleted = @{}; recipients = @(); approved = $null; revoked = @{}; history = @(); id = $null; rev = 0; writer = ''; updated = '' } }
     $r = Invoke-Native 'age' @('-d', '-i', '-', $Path) ($Identity + "`n")
     if ($r.Code -ne 0) {
         if ($Soft) { return $null }
@@ -90,8 +103,15 @@ function Read-Bundle([string]$Path, [string]$Identity, [switch]$Soft) {
     foreach ($p in $data.items.PSObject.Properties) { $items[$p.Name] = ConvertTo-Hash $p.Value }
     $rev = 0
     if ($data.rev) { $rev = [int]$data.rev }
+    # 승인 목록. 없으면(2.1.x 이하가 쓴 파일) $null
+    $approved = $null
+    if ($null -ne $data.approved) {
+        $approved = @{}
+        foreach ($p in $data.approved.PSObject.Properties) { $approved[$p.Name] = New-KsApproval $p.Value ([string]$p.Value.approvedAt) ([string]$p.Value.approvedBy) }
+    }
     return @{
         items = $items; deleted = (ConvertTo-Hash $data.deleted); recipients = @($data.recipients | Where-Object { $_ })
+        approved = $approved; revoked = (ConvertTo-Hash $data.revoked)
         history = @($data.history | Where-Object { $_ }); id = $data.id; rev = $rev; writer = [string]$data.writer; updated = [string]$data.updated
     }
 }
@@ -153,25 +173,34 @@ function Invoke-Merge([string]$Dir, [string]$NewBase) {
             '동기화 폴더 · 저장소를 확인한 뒤 다시 실행. 이 PC 항목으로 처음부터 다시 올리려면 설정 폴더의 sync-base.age 를 지운 뒤 동기화')
     }
 
+    $now = (Get-Date).ToUniversalTime().ToString("yyyy-MM-dd'T'HH:mm:ss'Z'")
+    $device = Get-KsDeviceInfo
+    $self = [ordered]@{ key = $pub; name = $device.name; os = $device.os; added = $now }
+
+    # 공개 키 목록: recipients.txt 에 이 PC 공개 키가 없으면 기기 이름 · OS · 추가 일시와 함께 추가
     $recipientsFile = Join-Path $Dir 'recipients.txt'
     $recipientsText = if (Test-Path $recipientsFile) { [IO.File]::ReadAllText($recipientsFile, $utf8) } else { '' }
-    $recipients = @($recipientsText -split "`r?`n" | ForEach-Object { $_.Trim() } | Where-Object { $_.StartsWith('age1') })
+    $entries = Get-KsRecipients $recipientsText
     $log = New-Object Collections.Generic.List[string]
     $addedRecipient = $false
-    if ($recipients -notcontains $pub) {
-        $prefix = if ($recipientsText) { $recipientsText.TrimEnd() + "`n" } else { '' }
-        [IO.File]::WriteAllText($recipientsFile, $prefix + "# $env:COMPUTERNAME`n$pub`n", $utf8)
-        $recipients += $pub
+    if (-not @($entries | Where-Object { $_.key -ceq $pub }).Count) {
+        $recipientsText = Add-KsRecipientEntry $recipientsText $self
+        [IO.File]::WriteAllText($recipientsFile, $recipientsText, $utf8)
+        $entries = Get-KsRecipients $recipientsText
         $addedRecipient = $true
         $log.Add("이 PC 공개 키를 recipients.txt 에 추가 ($pub)")
     }
+    $selfEntry = $entries | Where-Object { $_.key -ceq $pub } | Select-Object -First 1
 
     $base = Read-Bundle $NewBase $identity
     $remote = Read-Bundle $remoteFile $identity -Soft
     if (-not $remote) {
-        # 이 PC 가 받는 사람에 들기 전에 암호화된 파일. 덮어쓰면 다른 PC 의 항목을 잃으므로 공개 키만 올리고 멈춤
+        # 이 PC 가 승인되기 전에 암호화된 파일. 덮어쓰면 다른 PC 의 항목을 잃으므로 공개 키만 올리고 멈춤
         if (-not $addedRecipient) { $log.Add('이 PC 공개 키는 이미 recipients.txt 에 있음') }
-        $log.Add('원격 항목을 아직 읽을 수 없음. 다른 PC 에서 동기화하면 이 PC 도 읽도록 다시 암호화되니, 그 뒤 다시 동기화')
+        $log.Add("승인 대기(이 PC): $(Format-KsDevice $selfEntry)")
+        $log.Add('원격 항목을 아직 읽을 수 없음. 이미 쓰고 있는 PC 에서 이 PC 를 승인해야 한다("키링 동기화 승인" → sync --approve).')
+        $log.Add('그 PC 가 승인하고 동기화하면 이 PC 도 읽도록 다시 암호화되니, 그 뒤 이 PC 에서 다시 동기화')
+        if ($approveSel.Count -or $removeSel.Count) { $log.Add('승인 · 승인 취소는 승인된 PC 에서만 할 수 있어 하지 않음') }
         return @{ Ok = $false; Log = $log }
     }
 
@@ -181,7 +210,27 @@ function Invoke-Merge([string]$Dir, [string]$NewBase) {
         $copy = Read-Bundle $f.FullName $identity -Soft
         if (-not $copy) { $log.Add("충돌 사본 읽기 실패 $($f.Name) (남겨 둠)"); continue }
         Merge-Bundle $remote $copy
+        Merge-KsTrust $remote $copy
         $copies.Add($f.FullName)
+    }
+
+    # 승인 목록. 고르는 값이 틀리면 아무것도 쓰지 않고 멈춤
+    $trust = Resolve-KsTrust @{
+        Remote = $remote; RemoteExists = (Test-Path -LiteralPath $remoteFile); Entries = $entries; Self = $selfEntry
+        Approve = $approveSel; Remove = $removeSel; Now = $now; Writer = $device.name
+    }
+    if ($trust.Errors.Count) {
+        $lines = @($trust.Errors)
+        foreach ($e in $trust.Pending) { $lines += "승인 대기: $(Format-KsDevice $e)" }
+        foreach ($k in (Get-KsSortedKeys $trust.Approved)) {
+            $a = $trust.Approved[$k]
+            $lines += "승인됨: $(Format-KsDevice @{ key = $k; name = $a.name; os = $a.os; added = $a.added })"
+        }
+        Stop-Sync ($lines -join "`n")
+    }
+    foreach ($l in $trust.Log) { $log.Add($l) }
+    if ($trust.RemovedKeys.Count) {
+        [IO.File]::WriteAllText($recipientsFile, (Remove-KsRecipientEntries $recipientsText $trust.RemovedKeys), $utf8)
     }
 
     # base 와 원격이 이어져 있는지. base 가 예전 형식(id 없음)이면 확인할 수 없어 이어진 것으로 봄
@@ -199,7 +248,6 @@ function Invoke-Merge([string]$Dir, [string]$NewBase) {
         if ($it) { $local[$entry.Name] = @{ user = $it.User; pw = $it.Password; site = $it.Site; memo = $it.Memo; mtime = $it.Modified } }
     }
 
-    $now = (Get-Date).ToUniversalTime().ToString("yyyy-MM-dd'T'HH:mm:ss'Z'")
     $result = @{}
     $deleted = @{}
     foreach ($n in $remote.deleted.Keys) { $deleted[$n] = $remote.deleted[$n] }
@@ -283,16 +331,25 @@ function Invoke-Merge([string]$Dir, [string]$NewBase) {
         if ([string]$deleted[$n] -lt $limit -or $result.ContainsKey($n)) { $deleted.Remove($n) }
     }
 
-    $sortedRecipients = @($recipients | Sort-Object)
-    # 받는 PC 가 바뀌었으면(다른 PC 가 공개 키를 추가) 항목 변화가 없어도 다시 암호화
-    $recipientsChanged = ((@($remote.recipients) | Sort-Object) -join ',') -ne ($sortedRecipients -join ',')
-    $changed = $dirty -or $addedRecipient -or $recipientsChanged -or -not (Test-Path -LiteralPath $remoteFile)
+    # 승인된 PC 의 공개 키로만 암호화
+    $sortedRecipients = @(Get-KsSortedKeys $trust.Approved)
+    $approved = [ordered]@{}
+    foreach ($k in $sortedRecipients) { $approved[$k] = New-KsApproval $trust.Approved[$k] ([string]$trust.Approved[$k].approvedAt) ([string]$trust.Approved[$k].approvedBy) }
+    $revoked = [ordered]@{}
+    foreach ($k in (Get-KsSortedKeys $trust.Revoked)) { $revoked[$k] = [string]$trust.Revoked[$k] }
+    # 받는 PC 나 승인 목록이 바뀌었으면 항목 변화가 없어도 다시 암호화
+    $remoteSorted = [string[]]@($remote.recipients)
+    [Array]::Sort($remoteSorted, [StringComparer]::Ordinal)
+    $trustText = { param($A, $R) (@(Get-KsSortedKeys $A | ForEach-Object { $v = $A[$_]; "$_|$($v.name)|$($v.os)|$($v.added)|$($v.approvedAt)|$($v.approvedBy)" }) + @(Get-KsSortedKeys $R | ForEach-Object { "-$_|$($R[$_])" })) -join "`n" }
+    $remoteTrust = if ($null -eq $remote.approved) { $null } else { & $trustText $remote.approved $remote.revoked }
+    $recipientsChanged = ($remoteSorted -join ',') -cne ($sortedRecipients -join ',') -or $remoteTrust -cne (& $trustText $approved $revoked)
+    $changed = $dirty -or $recipientsChanged -or -not (Test-Path -LiteralPath $remoteFile)
     # 새로 쓰면 rev · id 를 새로 매기고 이전 id 들을 history 에 남김. 쓰지 않으면 원격 것을 그대로 base 에 기록
     if ($changed) {
         $rev = [Math]::Max([int]$remote.rev, [int]$base.rev) + 1
         $id = [guid]::NewGuid().ToString()
         $history = Get-UniqueIds (@($remote.id, $base.id) + @($remote.history) + @($base.history))
-        $writer = $env:COMPUTERNAME
+        $writer = $device.name
         $updated = $now
     } else {
         $rev = [int]$remote.rev; $id = $remote.id; $history = @($remote.history); $writer = $remote.writer
@@ -305,10 +362,10 @@ function Invoke-Merge([string]$Dir, [string]$NewBase) {
     }
     $bundle = [ordered]@{
         version = $formatVersion; rev = $rev; id = $id; history = @($history); writer = $writer; updated = $updated
-        recipients = $sortedRecipients; items = $items; deleted = $deleted
+        recipients = @($sortedRecipients); approved = $approved; revoked = $revoked; items = $items; deleted = $deleted
     } | ConvertTo-Json -Depth 5 -Compress
     if ($changed) {
-        Write-Bundle $remoteFile $recipients $bundle
+        Write-Bundle $remoteFile $sortedRecipients $bundle
         # 합친 충돌 사본은 원격에 반영됐으므로 지움
         foreach ($f in $copies) {
             Remove-Item -LiteralPath $f
@@ -317,7 +374,11 @@ function Invoke-Merge([string]$Dir, [string]$NewBase) {
     }
     Write-Bundle $NewBase @($pub) $bundle
     $bundle = $null
-    $log.Add("항목 $($result.Count)개, 받는 PC $($recipients.Count)대, rev $rev")
+    # 승인을 기다리는 PC. 사용자에게 보여 주고 승인 여부를 묻는다(스스로 승인하지 않음)
+    foreach ($e in $trust.Pending) { $log.Add("승인 대기: $(Format-KsDevice $e)$(if ($e.revoked) { ' (전에 승인을 취소한 키)' })") }
+    if (@($trust.Pending).Count) { $log.Add('승인하려면 사용자 확인 뒤 sync --approve <공개 키 앞부분 또는 기기 이름>. 모르는 PC 면 --remove 로 recipients.txt 에서 지움') }
+    $log.Add("승인된 PC: $((@($sortedRecipients | ForEach-Object { if ($approved[$_].name) { $approved[$_].name } else { $_.Substring(0, [Math]::Min(16, $_.Length)) } })) -join ', ')")
+    $log.Add("항목 $($result.Count)개, 받는 PC $($sortedRecipients.Count)대, rev $rev")
     return @{ Ok = $true; Log = $log }
 }
 
@@ -350,6 +411,9 @@ try {
             $auth = $config.sync.git.auth
             if (-not $auth) { $auth = if ($cred) { 'keyring' } else { 'system' } }
             if (-not $url) { Stop-Sync 'git 저장소 주소가 비어 있음. 셋업에서 고름' }
+            # 공개 저장소면 올리지 않음. 암호문이어도 누구나 받아 가 두고두고 풀어 볼 수 있고, 지워도 기록 · 포크에 남는다
+            $publicRepo = Test-KsGitHubPublic $url
+            if ($publicRepo) { Stop-Sync "동기화 저장소 $publicRepo 가 공개 저장소임. 비공개로 바꾼 뒤 동기화 (GitHub 저장소 Settings → General → Danger Zone → Change visibility)" }
             # 도우미 명령은 git 이 셸로 실행하는 문자열에 들어가므로 이름 · 경로가 규칙에 맞는지 먼저 확인
             $helperCmd = ''
             switch ($auth) {

@@ -549,6 +549,21 @@ function Get-KsGitHttpsHost([string]$Url) {
     return $null
 }
 
+# GitHub 저장소 주소가 누구나 볼 수 있는 공개 저장소면 <계정>/<저장소> 를 돌려줌.
+# 비공개 · 없음 · GitHub 아님 · 확인 못 함이면 $null. 로그인 없이 GitHub API 로 본다(로그인 없이 200 이 오면 공개).
+# 시험용 KS_GITHUB_API 로 API 주소를 바꿀 수 있다
+function Test-KsGitHubPublic([string]$Url) {
+    if ($Url -notmatch '^(https://([^/@]+@)?github\.com/|git@github\.com:|ssh://git@github\.com/)([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)') { return $null }
+    $full = "$($Matches[3])/$($Matches[4] -replace '\.git$', '')"
+    $api = if ($env:KS_GITHUB_API) { $env:KS_GITHUB_API } else { 'https://api.github.com' }
+    try {
+        [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+        $r = Invoke-WebRequest -UseBasicParsing -TimeoutSec 10 -Headers @{ Accept = 'application/vnd.github+json'; 'User-Agent' = 'agent-keyring' } "$api/repos/$full"
+        if ($r.StatusCode -eq 200) { return $full }
+    } catch { }
+    return $null
+}
+
 # 동기화 저장소(sync-repo)의 .git/config 에 인증 도우미와 macOS · Windows 호환 설정을 씀.
 #   PowerShell 5.1 이 외부 명령 인자의 큰따옴표를 깨뜨리므로 git config 명령 대신 파일을 직접 고침.
 #   $Helper: git 이 셸로 실행할 도우미 명령('!' 뒤). 비우면 이 PC 의 git 설정(전역 도우미)을 그대로 씀
