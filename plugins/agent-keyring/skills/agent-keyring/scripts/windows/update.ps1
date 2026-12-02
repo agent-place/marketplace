@@ -178,11 +178,20 @@ if ($Check) {
     Write-KsShellHint
     exit 0
 }
-if ($skill -like '*\plugins\cache\*') {
+# 에이전트의 플러그인 관리자가 설치한 곳이면 파일을 바꾸지 않고 그 관리자로 업데이트하게 안내한다
+# (Gemini CLI 의 gemini skills install · 수동 복사는 아래에서 스킬 폴더를 바꾼다)
+$pluginHint = if ($skill -like '*\.codex\plugins\*') {
+    'Codex 플러그인으로 설치되어 있습니다. codex plugin marketplace upgrade agent-place 로 마켓플레이스를 갱신한 뒤 Codex 의 /plugins 에서 agent-keyring 를 업데이트하십시오.'
+} elseif ($skill -like '*\.gemini\config\plugins\*') {
+    'Antigravity 플러그인으로 설치되어 있습니다. 저장소 최신본의 plugins\agent-keyring 폴더로 agy plugin install 을 다시 실행하십시오.'
+} elseif ($skill -like '*\plugins\cache\*') {
+    '플러그인으로 설치되어 있습니다. Claude Code 의 /plugin 에서 agent-place 마켓플레이스를 갱신한 뒤 agent-keyring 를 업데이트하십시오.'
+} else { '' }
+if ($pluginHint) {
     Write-Output "current=$current latest=$latest status=plugin"
     $applied
     Write-KsUpcoming
-    Write-Output '플러그인으로 설치되어 있습니다. Claude Code 의 /plugin 에서 agent-place 마켓플레이스를 갱신한 뒤 agent-keyring 를 업데이트하십시오.'
+    Write-Output $pluginHint
     Write-KsShellHint
     exit 0
 }

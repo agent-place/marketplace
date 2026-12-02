@@ -1,0 +1,69 @@
+# 업데이트 · 예전 셸 로드 줄 정리 · 예전 항목 옮기기
+
+`$D` 는 스킬 폴더의 `scripts/`, `$PS` 는 `powershell.exe -NoProfile -ExecutionPolicy Bypass -File` 이다(SKILL.md 첫머리). 비밀 값은 출력 · 기록하지 않는다.
+
+## 업데이트
+**자동 확인은 따로 실행하지 않는다.** SKILL.md 의 목록 출력 끝에 알릴 것이 있을 때만 `[agent-keyring 알림]` 으로 시작하는 줄이 붙는다.
+- 알림이 있으면 하던 작업을 마친 뒤 사용자에게 짧게 전한다. 없으면 아무것도 하지 않는다. 사용자 동의 없이 적용하지 않는다
+- 알림 내용: 지난번 뒤 바뀐 버전의 변경 내역(한 번), 새 버전 · 그 변경 내역(확인한 주에 한 번), 예전 셸 로드 줄(일주일에 한 번)
+- GitHub 확인은 일주일에 한 번만 한다. 목록은 그 결과를 기다리지 않고(확인용 프로세스를 띄우고 바로 끝남), 결과는 다음 목록 때 알린다.
+  스케줄 등록 · 상주 프로그램은 없다. 기록: macOS `~/.cache/agent-keyring/`, Windows `%LOCALAPPDATA%\agent-keyring\` 의 `last-check` · `notified` · `latest-CHANGELOG.md`
+- 셸 로드 줄 안내가 있으면 `references/maintenance.md` 의 "예전 셸 로드 줄 정리"을 따른다
+
+"업데이트 확인해줘" · "스킬 업데이트해줘" 처럼 사용자가 요청할 때만 아래를 실행한다. 이때는 바로 GitHub 를 확인한다.
+```bash
+$D/update.sh --check                   # macOS: 비교만
+$D/update.sh                           # macOS: 새 버전 적용
+$PS $D/windows/update.ps1 -Check       # Windows: 비교만
+$PS $D/windows/update.ps1              # Windows: 새 버전 적용
+```
+- 출력 첫 줄의 `status`: `up-to-date`(최신) · `update-available`(새 버전 있음) · `updated`(적용함) · `plugin`(플러그인 설치라 안내만) · `unknown`(확인 실패)
+- `unknown` 이면 버전 확인 실패는 알리지 않고 하던 작업을 계속한다(아래 "이번에 적용된 변경 내역" 은 그래도 알린다)
+- 변경 내역: 첫 줄 뒤에 스킬 폴더의 `CHANGELOG.md` 에서 해당 버전 절을 골라 보여 준다. 사용자에게 요약해 전한다
+  - `== 이번에 적용된 변경 내역 (<이전> → <현재>) ==`: 지난번 확인 뒤 버전이 바뀌었다(플러그인 자동 업데이트 포함).
+    하던 작업을 마친 뒤 바뀐 점을 짧게 알리고, `- 올릴 때:` 줄은 할 일로 따로 짚는다
+  - `== 새 버전 변경 내역 (<현재> → <최신>) ==`: 새 버전 알림과 함께 무엇이 바뀌는지 요약해 보여 주고 적용할지 묻는다
+  - `== 적용한 변경 내역 (<이전> → <최신>) ==`: 적용 직후. 바뀐 점과 `- 올릴 때:` 할 일을 알린다
+  - 지난번에 본 버전은 macOS `~/.cache/agent-keyring/seen-version`, Windows `%LOCALAPPDATA%\agent-keyring\seen-version` 에 둔다
+- 버전별 변경 내역 전체는 스킬 폴더의 `CHANGELOG.md`. 새 버전을 낼 때 이 파일 맨 위에 절을 더한다
+- 수동 설치(`~/.claude/skills/agent-keyring` 등)는 GitHub 최신본으로 스킬 폴더를 바꾼다. 이전 버전은 스킬 폴더 밖
+  (macOS `~/.cache/agent-keyring/backup/<버전>`, Windows `%LOCALAPPDATA%\agent-keyring\backup\<버전>`)에 둔다
+- 플러그인 설치(Claude Code `/plugin` · Codex `/plugins` · Antigravity `agy plugin`)는 파일을 바꾸지 않고, 출력에 나온 그 에이전트의 업데이트 방법을 안내한다
+- Gemini CLI 의 `gemini skills install` 로 설치한 곳(`~/.gemini/skills/agent-keyring`)은 업데이트 명령이 따로 없으므로 수동 설치와 같이 스킬 폴더를 최신본으로 바꾼다
+- 설정 파일과 저장된 항목은 바뀌지 않는다. 적용 뒤에는 새 셸부터 반영된다
+
+## 예전 셸 로드 줄 정리 (2.1.x 이하에서 올렸을 때)
+2.1.x 이하는 셸이 시작될 때 모든 항목을 환경 변수로 올리는 로드 코드를 `~/.zshrc` · PowerShell 프로필에 넣었다.
+2.2.0 부터 그 코드는 아무것도 하지 않지만(빈 `load-env`), 남겨 두지 않고 지운다. 사용자의 셸 설정 파일이므로 묻지 않고 고치지 않는다.
+- 목록의 알림 · 업데이트 확인 · 셋업 출력에 "예전 셸 연동 코드가 … 에 남아 있음" 이 나오면,
+  하던 작업을 마친 뒤 그 파일 · 줄을 사용자에게 보여 주고 두 가지를 묻는다: 지울지, 지우기 전에 백업할지
+- 답에 따라 정리 스크립트를 실행한다. 백업 여부를 주지 않으면 지우지 않고 종료 코드 2 로 끝난다
+  ```bash
+  $D/clean-shell.sh --check                     # macOS: 찾기만 (~/.zshrc)
+  $D/clean-shell.sh --backup                    # macOS: ~/.zshrc.bak-agent-keyring 에 백업하고 지움
+  $D/clean-shell.sh --no-backup                 # macOS: 백업 없이 지움
+  $PS $D/windows/clean-shell.ps1 -Check         # Windows: 찾기만 (PowerShell 5.1 · 7 프로필)
+  $PS $D/windows/clean-shell.ps1 -Backup        # Windows: <프로필>.bak-agent-keyring 에 백업하고 지움
+  $PS $D/windows/clean-shell.ps1 -NoBackup      # Windows: 백업 없이 지움
+  ```
+- 출력 첫 줄: `shell=clean`(없음) · `shell=found`(있음) · `shell=cleaned`(지움) · `shell=manual`(직접 지워야 할 줄만 남음)
+- 지우는 방식: 범위(시작 ~ 끝 표시)로 지우지 않는다. 예전 버전이 넣은 코드와 글자까지 같은 부분만 찾아 바꿔 치운다
+  - 표시 줄(`# >>> agent-keyring >>>` · `# <<< agent-keyring <<<`, 예전 이름 `keychain-secrets`)은 그 줄만 지운다. 표시 사이의 다른 줄은 남는다
+  - 로드 코드(macOS 한 줄 로더, Windows 다섯 줄 로더)는 그 코드만 지운다. macOS 는 같은 줄에 다른 코드가 있으면 그 코드는 남긴다
+- 글자가 다른(고쳐 넣은) 로드 줄은 지우면 문법이 깨질 수 있어 건드리지 않고 `shell=manual` 로 위치만 알린다. 그 줄은 사용자가 직접 지우게 안내한다
+- 지운 뒤에도 이미 열린 터미널에는 예전 환경 변수가 남아 있다. 터미널(과 그 안에서 시작한 에이전트)을 다시 열어야 사라진다고 알린다
+
+## 예전 이름 · 접두어에서 옮기기
+2.0.0 부터 스킬 이름이 `keychain-secrets` 에서 `agent-keyring` 으로, 항목 접두어가 `keyring/` 으로 바뀌었다.
+예전 접두어 `aisecrets/`(1.3.0) · `env/`(1.2.0 이하) 항목도 그대로 읽히므로 옮기기 전에도 동작한다. 같은 이름이 여럿이면 `keyring/` · `aisecrets/` · `env/` 순으로 쓴다.
+"옮겨줘", "예전 항목 정리해줘" 같은 요청에 실행한다. 먼저 `--dry-run`(Windows `-DryRun`)으로 대상을 보여 준 뒤 옮긴다.
+```bash
+$D/migrate.sh --dry-run                        # macOS: 옮길 대상만
+$D/migrate.sh                                  # macOS: 옮기기
+$PS $D/windows/kc.ps1 migrate -DryRun          # Windows: 옮길 대상만
+$PS $D/windows/kc.ps1 migrate                  # Windows: 옮기기
+```
+- 새 항목 저장을 확인한 뒤에만 예전 항목을 지운다. 값이 다른 같은 이름이 `keyring/` 에 있으면 건드리지 않고 알린다
+- 저장 · 이름 변경 · 삭제 · 동기화도 그 항목의 예전 접두어 쪽을 함께 정리한다(저장하면 `keyring/` 로 옮겨짐)
+- 동기화 파일(`secrets.json.age`)은 접두어를 뺀 이름을 쓰므로 형식이 그대로다. 다만 예전 버전 PC 는 예전 접두어로 다시 쓰므로, 동기화하는 PC 를 모두 2.0.0 으로 올린 뒤 각 PC 에서 옮긴다
+- 설정 폴더는 예전 이름(`keychain-secrets`)만 있으면 처음 실행할 때 새 이름으로 옮겨진다. 예전 이름의 셸 로드 블록도 셋업을 저장하면 지워진다

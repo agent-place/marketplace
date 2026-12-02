@@ -1,0 +1,20 @@
+{
+  "name": "agent-place",
+  "interface": {
+    "displayName": "agent-place"
+  },
+  "plugins": [
+    {
+      "name": "agent-keyring",
+      "source": {
+        "source": "local",
+        "path": "./plugins/agent-keyring"
+      },
+      "policy": {
+        "installation": "AVAILABLE",
+        "authentication": "ON_INSTALL"
+      },
+      "category": "Productivity"
+    }
+  ]
+}

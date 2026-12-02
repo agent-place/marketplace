@@ -3,7 +3,7 @@
   "owner": {
     "name": "agent-place"
   },
-  "description": "Claude Code 용 범용 스킬 모음. 스킬마다 플러그인 하나로 등록해 필요한 것만 골라 설치한다.",
+  "description": "AI 에이전트(Claude Code · Codex · Gemini CLI · Antigravity)용 범용 스킬 모음. 스킬마다 플러그인 하나로 등록해 필요한 것만 골라 설치한다.",
   "version": "1.0.0",
   "plugins": [
     {
