@@ -2,7 +2,7 @@
   "name": "agent-keyring",
   "displayName": "Agent Keyring",
   "version": "2.2.0",
-  "description": "에이전트 키링. macOS 키체인 · Windows 자격 증명 관리자에 비밀 값을 keyring/<NAME> 항목으로 저장하고, 값이 필요한 명령 하나에만 필요한 칸(<NAME>_USER · <NAME>_PW · <NAME>_URL · <NAME>_MEMO)을 넣어 쓰는 스킬. 셸 시작 때 환경 변수로 올리지 않는다. 비밀 값은 대화로 받지 않고 입력창으로 받으며, 출력 · 파일 저장하지 않는다. PC 간 암호화 동기화와 업데이트 포함.",
+  "description": "에이전트 키링. AI 에이전트가 로그인 자동화(터미널 · 브라우저 · 앱)에서 아이디 · 암호 · 토큰을 대화에 드러내지 않고 꺼내 쓰게 하는 스킬. 값은 macOS 키체인 · Windows 자격 증명 관리자의 keyring/<NAME> 항목에만 두고, 입력을 처리하는 명령 하나에만 필요한 칸을 넣는다. 입력창으로 저장하고 출력 · 파일 저장하지 않는다. PC 간 암호화 동기화와 업데이트 포함.",
   "author": {
     "name": "agent-place"
   },
@@ -11,11 +11,14 @@
   "keywords": [
     "agent",
     "api-token",
+    "auto-login",
+    "browser-automation",
     "credential-manager",
     "environment-variables",
     "keychain",
     "keyring",
     "macos",
+    "password",
     "secrets",
     "windows"
   ]
