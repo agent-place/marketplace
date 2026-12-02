@@ -61,7 +61,7 @@ Invoke-WithKeyring JIRA { Invoke-RestMethod "$env:JIRA_URL/rest/api/3/myself" -H
 2.2.0 에서 "셸 시작 때 모든 항목을 환경 변수로 등록" 기능(셸 연동)을 없앴다. 2.1.x 이하에서 셸 연동을 켰거나 README 의 로드 줄을 직접 넣었다면,
 `~/.zshrc` · PowerShell 프로필에 그 줄이 남아 있다. 남은 줄은 2.2.0 에서 아무것도 하지 않지만(빈 `load-env`) 지운다.
 
-1. 플러그인을 2.2.0 이상으로 올린다 (`/plugin` 에서 agent-place 마켓플레이스 갱신 → agent-keyring 업데이트. 수동 설치는 `update.sh` · `update.ps1`)
+1. 플러그인을 2.2.0 으로 올린다 (`/plugin` 에서 agent-place 마켓플레이스 갱신 → agent-keyring 업데이트. 수동 설치는 `update.sh` · `update.ps1`)
 2. Claude Code 에 "키링 셸 로드 줄 정리해줘" 라고 요청하거나 직접 실행한다. 키링 목록의 알림 · 업데이트 확인(`update.sh --check`) · 셋업 출력에도 남은 줄의 위치가 나온다.
    Claude 는 지울지와 백업할지를 먼저 묻는다. 백업 여부(`--backup` · `--no-backup`)를 주지 않으면 스크립트는 지우지 않는다
 
