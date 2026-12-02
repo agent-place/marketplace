@@ -1,39 +1,27 @@
-﻿# agent-keyring 셋업 (Windows). 셋업 창을 띄워 셸 연동과 동기화 방식을 고르고 적용한다. 비밀 값은 받지 않는다.
+﻿# agent-keyring 셋업 (Windows). 셋업 창을 띄워 동기화 방식을 고르고 적용한다. 비밀 값은 받지 않는다.
 #   - 설정 파일(비밀 없음): %APPDATA%\agent-keyring\config.json
-#   - 셸 연동: PowerShell 프로필($PROFILE)의 표시 블록(>>> agent-keyring >>> ~ <<< agent-keyring <<<)에 로드 줄을 넣거나 뺌.
-#     표시 블록 밖에 직접 넣은 로드 줄은 건드리지 않고, 그 줄이 있으면 블록을 또 넣지 않음
-#   - 동기화를 켜고 age 가 있으면 이 PC 의 age 키를 만들어 비밀 키는 자격 증명 keyring/KS_AGE_KEY 에, 공개 키는 설정 파일에 둠
+#   - 2.2.0 부터 셸 연동(셸 시작 때 모든 항목을 환경 변수로 올림)이 없다. 2.1.x 이하가 PowerShell 프로필($PROFILE)에 넣은
+#     셸 연동 코드가 남아 있으면 프로필은 고치지 않고 clean-shell.ps1 -Check 결과로 알리기만 한다(지우기 · 백업 여부는 사용자에게 물어 clean-shell.ps1 로)
+#   - git 인증: gh(GitHub 로그인, 브라우저 OAuth) · keyring(토큰이 든 keyring/ 항목) · system(이 PC 의 git 설정).
+#     gh 를 고르면 gh 가 없을 때 winget 으로 설치하고, 로그인돼 있지 않으면 PowerShell 창에서 로그인을 진행(gh-login.ps1)
+#   - 동기화를 켜면 age 가 없을 때 winget 으로 설치하고, 이 PC 의 age 키를 만들어 비밀 키는 자격 증명 keyring/KS_AGE_KEY 에, 공개 키는 설정 파일에 둠
 # 사용: powershell -NoProfile -ExecutionPolicy Bypass -File settings.ps1
-#   창 없이 적용만 할 때: -Json '<설정 JSON>'
+#   설정은 셋업 창에서만 바꾼다. 예전의 창 없는 경로(-Json)는 에이전트가 속으면 사용자 확인 없이
+#   동기화 위치를 바꿔 비밀 값이 새 나갈 수 있어 없앴다
 # 출력: 적용한 설정 요약. 비밀 키는 출력하지 않는다. 취소하면 종료 코드 1
-param([string]$Json = '')
 
 . (Join-Path $PSScriptRoot 'kc.ps1')
 [Console]::OutputEncoding = [Text.Encoding]::UTF8
 
 $confDir = Get-KsConfDir
 $conf = Join-Path $confDir 'config.json'
-$begin = '# >>> agent-keyring >>>'
-$end = '# <<< agent-keyring <<<'
-# 예전 이름의 표시 블록도 지움
-$oldBegin = '# >>> keychain-secrets >>>'
-$oldEnd = '# <<< keychain-secrets <<<'
-$loader = @'
-$ks = @(Get-ChildItem "$HOME\.claude\plugins\cache\*\agent-keyring\*\skills\agent-keyring\scripts\windows\load-env.ps1" -ErrorAction SilentlyContinue |
-    Sort-Object { try { [version]$_.Directory.Parent.Parent.Parent.Parent.Name } catch { [version]'0.0' } } -Descending) +
-    @(Get-Item "$HOME\.claude\skills\agent-keyring\scripts\windows\load-env.ps1" -ErrorAction SilentlyContinue)
-if ($ks) { . $ks[0].FullName }
-Remove-Variable ks
-'@
 # 구글 드라이브 · iCloud Drive 는 둘 다 데스크톱 앱이 동기화하는 로컬 폴더라 '폴더 동기화' 하나로 둔다.
 # 예전 설정의 gdrive · icloud 는 folder 로 읽는다
 $methods = [ordered]@{ 'none' = '사용 안 함'; 'git' = '비공개 git 저장소'; 'folder' = '폴더 동기화 (구글 드라이브 · iCloud Drive 등)' }
+$auths = [ordered]@{ 'gh' = 'GitHub 로그인 (gh · 브라우저에서 승인)'; 'keyring' = 'keyring/ 항목의 토큰'; 'system' = '이 PC 의 git 설정 그대로' }
 $noCredential = '(인증 없음)'
-# 표시 블록이든 직접 넣은 줄이든 로드 줄을 찾는 패턴
-$loadLinePattern = '(agent-keyring|keychain-secrets)[\\/].*load-env\.ps1'
 
 $current = if (Test-Path $conf) { Get-Content $conf -Raw -Encoding UTF8 | ConvertFrom-Json } else { [pscustomobject]@{} }
-$profilePath = $PROFILE.CurrentUserCurrentHost
 
 # 설정 값 하나를 읽음. 없으면 기본값
 function Get-Conf($Object, [string]$Path, $Default) {
@@ -72,13 +60,9 @@ function Resolve-Credential([string]$Value, [string[]]$Names) {
     return $null
 }
 
-$hasAge = [bool](Get-Command age-keygen -ErrorAction SilentlyContinue)
-$profileText = if (Test-Path $profilePath) { Get-Content $profilePath -Raw -Encoding UTF8 } else { '' }
-$hasShell = [bool]($profileText -match $loadLinePattern)
+$hasAge = Test-KsAge
 
-if ($Json) {
-    $chosen = $Json | ConvertFrom-Json
-} else {
+if ($true) {   # 셋업 창 (새 범위를 만들지 않으려고 & { } 대신 씀)
     Add-Type -AssemblyName System.Windows.Forms
     Add-Type -AssemblyName System.Drawing
     [System.Windows.Forms.Application]::EnableVisualStyles()
@@ -105,7 +89,7 @@ if ($Json) {
 
     # age 가 없을 때만, 동기화를 고르면 보이는 안내
     $ageHint = New-Object System.Windows.Forms.Label
-    $ageHint.Text = 'age 가 설치되어 있지 않음. 동기화하려면 winget install FiloSottile.age'
+    $ageHint.Text = 'age 가 설치되어 있지 않음. 저장하면 winget 으로 자동 설치'
     $ageHint.AutoSize = $true
     $ageHint.ForeColor = [System.Drawing.Color]::DarkRed
     $ageHint.Margin = New-Object System.Windows.Forms.Padding(0, 0, 0, 8)
@@ -128,13 +112,6 @@ if ($Json) {
         $script:row++
     }
 
-    # 셸 연동: 설정 파일 값이 없어도 프로필에 로드 줄이 이미 있으면 켜진 것으로 보인다
-    $shell = New-Object System.Windows.Forms.CheckBox
-    $shell.Text = 'PowerShell 프로필에 환경 변수 로드 줄 추가'
-    $shell.AutoSize = $true
-    $shell.Checked = [bool](Get-Conf $current 'shell' $false) -or $hasShell
-    Add-Row '셸 연동' $shell { $true }
-
     $method = New-Object System.Windows.Forms.ComboBox
     $method.DropDownStyle = 'DropDownList'
     $method.Width = 340
@@ -151,6 +128,16 @@ if ($Json) {
     $gitBranch.Width = 340
     $gitBranch.Text = Get-Conf $current 'sync.git.branch' 'main'
     Add-Row 'git 브랜치' $gitBranch { param($m) $m -eq 'git' }
+
+    # git 인증 방식. 예전 설정(auth 없음): 인증 항목이 있으면 keyring, 저장소만 있으면 system(이전 동작 유지), 처음이면 gh
+    $savedCred = Get-Conf $current 'sync.git.credential' ''
+    $currentAuth = Get-Conf $current 'sync.git.auth' $(if ($savedCred) { 'keyring' } elseif (Get-Conf $current 'sync.git.url' '') { 'system' } else { 'gh' })
+    $auth = New-Object System.Windows.Forms.ComboBox
+    $auth.DropDownStyle = 'DropDownList'
+    $auth.Width = 340
+    $auths.Values | ForEach-Object { [void]$auth.Items.Add($_) }
+    $auth.SelectedIndex = [Math]::Max(0, @($auths.Keys).IndexOf($currentAuth))
+    Add-Row 'git 인증' $auth { param($m) $m -eq 'git' }
 
     # 인증 항목: 입력하면 이름에 그 글자가 든 항목만 목록에 남김(대소문자 무시)
     $credential = New-Object System.Windows.Forms.ComboBox
@@ -175,8 +162,8 @@ if ($Json) {
         [System.Windows.Forms.Cursor]::Current = [System.Windows.Forms.Cursors]::Default
     })
     $credentialTip = New-Object System.Windows.Forms.ToolTip
-    $credentialTip.SetToolTip($credential, "$noCredential 이면 비움. 입력하면 keyring/ 항목을 걸러 보여 줌")
-    Add-Row 'git 인증 항목' $credential { param($m) $m -eq 'git' }
+    $credentialTip.SetToolTip($credential, "토큰이 든 항목. 입력하면 keyring/ 항목을 걸러 보여 줌")
+    Add-Row 'git 인증 항목' $credential { param($m) $m -eq 'git' -and @($auths.Keys)[$auth.SelectedIndex] -eq 'keyring' }
 
     # 동기화 폴더: 감지한 구글 드라이브 · iCloud 폴더를 목록으로 두고 직접 입력 · 찾기도 됨
     $folder = New-Object System.Windows.Forms.ComboBox
@@ -212,6 +199,7 @@ if ($Json) {
         $ageHint.Visible = ($m -ne 'none') -and -not $hasAge
     }
     $method.Add_SelectedIndexChanged({ Update-Rows })
+    $auth.Add_SelectedIndexChanged({ Update-Rows })
 
     $buttons = New-Object System.Windows.Forms.FlowLayoutPanel
     $buttons.FlowDirection = 'RightToLeft'
@@ -230,10 +218,14 @@ if ($Json) {
     # 인증 항목이 목록에 없는 이름이면 알리고 창을 닫지 않음
     $script:chosenCredential = Get-Conf $current 'sync.git.credential' ''
     $save.Add_Click({
-        if (@($methods.Keys)[$method.SelectedIndex] -eq 'git') {
+        if (@($methods.Keys)[$method.SelectedIndex] -eq 'git' -and @($auths.Keys)[$auth.SelectedIndex] -eq 'keyring') {
             $resolved = Resolve-Credential $credential.Text $names
             if ($null -eq $resolved) {
-                [void][System.Windows.Forms.MessageBox]::Show("git 인증 항목 '$($credential.Text.Trim())' 이(가) 없음. 목록에서 고르거나 비움", 'agent-keyring 셋업')
+                [void][System.Windows.Forms.MessageBox]::Show("git 인증 항목 '$($credential.Text.Trim())' 이(가) 없음. 목록에서 고름", 'agent-keyring 셋업')
+                return
+            }
+            if (-not $resolved) {
+                [void][System.Windows.Forms.MessageBox]::Show('git 인증 항목을 고름 (토큰이 든 keyring/ 항목)', 'agent-keyring 셋업')
                 return
             }
             $script:chosenCredential = $resolved
@@ -256,12 +248,12 @@ if ($Json) {
     if (-not $folderPath -and $folderOptions.Count) { $folderPath = $folderOptions[0] }
     $chosen = [pscustomobject]@{
         version = 1
-        shell = $shell.Checked
         sync = [pscustomobject]@{
             method = $selected
             git = [pscustomobject]@{
                 url = $gitUrl.Text.Trim()
                 branch = $(if ($gitBranch.Text.Trim()) { $gitBranch.Text.Trim() } else { 'main' })
+                auth = @($auths.Keys)[$auth.SelectedIndex]
                 credential = $script:chosenCredential
             }
             folder = $folderPath
@@ -284,32 +276,25 @@ foreach ($p in $chosen.PSObject.Properties) {
         $merged[$p.Name] = $p.Value
     }
 }
+# 2.1.x 이하의 셸 연동 설정 값은 더 쓰지 않음
+$merged.Remove('shell')
 $merged = [pscustomobject]$merged
 
-# 셸 연동: 표시 블록을 지우고, 켜져 있고 직접 넣은 로드 줄이 없으면 다시 넣음
-if (-not (Test-Path $profilePath)) {
-    New-Item -ItemType File -Path $profilePath -Force | Out-Null
-}
-$text = Get-Content $profilePath -Raw -Encoding UTF8
-if ($null -eq $text) { $text = '' }
-foreach ($pair in @(@($begin, $end), @($oldBegin, $oldEnd))) {
-    $pattern = '(?s)\r?\n?' + [regex]::Escape($pair[0]) + '.*?' + [regex]::Escape($pair[1]) + '\r?\n?'
-    $text = [regex]::Replace($text, $pattern, "`r`n")
-}
-$text = $text.TrimEnd() + "`r`n"
-$manualShell = [bool]($text -match $loadLinePattern)
-$shellOn = [bool](Get-Conf $merged 'shell' $false)
-if ($shellOn -and -not $manualShell) {
-    $text += "`r`n$begin`r`n$loader`r`n$end`r`n"
-}
-[IO.File]::WriteAllText($profilePath, $text, (New-Object Text.UTF8Encoding($true)))
+# 2.1.x 이하가 프로필에 남긴 셸 연동 코드는 고치지 않고 알리기만 함 (지우기 · 백업 여부는 사용자가 정해 clean-shell.ps1 로)
+$shellCheck = @(& (Join-Path $PSScriptRoot 'clean-shell.ps1') -Check)
 
-# 동기화를 켰으면 age 키 준비
+# 동기화를 켰으면 age 준비(없으면 winget 으로 설치)와 이 PC 의 age 키
 $method = Get-Conf $merged 'sync.method' 'none'
 $ageNote = '필요 없음'
 if ($method -ne 'none') {
+    $ageInstalled = $false
     if (-not $hasAge) {
-        $ageNote = 'age 미설치. winget install FiloSottile.age 후 셋업을 다시 실행'
+        'age 가 없어 winget 으로 설치 중...'
+        $hasAge = Install-KsAge
+        $ageInstalled = $hasAge
+    }
+    if (-not $hasAge) {
+        $ageNote = 'age 자동 설치 실패. winget install FiloSottile.age 로 직접 설치한 뒤 셋업을 다시 실행'
     } elseif (Get-KsItem 'KS_AGE_KEY') {
         $ageNote = '이 PC 의 키 있음'
     } else {
@@ -324,18 +309,41 @@ if ($method -ne 'none') {
             $ageNote = '키 저장 실패'
         }
     }
+    if ($ageInstalled) { $ageNote = "age 설치함. $ageNote" }
 }
 
 New-Item -ItemType Directory -Path $confDir -Force | Out-Null
 [IO.File]::WriteAllText($conf, ($merged | ConvertTo-Json -Depth 5), (New-Object Text.UTF8Encoding($false)))
+
+# git 인증이 GitHub 로그인(gh)이면 gh 를 준비하고, 로그인돼 있지 않으면 PowerShell 창에서 로그인(브라우저 OAuth)
+$gitAuth = Get-Conf $merged 'sync.git.auth' $(if (Get-Conf $merged 'sync.git.credential' '') { 'keyring' } else { 'system' })
+$ghNote = ''
+if ($method -eq 'git' -and $gitAuth -eq 'gh') {
+    $ghHost = Get-KsGitHttpsHost (Get-Conf $merged 'sync.git.url' '')
+    if ($ghHost) {
+        $ghOut = @(& (Join-Path $PSScriptRoot 'gh-login.ps1') -GitHost $ghHost)
+        $ghOut | Where-Object { $_ -notlike 'gh=*' }
+        $ghNote = $ghOut | Where-Object { $_ -like 'gh=*' } | Select-Object -Last 1
+    } else {
+        $ghNote = '저장소 주소가 https 가 아님. GitHub 로그인(gh) 방식은 https://github.com/<계정>/<저장소>.git 형식만 씀'
+    }
+}
 "설정 파일: $conf"
-$shellNote = if ($manualShell) {
-    if ($shellOn) { "켬 ($profilePath 에 직접 넣은 로드 줄 유지)" } else { "$profilePath 에 직접 넣은 로드 줄이 남아 있음. 끄려면 그 줄을 직접 지움" }
-} elseif ($shellOn) { "켬 ($profilePath)" } else { '끔' }
-"셸 연동: $shellNote"
+if ($shellCheck.Count -and $shellCheck[0] -ne 'shell=clean') {
+    $shellCheck | Select-Object -Skip 1
+}
 "동기화 방식: $method"
 switch ($method) {
-    'git' { "  저장소: $(Get-Conf $merged 'sync.git.url' '') ($(Get-Conf $merged 'sync.git.branch' 'main')), 인증 항목: $(Get-Conf $merged 'sync.git.credential' '')" }
+    'git' {
+        "  저장소: $(Get-Conf $merged 'sync.git.url' '') ($(Get-Conf $merged 'sync.git.branch' 'main'))"
+        $publicRepo = Test-KsGitHubPublic (Get-Conf $merged 'sync.git.url' '')
+        if ($publicRepo) { "  경고: $publicRepo 는 공개 저장소임. 비공개로 바꾸기 전에는 동기화가 멈춘다" }
+        switch ($gitAuth) {
+            'gh' { "  인증: GitHub 로그인 (gh) — $(if ($ghNote) { $ghNote } else { '확인 안 됨' })" }
+            'keyring' { "  인증: keyring/ 항목 $(Get-Conf $merged 'sync.git.credential' '')" }
+            default { '  인증: 이 PC 의 git 설정' }
+        }
+    }
     { $_ -in 'folder', 'gdrive', 'icloud' } { "  폴더: $(Get-Conf $merged 'sync.folder' '')" }
 }
 "자동 동기화: $(Get-Conf $merged 'sync.autoPush' $true)"

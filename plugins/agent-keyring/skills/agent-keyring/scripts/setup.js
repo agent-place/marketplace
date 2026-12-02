@@ -1,6 +1,8 @@
-// agent-keyring 셋업 창 (macOS). 셸 연동과 동기화 방식을 고른다. 비밀 값은 받지 않는다(토큰은 keyring/ 항목 이름으로 고름).
+// agent-keyring 셋업 창 (macOS). 동기화 방식을 고른다. 비밀 값은 받지 않는다(토큰은 keyring/ 항목 이름으로 고름).
+// 2.2.0 부터 셸 연동(셸 시작 때 환경 변수로 올림) 선택이 없다. 비밀 값은 with-keyring.sh 로 명령 하나에만 넣는다
+// git 인증: gh(GitHub 로그인, 브라우저 OAuth) · keyring(토큰이 든 keyring/ 항목) · system(이 PC 의 git 설정). 저장 뒤 settings.sh 가 gh 로그인을 진행
 // 사용: osascript -l JavaScript setup.js '<현재 설정 JSON>' '<env 항목 이름 탭 구분>' '<자동 감지 JSON>'
-//   자동 감지 JSON: {"gdrive": "<구글 드라이브 폴더>", "icloud": "<iCloud Drive 폴더>", "age": true|false, "shell": true|false}
+//   자동 감지 JSON: {"gdrive": "<구글 드라이브 폴더>", "icloud": "<iCloud Drive 폴더>", "age": true|false}
 // 저장을 누르면 새 설정 JSON 을 stdout 에 한 줄로 쓰고 종료 코드 0. 취소하면 출력 없이 종료 코드 1
 ObjC.import('Cocoa');
 ObjC.import('stdlib');
@@ -11,6 +13,11 @@ const METHODS = [
   ['none', '사용 안 함'],
   ['git', '비공개 git 저장소'],
   ['folder', '폴더 동기화 (구글 드라이브 · iCloud Drive 등)'],
+];
+const AUTHS = [
+  ['gh', 'GitHub 로그인 (gh · 브라우저에서 승인)'],
+  ['keyring', 'keyring/ 항목의 토큰'],
+  ['system', '이 PC 의 git 설정 그대로'],
 ];
 const NO_CREDENTIAL = '(인증 없음)';
 
@@ -26,6 +33,8 @@ function run(argv) {
   const sync = config.sync || {};
   const git = sync.git || {};
   const currentMethod = ['gdrive', 'icloud'].includes(sync.method) ? 'folder' : (sync.method || 'none');
+  // 예전 설정(auth 없음): 인증 항목이 있으면 keyring, 저장소만 있으면 system(이전 동작 유지), 처음이면 gh
+  const currentAuth = git.auth || (git.credential ? 'keyring' : (git.url ? 'system' : 'gh'));
 
   const app = $.NSApplication.sharedApplication;
   app.setActivationPolicy($.NSApplicationActivationPolicyAccessory);
@@ -45,23 +54,22 @@ function run(argv) {
   const inputWidth = 360;
   const rowHeight = 30;
 
-  // 셸 연동: 설정 파일 값이 없어도 ~/.zshrc 에 로드 줄이 이미 있으면 켜진 것으로 보인다
-  const shell = checkbox('~/.zshrc 에 환경 변수 로드 줄 추가', config.shell === true || detected.shell === true);
   const method = popup(METHODS.map((m) => m[1]), Math.max(0, METHODS.findIndex((m) => m[0] === currentMethod)));
   const gitUrl = textField(git.url || '', 'https://github.com/<계정>/<저장소>.git');
   const gitBranch = textField(git.branch || 'main', 'main');
-  const credential = filterCombo(names, git.credential || '', `${NO_CREDENTIAL} · 입력하면 keyring/ 항목을 걸러 보여 줌`);
+  const auth = popup(AUTHS.map((a) => a[1]), Math.max(0, AUTHS.findIndex((a) => a[0] === currentAuth)));
+  const credential = filterCombo(names, git.credential || '', '토큰이 든 항목 · 입력하면 keyring/ 항목을 걸러 보여 줌');
   const folderOptions = [detected.gdrive, detected.icloud].filter((p) => p);
   const folder = comboField(folderOptions, folderValue(sync, detected), '동기화 폴더 경로 (목록에서 고르거나 직접 입력)');
   const autoPush = checkbox('저장 · 이름 변경 · 삭제할 때 자동으로 올림', sync.autoPush !== false);
 
   // show: 그 동기화 방식에서 보일 행인지
   const rows = [
-    { label: '셸 연동', control: shell, show: () => true },
     { label: '동기화 방식', control: method, show: () => true },
     { label: 'git 저장소', control: gitUrl, show: (m) => m === 'git' },
     { label: 'git 브랜치', control: gitBranch, show: (m) => m === 'git' },
-    { label: 'git 인증 항목', control: credential.combo, show: (m) => m === 'git' },
+    { label: 'git 인증', control: auth, show: (m) => m === 'git' },
+    { label: 'git 인증 항목', control: credential.combo, show: (m) => m === 'git' && selectedAuth() === 'keyring' },
     { label: '동기화 폴더', control: folder, show: (m) => m === 'folder' },
     { label: '자동 동기화', control: autoPush, show: (m) => m !== 'none' },
   ];
@@ -73,7 +81,8 @@ function run(argv) {
   });
 
   const selectedMethod = () => METHODS[method.indexOfSelectedItem][0];
-  const ageWarning = (m) => (m !== 'none' && !detected.age ? 'age 가 설치되어 있지 않음. 동기화하려면 brew install age' : '');
+  const selectedAuth = () => AUTHS[auth.indexOfSelectedItem][0];
+  const ageWarning = (m) => (m !== 'none' && !detected.age ? 'age 가 설치되어 있지 않음. 저장하면 Homebrew 로 자동 설치' : '');
 
   // 고른 동기화 방식에 맞는 행만 보이게 하고 창 높이를 다시 맞춘다
   const relayout = () => {
@@ -106,6 +115,8 @@ function run(argv) {
   const controller = $.KSSetupController.alloc.init;
   method.target = controller;
   method.action = 'methodChanged:';
+  auth.target = controller;
+  auth.action = 'methodChanged:';
   credential.combo.delegate = controller;
 
   relayout();
@@ -117,19 +128,24 @@ function run(argv) {
       $.exit(1);
     }
     const m = selectedMethod();
-    const chosenCredential = m === 'git' ? credential.resolve() : (git.credential || '');
+    const a = selectedAuth();
+    const chosenCredential = m === 'git' && a === 'keyring' ? credential.resolve() : (git.credential || '');
     if (chosenCredential === null) {
-      alert.informativeText = `git 인증 항목 '${credential.combo.stringValue.js.trim()}' 이(가) 없음. 목록에서 고르거나 비움`;
+      alert.informativeText = `git 인증 항목 '${credential.combo.stringValue.js.trim()}' 이(가) 없음. 목록에서 고름`;
+      continue;
+    }
+    if (m === 'git' && a === 'keyring' && !chosenCredential) {
+      alert.informativeText = 'git 인증 항목을 고름 (토큰이 든 keyring/ 항목)';
       continue;
     }
     return JSON.stringify({
       version: 1,
-      shell: shell.state === $.NSControlStateValueOn,
       sync: {
         method: m,
         git: {
           url: gitUrl.stringValue.js.trim(),
           branch: gitBranch.stringValue.js.trim() || 'main',
+          auth: a,
           credential: chosenCredential,
         },
         folder: folder.stringValue.js.trim() || folderOptions[0] || '',

@@ -1,12 +1,15 @@
 // agent-keyring 동기화 엔진 (macOS). 키체인 keyring/ 항목(옮기기 전 예전 접두어 aisecrets/ · env/ 포함)과 동기화 위치의 암호화 파일을 3방향 병합한다.
-// 사용: osascript -l JavaScript sync.js <동기화 폴더> <base 파일>
-//   동기화 폴더: secrets.json.age(전체 항목, 모든 PC 공개 키로 암호화) · recipients.txt(PC 별 공개 키)
+// 사용: osascript -l JavaScript sync.js <동기화 폴더> <base 파일> [--approve=<키|이름>] [--remove=<키|이름>]
+//   동기화 폴더: secrets.json.age(전체 항목, 승인된 PC 공개 키로만 암호화) · recipients.txt(PC 별 공개 키와 기기 이름 · OS · 추가 일시)
+//   --approve: recipients.txt 에서 승인을 기다리는 PC 를 승인. --remove: 승인 취소(recipients.txt 에서도 지움). 사용자가 확인한 뒤에만 쓴다
 //   base 파일: 마지막으로 동기화한 내용(이 PC 공개 키로만 암호화). 병합 기준
 //   환경 변수 KS_SYNC_FILTER: 정규식에 맞는 이름만 다룸(시험용)
 //   환경 변수 KS_KEYCHAIN: 기본 키체인 대신 쓸 키체인 파일(시험용. PC 두 대를 한 Mac 에서 흉내 낼 때)
 // 값 · 비밀 키는 security · age 의 표준 입력으로만 넘기고 출력 · 인자 · 파일(암호화 파일 제외)에 남기지 않는다
 // 암호 읽기 · 쓰기는 pw.zsh 와 같은 규칙: -X <hex> 로 쓰고 -g 출력으로 읽으며, CHUNK 바이트씩 <서비스>~2 … 에 나눠 담는다
-// 묶음 형식(version 2): rev(쓸 때마다 1 증가) · id(쓸 때마다 새 값) · history(이전 id 목록) · writer · updated · recipients · items · deleted
+// 묶음 형식(version 2): rev(쓸 때마다 1 증가) · id(쓸 때마다 새 값) · history(이전 id 목록) · writer · updated · recipients · approved · revoked · items · deleted
+//   approved: {공개 키: {name, os, added, approvedAt, approvedBy}} 승인 목록. 없으면(2.1.x 이하가 쓴 파일) recipients 를 승인된 것으로 봄
+//   revoked: {공개 키: 승인 취소 시각}
 //   base 의 id 가 원격 id 또는 history 에 있으면 이어진 것으로 보고 3방향 병합, 아니면(클라우드 미반영 · 동시 쓰기 · 충돌 사본) 안전 병합
 //   base 가 있는데 원격 파일이 없으면 멈춘다(받지 않은 파일을 "전부 삭제됨"으로 읽어 모든 PC 의 항목을 지우지 않게)
 // 출력: 항목별 처리 요약. 종료 코드: 0 성공, 1 실패
@@ -366,15 +369,259 @@ function absorb(target, other) {
   target.rev = Math.max(target.rev || 0, other.rev || 0);
 }
 
+// ── 새 PC 승인 ──────────────────────────────────────────────────────────────
+// recipients.txt 의 공개 키는 바로 받는 사람이 되지 않는다. 동기화 파일의 approved(승인 목록)에 든 키로만 암호화한다.
+// 새 PC 는 recipients.txt 에 "# name: <기기 이름> | os: <OS> | added: <UTC 시각>" 줄과 공개 키 줄을 올리고 승인을 기다린다.
+// 이미 승인된 PC 에서 사용자가 그 정보를 보고 승인(--approve)하면 다음 동기화부터 새 PC 도 읽는다. --remove 는 승인 취소.
+// 아래 함수들은 Windows trust.ps1 과 같은 규칙이다(같은 시험 벡터로 확인)
+
+/** 정보 칸 값 정리: 구분 문자(| #) · 줄바꿈을 공백으로, 80자까지 */
+function cleanInfo(v) {
+  return String(v || '').replace(/[|#\r\n\t]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 80);
+}
+
+/** 주석 줄 내용을 {name, os, added} 로. 예전 형식("# <호스트>")은 이름으로 읽음 */
+function parseInfo(s) {
+  const r = { name: '', os: '', added: '' };
+  if (!/^name:/.test(s)) {
+    r.name = cleanInfo(s);
+    return r;
+  }
+  s.split('|').forEach((part) => {
+    const m = part.trim().match(/^(name|os|added):\s*(.*)$/);
+    if (m) {
+      r[m[1]] = cleanInfo(m[2]);
+    }
+  });
+  return r;
+}
+
+/** recipients.txt 를 [{key, name, os, added}] 로. 키 줄 바로 앞의 주석 줄이 그 키의 정보. 같은 키는 처음 것만 */
+function parseRecipients(text) {
+  const out = [];
+  let info = null;
+  String(text || '').split(/\r?\n/).forEach((raw) => {
+    const line = raw.trim();
+    if (line.startsWith('#')) {
+      info = parseInfo(line.slice(1).trim());
+    } else if (/^age1[0-9a-z]+$/.test(line)) {
+      if (!out.some((e) => e.key === line)) {
+        out.push(Object.assign({ key: line }, info || { name: '', os: '', added: '' }));
+      }
+      info = null;
+    } else {
+      info = null;
+    }
+  });
+  return out;
+}
+
+/** recipients.txt 에 붙일 항목 두 줄 */
+function formatEntry(e) {
+  return `# name: ${cleanInfo(e.name)} | os: ${cleanInfo(e.os)} | added: ${cleanInfo(e.added)}\n${e.key}\n`;
+}
+
+/** recipients.txt 끝에 항목을 붙인 글 */
+function appendEntry(text, e) {
+  const t = String(text || '').replace(/\s*$/, '');
+  return (t ? t + '\n' : '') + formatEntry(e);
+}
+
+/** recipients.txt 에서 keys 의 키 줄과 바로 앞 주석 줄을 지운 글 */
+function removeEntries(text, keys) {
+  const out = [];
+  String(text || '').split(/\r?\n/).forEach((raw) => {
+    if (keys.indexOf(raw.trim()) >= 0) {
+      if (out.length && out[out.length - 1].trim().startsWith('#')) {
+        out.pop();
+      }
+      return;
+    }
+    out.push(raw);
+  });
+  const t = out.join('\n').replace(/\s*$/, '');
+  return t ? t + '\n' : '';
+}
+
+/** 사람이 읽는 PC 설명 */
+function describe(e) {
+  return `${e.name || '(이름 없음)'} · ${e.os || 'OS 모름'} · 추가 ${e.added || '모름'} · 키 ${e.key}`;
+}
+
+/**
+ * 후보에서 고른 것 하나. 공개 키 전체, 공개 키 앞부분(age1 포함 10자 이상), 기기 이름(대소문자 무시) 중 하나로 고른다
+ * @return {{entry?: object, error?: string}}
+ */
+function pickDevice(cands, sel) {
+  const s = String(sel || '').trim();
+  if (!s) {
+    return { error: '빈 값' };
+  }
+  let hits = cands.filter((c) => c.key === s);
+  if (!hits.length && s.startsWith('age1') && s.length >= 10) {
+    hits = cands.filter((c) => c.key.startsWith(s));
+  }
+  if (!hits.length) {
+    hits = cands.filter((c) => c.name && c.name.toLowerCase() === s.toLowerCase());
+  }
+  if (!hits.length) {
+    return { error: '맞는 PC 없음' };
+  }
+  if (hits.length > 1) {
+    return { error: `여러 PC 가 맞음 (${hits.map((h) => h.key.slice(0, 16)).join(', ')}). 공개 키 앞부분을 더 길게` };
+  }
+  return { entry: hits[0] };
+}
+
+/**
+ * 승인 목록을 정한다 (파일을 읽고 쓰지 않는 순수 함수)
+ * @param {object} o
+ *   remote: 읽은 원격 묶음(원격 파일이 없으면 빈 묶음), remoteExists: 원격 파일이 있었는지,
+ *   entries: parseRecipients 결과, self: {key, name, os, added}, approve · remove: 고르는 값 목록, now: UTC 시각, writer: 이 PC 이름
+ * @return {{approved: object, revoked: object, pending: object[], removedKeys: string[], errors: string[], log: string[]}}
+ */
+function resolveTrust(o) {
+  const approved = {};
+  const revoked = {};
+  const errors = [];
+  const log = [];
+  const infoOf = (k) => o.entries.find((e) => e.key === k) || (k === o.self.key ? o.self : { key: k, name: '', os: '', added: '' });
+  const record = (k, by) => {
+    const e = infoOf(k);
+    return { name: e.name || '', os: e.os || '', added: e.added || '', approvedAt: o.now, approvedBy: by };
+  };
+  const remote = o.remote || {};
+  if (remote.approved && typeof remote.approved === 'object') {
+    Object.keys(remote.approved).forEach((k) => {
+      approved[k] = remote.approved[k];
+    });
+    Object.keys(remote.revoked || {}).forEach((k) => {
+      revoked[k] = remote.revoked[k];
+    });
+  } else if (o.remoteExists) {
+    // 승인 목록이 없는 이전 형식(2.1.x 이하가 쓴 파일): 그때 받는 사람이던 PC 를 승인된 것으로 봄
+    const keys = (remote.recipients || []).filter((k) => /^age1/.test(k));
+    keys.forEach((k) => {
+      approved[k] = record(k, '이전 버전 파일');
+    });
+    if (keys.length) {
+      log.push(`승인 목록이 없는 이전 형식 파일: 지금 받는 PC ${keys.length}대를 승인된 것으로 봄`);
+    }
+  }
+  // 이 PC 는 원격 파일을 읽을 수 있으므로(또는 첫 PC) 승인된 것으로 둠
+  if (!approved[o.self.key]) {
+    approved[o.self.key] = record(o.self.key, o.writer);
+    delete revoked[o.self.key];
+    if (o.remoteExists && remote.approved) {
+      log.push('이 PC 를 승인 목록에 넣음 (원격 파일을 읽을 수 있음)');
+    }
+  }
+  const pendingOf = () => o.entries.filter((e) => !approved[e.key]);
+  (o.approve || []).forEach((sel) => {
+    const m = pickDevice(pendingOf(), sel);
+    if (m.error) {
+      errors.push(`승인 ${sel}: ${m.error}`);
+      return;
+    }
+    approved[m.entry.key] = record(m.entry.key, o.writer);
+    delete revoked[m.entry.key];
+    log.push(`승인함: ${describe(m.entry)}`);
+  });
+  const removedKeys = [];
+  (o.remove || []).forEach((sel) => {
+    const cands = Object.keys(approved).sort().map((k) => ({
+      key: k, name: approved[k].name || '', os: approved[k].os || '', added: approved[k].added || '',
+    })).concat(pendingOf().filter((e) => removedKeys.indexOf(e.key) < 0));
+    const m = pickDevice(cands, sel);
+    if (m.error) {
+      errors.push(`승인 취소 ${sel}: ${m.error}`);
+      return;
+    }
+    if (m.entry.key === o.self.key) {
+      errors.push(`승인 취소 ${sel}: 이 PC 는 뺄 수 없음. 다른 PC 에서 뺀다`);
+      return;
+    }
+    delete approved[m.entry.key];
+    revoked[m.entry.key] = o.now;
+    removedKeys.push(m.entry.key);
+    const i = infoOf(m.entry.key);
+    log.push(`승인 취소: ${describe({
+      key: m.entry.key, name: m.entry.name || i.name, os: m.entry.os || i.os, added: m.entry.added || i.added,
+    })}`);
+  });
+  const pending = pendingOf().filter((e) => removedKeys.indexOf(e.key) < 0)
+    .map((e) => Object.assign({}, e, { revoked: !!revoked[e.key] }));
+  return { approved, revoked, pending, removedKeys, errors, log };
+}
+
+/** 두 묶음의 승인 목록을 합침(충돌 사본). 같은 키는 승인 · 취소 중 최근 것 */
+function absorbTrust(target, other) {
+  if (!other.approved && !target.approved) {
+    return;
+  }
+  if (!target.approved) {
+    target.approved = {};
+    (target.recipients || []).forEach((k) => {
+      target.approved[k] = { name: '', os: '', added: '', approvedAt: '', approvedBy: '이전 버전 파일' };
+    });
+  }
+  target.revoked = target.revoked || {};
+  const oa = other.approved || {};
+  if (!other.approved) {
+    (other.recipients || []).forEach((k) => {
+      oa[k] = { name: '', os: '', added: '', approvedAt: '', approvedBy: '이전 버전 파일' };
+    });
+  }
+  Object.keys(oa).forEach((k) => {
+    const a = target.approved[k];
+    if (!a || (oa[k].approvedAt || '') > (a.approvedAt || '')) {
+      target.approved[k] = oa[k];
+    }
+  });
+  Object.keys(other.revoked || {}).forEach((k) => {
+    if (!target.revoked[k] || other.revoked[k] > target.revoked[k]) {
+      target.revoked[k] = other.revoked[k];
+    }
+  });
+  Object.keys(target.revoked).forEach((k) => {
+    if (target.approved[k]) {
+      if ((target.approved[k].approvedAt || '') > target.revoked[k]) {
+        delete target.revoked[k];
+      } else {
+        delete target.approved[k];
+      }
+    }
+  });
+}
+
+/** 이 PC 의 기기 이름 · OS */
+function deviceInfo() {
+  let name = exec(['scutil', '--get', 'ComputerName']).out.trim();
+  if (!name) {
+    name = exec(['hostname', '-s']).out.trim();
+  }
+  const ver = exec(['sw_vers', '-productVersion']).out.trim();
+  return { name: cleanInfo(name), os: cleanInfo(ver ? `macOS ${ver}` : 'macOS') };
+}
+
 /**
  * 동기화를 실행한다
- * @param {string[]} argv 동기화 폴더, base 파일
+ * @param {string[]} argv 동기화 폴더, base 파일, 그 뒤 --approve=<키|이름> · --remove=<키|이름> (여러 번, 쉼표로 여럿)
  */
 function run(argv) {
   const [dir, baseFile] = argv;
   if (!dir || !baseFile) {
-    fail('사용: sync.js <동기화 폴더> <base 파일>');
+    fail('사용: sync.js <동기화 폴더> <base 파일> [--approve=<키|이름>] [--remove=<키|이름>]');
   }
+  const approveSel = [];
+  const removeSel = [];
+  argv.slice(2).forEach((a) => {
+    const m = a.match(/^--(approve|remove)=(.*)$/);
+    if (!m) {
+      fail(`모르는 인자: ${a}`);
+    }
+    m[2].split(',').map((v) => v.trim()).filter((v) => v).forEach((v) => (m[1] === 'approve' ? approveSel : removeSel).push(v));
+  });
   const env = $.NSProcessInfo.processInfo.environment;
   const filterText = env.objectForKey('KS_SYNC_FILTER');
   const filter = filterText.isNil() ? null : new RegExp(filterText.js);
@@ -414,26 +661,33 @@ function run(argv) {
     }
   }
 
-  // 받는 사람 목록: recipients.txt 에 이 PC 공개 키가 없으면 추가
+  const now = new Date().toISOString().replace(/\.\d+Z$/, 'Z');
+  const device = deviceInfo();
+  const self = { key: pub, name: device.name, os: device.os, added: now };
+
+  // 공개 키 목록: recipients.txt 에 이 PC 공개 키가 없으면 기기 이름 · OS · 추가 일시와 함께 추가
   const recipientsFile = dir + '/recipients.txt';
-  const recipientsText = readFile(recipientsFile) || '';
-  const recipients = recipientsText.split(/\r?\n/).map((l) => l.trim()).filter((l) => l.startsWith('age1'));
+  let recipientsText = readFile(recipientsFile) || '';
+  let entries = parseRecipients(recipientsText);
   let addedRecipient = false;
-  if (!recipients.includes(pub)) {
-    const host = exec(['hostname', '-s']).out.trim();
-    writeFile(recipientsFile, recipientsText.replace(/\s*$/, recipientsText ? '\n' : '') + `# ${host}\n${pub}\n`);
-    recipients.push(pub);
+  if (!entries.some((e) => e.key === pub)) {
+    recipientsText = appendEntry(recipientsText, self);
+    writeFile(recipientsFile, recipientsText);
+    entries = parseRecipients(recipientsText);
     addedRecipient = true;
   }
+  const selfEntry = entries.find((e) => e.key === pub);
 
   const base = decrypt(baseFile, identity);
   const remote = decrypt(remoteFile, identity, true);
   if (!remote) {
-    // 이 PC 가 받는 사람에 들기 전에 암호화된 파일. 덮어쓰면 다른 PC 의 항목을 잃으므로 공개 키만 올리고 멈춤
+    // 이 PC 가 승인되기 전에 암호화된 파일. 덮어쓰면 다른 PC 의 항목을 잃으므로 공개 키만 올리고 멈춤
     return [
       addedRecipient ? `이 PC 공개 키를 recipients.txt 에 추가 (${pub})` : '이 PC 공개 키는 이미 recipients.txt 에 있음',
-      '원격 항목을 아직 읽을 수 없음. 다른 PC 에서 동기화하면 이 PC 도 읽도록 다시 암호화되니, 그 뒤 다시 동기화',
-    ].join('\n');
+      `승인 대기(이 PC): ${describe(selfEntry)}`,
+      '원격 항목을 아직 읽을 수 없음. 이미 쓰고 있는 PC 에서 이 PC 를 승인해야 한다("키링 동기화 승인" → sync --approve).',
+      '그 PC 가 승인하고 동기화하면 이 PC 도 읽도록 다시 암호화되니, 그 뒤 이 PC 에서 다시 동기화',
+    ].concat(approveSel.length || removeSel.length ? ['승인 · 승인 취소는 승인된 PC 에서만 할 수 있어 하지 않음'] : []).join('\n');
   }
   const log = [];
 
@@ -446,8 +700,25 @@ function run(argv) {
       return;
     }
     absorb(remote, copy);
+    absorbTrust(remote, copy);
     copies.push(f);
   });
+
+  // 승인 목록. 고르는 값이 틀리면 아무것도 쓰지 않고 멈춤
+  const trust = resolveTrust({
+    remote, remoteExists: fileExists(remoteFile), entries, self: selfEntry, approve: approveSel, remove: removeSel,
+    now, writer: device.name,
+  });
+  if (trust.errors.length) {
+    const lines = trust.errors.slice();
+    trust.pending.forEach((e) => lines.push(`승인 대기: ${describe(e)}`));
+    Object.keys(trust.approved).forEach((k) => lines.push(`승인됨: ${describe(Object.assign({ key: k }, trust.approved[k]))}`));
+    fail(lines.join('\n'));
+  }
+  trust.log.forEach((l) => log.push(l));
+  if (trust.removedKeys.length) {
+    writeFile(recipientsFile, removeEntries(recipientsText, trust.removedKeys));
+  }
 
   // base 와 원격이 이어져 있는지. base 가 예전 형식(id 없음)이면 확인할 수 없어 이어진 것으로 봄
   const linked = !base.id || remote.id === base.id || remote.history.includes(base.id);
@@ -458,7 +729,6 @@ function run(argv) {
   }
 
   const local = readLocal(filter);
-  const now = new Date().toISOString().replace(/\.\d+Z$/, 'Z');
   const result = {};
   const deleted = {};
   Object.keys(remote.deleted).forEach((n) => {
@@ -555,23 +825,34 @@ function run(argv) {
     }
   });
 
-  const sortedRecipients = recipients.slice().sort();
-  // 받는 PC 가 바뀌었으면(다른 PC 가 공개 키를 추가) 항목 변화가 없어도 다시 암호화
-  const recipientsChanged = JSON.stringify((remote.recipients || []).slice().sort()) !== JSON.stringify(sortedRecipients);
-  const changed = dirty || addedRecipient || recipientsChanged || !fileExists(remoteFile);
+  // 승인된 PC 의 공개 키로만 암호화
+  const sortedRecipients = Object.keys(trust.approved).sort();
+  const approved = {};
+  sortedRecipients.forEach((k) => {
+    approved[k] = trust.approved[k];
+  });
+  const revoked = {};
+  Object.keys(trust.revoked).sort().forEach((k) => {
+    revoked[k] = trust.revoked[k];
+  });
+  // 받는 PC 나 승인 목록이 바뀌었으면 항목 변화가 없어도 다시 암호화
+  const recipientsChanged = JSON.stringify((remote.recipients || []).slice().sort()) !== JSON.stringify(sortedRecipients)
+    || JSON.stringify(remote.approved || null) !== JSON.stringify(approved)
+    || JSON.stringify(remote.revoked || {}) !== JSON.stringify(revoked);
+  const changed = dirty || recipientsChanged || !fileExists(remoteFile);
   // 새로 쓰면 rev · id 를 새로 매기고 이전 id 들을 history 에 남김. 쓰지 않으면 원격 것을 그대로 base 에 기록
   const meta = changed
     ? {
       rev: Math.max(remote.rev || 0, base.rev || 0) + 1,
       id: $.NSUUID.UUID.UUIDString.js.toLowerCase(),
       history: uniqueIds([remote.id, base.id].concat(remote.history, base.history)),
-      writer: exec(['hostname', '-s']).out.trim(),
+      writer: device.name,
     }
     : { rev: remote.rev || 0, id: remote.id || '', history: remote.history, writer: remote.writer || '' };
   const bundle = JSON.stringify(Object.assign({ version: FORMAT_VERSION }, meta,
-    { updated: changed ? now : (remote.updated || now), recipients: sortedRecipients, items: result, deleted }));
+    { updated: changed ? now : (remote.updated || now), recipients: sortedRecipients, approved, revoked, items: result, deleted }));
   if (changed) {
-    encrypt(remoteFile, recipients, bundle);
+    encrypt(remoteFile, sortedRecipients, bundle);
     // 합친 충돌 사본은 원격에 반영됐으므로 지움
     copies.forEach((f) => {
       removeFile(`${dir}/${f}`);
@@ -583,6 +864,12 @@ function run(argv) {
   if (addedRecipient) {
     log.unshift(`이 PC 공개 키를 recipients.txt 에 추가 (${pub})`);
   }
-  log.push(`항목 ${Object.keys(result).length}개, 받는 PC ${recipients.length}대, rev ${meta.rev}`);
+  // 승인을 기다리는 PC. 사용자에게 보여 주고 승인 여부를 묻는다(스스로 승인하지 않음)
+  trust.pending.forEach((e) => log.push(`승인 대기: ${describe(e)}${e.revoked ? ' (전에 승인을 취소한 키)' : ''}`));
+  if (trust.pending.length) {
+    log.push('승인하려면 사용자 확인 뒤 sync --approve <공개 키 앞부분 또는 기기 이름>. 모르는 PC 면 --remove 로 recipients.txt 에서 지움');
+  }
+  log.push(`승인된 PC: ${sortedRecipients.map((k) => approved[k].name || k.slice(0, 16)).join(', ')}`);
+  log.push(`항목 ${Object.keys(result).length}개, 받는 PC ${sortedRecipients.length}대, rev ${meta.rev}`);
   return log.join('\n');
 }

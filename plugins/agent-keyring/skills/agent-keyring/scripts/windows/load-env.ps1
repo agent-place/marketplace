@@ -1,5 +1,5 @@
-﻿# 자격 증명 관리자의 keyring/<NAME> 항목(옮기기 전 예전 접두어 aisecrets/ · env/ 포함)을 모두 환경 변수로 등록한다. PowerShell 프로필($PROFILE)에서 dot-source 한다.
-#   <NAME>_USER = 사용자 이름, <NAME>_PW = 암호, <NAME>_URL = 웹사이트, <NAME>_MEMO = 메모 (웹사이트 · 메모는 있을 때만)
-# 항목을 추가 · 삭제하면 새 셸부터 반영된다. 읽지 못한 항목은 건너뛴다
-. (Join-Path $PSScriptRoot 'kc.ps1')
-Import-KsEnv
+﻿# 2.2.0 부터 아무것도 하지 않는다. 비밀 값은 셸 시작 때 환경 변수로 올리지 않고, 필요한 명령 하나에만 넣는다
+# (with-keyring.ps1 · export-env.ps1 · kc.ps1 의 Invoke-WithKeyring).
+# 2.1.x 이하가 PowerShell 프로필에 넣은 로드 줄은 가장 높은 버전의 이 파일을 불러온다. 이 파일이 없으면 캐시에 남은
+# 옛 버전 load-env.ps1 이 대신 불려 모든 항목이 다시 환경 변수로 올라가므로, 빈 파일로 남겨 둔다.
+# 로드 줄은 셋업을 한 번 저장하면 지워진다(직접 넣은 줄은 직접 지움).

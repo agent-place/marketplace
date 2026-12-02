@@ -18,6 +18,6 @@ Claude Code 에서 마켓플레이스를 한 번 추가한 뒤, 원하는 플러
 
 | 플러그인 | 설명 | 환경 |
 |---|---|---|
-| [agent-keyring](plugins/agent-keyring/README.md) (에이전트 키링) | macOS 키체인 · Windows 자격 증명 관리자에 비밀 값을 `keyring/<NAME>` 항목으로 저장하고 `<NAME>_USER` · `<NAME>_PW` 등 환경 변수로 쓰는 스킬. 입력창 저장, PC 간 암호화 동기화(비공개 git · 폴더), 업데이트 포함 | macOS · Windows (Windows 미검증) |
+| [agent-keyring](plugins/agent-keyring/README.md) (에이전트 키링) | macOS 키체인 · Windows 자격 증명 관리자에 비밀 값을 `keyring/<NAME>` 항목으로 저장하고, 값이 필요한 명령 하나에만 필요한 칸(`<NAME>_USER` · `<NAME>_PW` 등)을 넣어 쓰는 스킬. 입력창 저장, PC 간 암호화 동기화(비공개 git · 폴더), 업데이트 포함 | macOS · Windows |
 
 `agent-keyring` 은 2.0.0 에서 `keychain-secrets` 의 이름을 바꾼 것이다. 옮기는 방법은 [플러그인 README](plugins/agent-keyring/README.md) 참고.

@@ -1,22 +1,5 @@
-# 키체인 keyring/<NAME> 항목(옮기기 전 예전 접두어 aisecrets/ · env/ 포함)을 모두 환경 변수로 export 한다. ~/.zshrc 에서 source 한다.
-#   <NAME>_USER = 사용자 이름, <NAME>_PW = 암호, <NAME>_URL = 웹사이트, <NAME>_MEMO = 메모 (웹사이트 · 메모는 있을 때만)
-# 항목을 키체인에 추가 · 삭제하면 새 셸부터 반영된다. 읽지 못한 항목과 KS_ 로 시작하는 내부용 항목은 건너뛴다
-# 암호는 pw.zsh 로 읽는다(한글 · 줄바꿈 등이 든 값과 나눠 저장한 값). 읽은 뒤 그 함수들은 셸에서 지운다
-() {
-  local dir=${${(%):-%x}:A:h}
-  local name user site memo REPLY
-  source "$dir/pw.zsh"
-  osascript -l JavaScript "$dir/kc.js" list 2>/dev/null | while IFS=$'\t' read -r name user site memo; do
-    [[ $name =~ '^[A-Z0-9_]+$' ]] || continue
-    [[ $name == KS_* ]] && continue   # KS_ 로 시작하는 이름은 스킬 내부용(동기화 키 등)
-    ks_pw_read "keyring/$name" "$user" \
-      || ks_pw_read "aisecrets/$name" "$user" \
-      || ks_pw_read "env/$name" "$user" || continue
-    export "${name}_USER=$user" "${name}_PW=$REPLY"
-    [[ -n $site ]] && export "${name}_URL=$site"
-    [[ -n $memo ]] && export "${name}_MEMO=$memo"
-  done
-  unset REPLY
-  unfunction _ks_pw_part ks_pw_read ks_pw_delete_parts ks_pw_delete ks_pw_write 2> /dev/null
-  unset KS_PW_CHUNK KS_PW_LINE_MAX
-}
+# 2.2.0 부터 아무것도 하지 않는다. 비밀 값은 셸 시작 때 환경 변수로 올리지 않고, 필요한 명령 하나에만 넣는다(with-keyring.sh).
+# 2.1.x 이하가 ~/.zshrc 에 넣은 로드 줄은 가장 높은 버전의 이 파일을 불러온다. 이 파일이 없으면 캐시에 남은
+# 옛 버전 load-env.zsh 가 대신 불려 모든 항목이 다시 환경 변수로 올라가므로, 빈 파일로 남겨 둔다.
+# 로드 줄은 셋업을 한 번 저장하면 지워진다(직접 넣은 줄은 직접 지움).
+:

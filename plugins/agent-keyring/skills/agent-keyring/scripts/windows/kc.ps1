@@ -4,8 +4,10 @@
 #   암호가 자격 증명 값 한도(2,560바이트)를 넘으면 keyring/<NAME>~2 · ~3 … 에 나눠 담는다(조각이 꽉 찼을 때만 다음 조각을 찾음),
 #   웹사이트 = 속성 "url"(UTF-8, 256바이트 이하), 메모 = 설명(256자 이하)
 # 사용:
-#   . kc.ps1                                 함수만 불러옴 (load-env.ps1 · save.ps1 · with-keyring.ps1 이 사용)
+#   . kc.ps1                                 함수만 불러옴 (save.ps1 · sync.ps1 · with-keyring.ps1 · export-env.ps1 이 사용)
+#   . kc.ps1; Invoke-WithKeyring JIRA { ... } 고른 항목 · 칸만(NAME[:칸+칸]) 환경 변수로 넣고 스크립트 블록을 실행한 뒤 바로 지움 (PowerShell 도구용)
 #   powershell -File kc.ps1 list             이름 · 사용자 이름 · 웹사이트 · 메모를 탭으로 구분해 출력 (암호 제외)
+#                                            알릴 것(업데이트 · 변경 내역)이 있으면 update.ps1 -Notice 의 출력을 덧붙인다 (KS_NOTICE=0 이면 하지 않음)
 #   powershell -File kc.ps1 get NAME FIELD   속성 하나 출력 (FIELD: user | site | memo). 항목이 없으면 종료 코드 44
 #   powershell -File kc.ps1 rename OLD NEW   이름만 변경. 새 이름이 있으면 종료 코드 1
 #   powershell -File kc.ps1 delete NAME      삭제(예전 접두어에 남은 같은 이름도). 항목이 없으면 종료 코드 44
@@ -450,18 +452,135 @@ function Move-KsLegacy([switch]$DryRun) {
     return -not $failed
 }
 
-# keyring/ 항목(옮기기 전 예전 접두어 포함)을 모두 현재 프로세스의 환경 변수로 등록 (<NAME>_USER · _PW · _URL · _MEMO)
-function Import-KsEnv {
-    foreach ($entry in Get-KsList) {
-        if (-not (Test-KsName $entry.Name) -or (Test-KsInternal $entry.Name)) { continue }
-        $item = Get-KsItem $entry.Name -WithPassword
-        if (-not $item) { continue }
-        [Environment]::SetEnvironmentVariable("$($entry.Name)_USER", $item.User, 'Process')
-        [Environment]::SetEnvironmentVariable("$($entry.Name)_PW", $item.Password, 'Process')
-        if ($item.Site) { [Environment]::SetEnvironmentVariable("$($entry.Name)_URL", $item.Site, 'Process') }
-        if ($item.Memo) { [Environment]::SetEnvironmentVariable("$($entry.Name)_MEMO", $item.Memo, 'Process') }
+# 2.2.0 부터 셸 시작 때 항목을 환경 변수로 올리지 않는다. 비밀 값이 필요한 명령 하나에만, 필요한 항목 · 칸만 읽어 넣는다
+# 지정 형식: NAME[:칸+칸] 을 쉼표 · 공백으로 이어 씀. 칸은 USER · PW · URL · MEMO
+#   JIRA          → JIRA_USER · JIRA_PW · JIRA_URL (기본. 메모는 명령에 필요 없어 넣지 않음)
+#   GITHUB:PW     → GITHUB_PW 만 (토큰만 쓰는 경우)
+#   DB:USER+PW    → DB_USER · DB_PW
+# PW 를 고르지 않으면 암호는 저장소에서 읽지도 않는다
+$script:KsEnvFields = @('USER', 'PW', 'URL', 'MEMO')
+$script:KsEnvDefault = @('USER', 'PW', 'URL')
+
+# 지정 목록을 @{ Name; Fields } 로 풂. 이름 규칙에 맞지 않거나 내부용(KS_) · 모르는 칸이면 throw
+function Resolve-KsNames([string[]]$Names) {
+    $specs = @($Names | ForEach-Object { "$_" -split '[,\s]+' } | Where-Object { $_ })
+    if (-not $specs.Count) { throw '항목 이름이 필요함 (예: JIRA, GITHUB:PW, JIRA,DB:USER+PW)' }
+    $byName = [ordered]@{}
+    foreach ($spec in $specs) {
+        $parts = $spec.Split(':', 2)
+        $n = $parts[0]
+        if (-not (Test-KsName $n) -or (Test-KsInternal $n)) { throw "쓸 수 없는 이름: $n" }
+        $fields = if ($parts.Count -gt 1) { @($parts[1].ToUpperInvariant().Split('+') | Where-Object { $_ }) } else { $script:KsEnvDefault }
+        if (-not $fields.Count) { throw "칸이 비어 있음: $spec" }
+        foreach ($f in $fields) { if ($script:KsEnvFields -notcontains $f) { throw "모르는 칸: $f (USER · PW · URL · MEMO)" } }
+        if (-not $byName.Contains($n)) { $byName[$n] = New-Object Collections.Generic.List[string] }
+        foreach ($f in $fields) { if (-not $byName[$n].Contains($f)) { $byName[$n].Add($f) } }
+    }
+    return @($byName.Keys | ForEach-Object { [pscustomobject]@{ Name = $_; Fields = @($byName[$_]) } })
+}
+
+# 고른 항목 · 칸의 환경 변수 이름 → 값. 없는 항목이 하나라도 있으면 throw. 비어 있는 웹사이트 · 메모는 넣지 않음
+function Get-KsEnvPairs([string[]]$Names) {
+    $pairs = [ordered]@{}
+    foreach ($spec in (Resolve-KsNames $Names)) {
+        $n = $spec.Name
+        $item = Get-KsItem $n -WithPassword:($spec.Fields -contains 'PW')
+        if (-not $item) { throw "없음: keyring/$n" }
+        foreach ($f in $spec.Fields) {
+            $v = switch ($f) { 'USER' { $item.User } 'PW' { $item.Password } 'URL' { $item.Site } 'MEMO' { $item.Memo } }
+            if ($f -eq 'PW' -or $f -eq 'USER' -or $v) { $pairs["${n}_$f"] = $v }
+        }
         $item.Password = $null
     }
+    return $pairs
+}
+
+# 고른 항목만 이 프로세스의 환경 변수로 넣고 스크립트 블록을 실행한 뒤, 끝나면(오류여도) 원래 값으로 되돌림
+# 하위 프로세스(curl · git 등)는 실행 중에만 값을 물려받는다. 스크립트 블록의 출력은 그대로 나간다
+function Invoke-WithKeyring([string[]]$Names, [scriptblock]$ScriptBlock) {
+    if (-not $ScriptBlock) { throw '실행할 스크립트 블록이 필요함: Invoke-WithKeyring JIRA { ... }' }
+    $pairs = Get-KsEnvPairs $Names
+    $saved = @{}
+    try {
+        foreach ($k in @($pairs.Keys)) {
+            $saved[$k] = [Environment]::GetEnvironmentVariable($k, 'Process')
+            [Environment]::SetEnvironmentVariable($k, $pairs[$k], 'Process')
+        }
+        $pairs = $null
+        & $ScriptBlock
+    } finally {
+        foreach ($k in @($saved.Keys)) { [Environment]::SetEnvironmentVariable($k, $saved[$k], 'Process') }
+    }
+}
+
+# 명령이 모두 있는지. winget 이 방금 설치해 이 프로세스의 PATH 에 아직 없으면 레지스트리의 PATH 를 다시 읽음
+function Test-KsCommands([string[]]$Names) {
+    $has = { -not @($Names | Where-Object { -not (Get-Command $_ -CommandType Application -ErrorAction SilentlyContinue) }).Count }
+    if (& $has) { return $true }
+    $env:Path = (@([Environment]::GetEnvironmentVariable('Path', 'Machine'), [Environment]::GetEnvironmentVariable('Path', 'User'), $env:Path) |
+        Where-Object { $_ }) -join ';'
+    return (& $has)
+}
+
+# winget 으로 설치(사용자 확인 창 없이). 명령이 이미 있거나 설치했으면 $true, winget 이 없거나 실패하면 $false
+function Install-KsWinget([string]$Id, [string[]]$Names) {
+    if (Test-KsCommands $Names) { return $true }
+    if (-not (Get-Command winget -ErrorAction SilentlyContinue)) { return $false }
+    & winget install --id $Id --exact --silent --accept-source-agreements --accept-package-agreements --disable-interactivity *> $null
+    return (Test-KsCommands $Names)
+}
+
+function Test-KsAge { Test-KsCommands @('age', 'age-keygen') }
+function Install-KsAge { Install-KsWinget 'FiloSottile.age' @('age', 'age-keygen') }
+
+# gh(GitHub CLI) 경로. 없으면 $null. 시험용 환경 변수 KS_GH 에 실행 파일 경로를 주면 그것을 씀
+function Get-KsGh {
+    if ($env:KS_GH) { return $env:KS_GH }
+    if (-not (Test-KsCommands @('gh'))) { return $null }
+    return (Get-Command gh -CommandType Application | Select-Object -First 1).Source
+}
+function Install-KsGh {
+    if (Get-KsGh) { return $true }
+    return (Install-KsWinget 'GitHub.cli' @('gh'))
+}
+
+# https git 주소의 호스트. https 가 아니면 $null (gh 로그인 방식은 https 로만 인증)
+function Get-KsGitHttpsHost([string]$Url) {
+    if ($Url -match '^https://([^/@]+@)?([A-Za-z0-9.-]+(:[0-9]+)?)/') { return $Matches[2] }
+    return $null
+}
+
+# GitHub 저장소 주소가 누구나 볼 수 있는 공개 저장소면 <계정>/<저장소> 를 돌려줌.
+# 비공개 · 없음 · GitHub 아님 · 확인 못 함이면 $null. 로그인 없이 GitHub API 로 본다(로그인 없이 200 이 오면 공개).
+# 시험용 KS_GITHUB_API 로 API 주소를 바꿀 수 있다
+function Test-KsGitHubPublic([string]$Url) {
+    if ($Url -notmatch '^(https://([^/@]+@)?github\.com/|git@github\.com:|ssh://git@github\.com/)([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)') { return $null }
+    $full = "$($Matches[3])/$($Matches[4] -replace '\.git$', '')"
+    $api = if ($env:KS_GITHUB_API) { $env:KS_GITHUB_API } else { 'https://api.github.com' }
+    try {
+        [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+        $r = Invoke-WebRequest -UseBasicParsing -TimeoutSec 10 -Headers @{ Accept = 'application/vnd.github+json'; 'User-Agent' = 'agent-keyring' } "$api/repos/$full"
+        if ($r.StatusCode -eq 200) { return $full }
+    } catch { }
+    return $null
+}
+
+# 동기화 저장소(sync-repo)의 .git/config 에 인증 도우미와 macOS · Windows 호환 설정을 씀.
+#   PowerShell 5.1 이 외부 명령 인자의 큰따옴표를 깨뜨리므로 git config 명령 대신 파일을 직접 고침.
+#   $Helper: git 이 셸로 실행할 도우미 명령('!' 뒤). 비우면 이 PC 의 git 설정(전역 도우미)을 그대로 씀
+#   호환 설정: 줄바꿈 변환 끔(암호문 손상 방지) · 실행 권한 비트 무시 · 한글 파일 이름 그대로 · 커밋 서명 끔(백그라운드에서 서명 창 · 실패 방지)
+function Set-KsSyncRepoConfig([string]$Repo, [string]$Helper) {
+    $utf8 = New-Object Text.UTF8Encoding($false)
+    $gitConfig = Join-Path $Repo '.git\config'
+    $text = [IO.File]::ReadAllText($gitConfig, $utf8) -replace '(?ms)^\[(credential|agent-keyring-compat)\].*?(?=^\[|\z)', ''
+    # 앞서 이 함수가 넣은 core · commit 키를 지운 뒤 다시 넣음 (git 은 같은 키가 여러 번 있으면 마지막 값을 씀)
+    $text = $text -replace '(?m)^\t(autocrlf|eol|safecrlf|filemode|quotepath|precomposeunicode|gpgsign) = .*\r?\n', ''
+    $text = $text.TrimEnd() + "`n[core]`n`tautocrlf = false`n`teol = lf`n`tsafecrlf = false`n`tfilemode = false`n`tquotepath = false`n`tprecomposeunicode = true`n[commit]`n`tgpgsign = false`n"
+    if ($Helper) {
+        $escaped = $Helper.Replace('\', '\\').Replace('"', '\"')
+        $text += "[credential]`n`thelper =`n`thelper = `"!$escaped`"`n"
+    }
+    [IO.File]::WriteAllText($gitConfig, $text, $utf8)
 }
 
 # 셋업에서 자동 동기화를 켰으면 sync.ps1 을 숨은 창으로 실행. 결과는 %APPDATA%\agent-keyring\last-sync.log
@@ -484,6 +603,10 @@ if (-not $Command) {
 switch ($Command) {
     'list' {
         Get-KsList | ForEach-Object { "$($_.Name)`t$($_.User)`t$($_.Site)`t$($_.Memo)" }
+        # 알릴 것(업데이트 · 변경 내역)이 있으면 덧붙임. 네트워크를 기다리지 않고, 없으면 아무것도 내지 않는다
+        if ($env:KS_NOTICE -ne '0') {
+            try { & (Join-Path $PSScriptRoot 'update.ps1') -Notice } catch { }
+        }
     }
     'get' {
         $item = Get-KsItem $Name

@@ -49,7 +49,7 @@ function run(argv) {
     ? $.NSButton.buttonWithImageTargetAction(gear, controller, 'openSetup:')
     : $.NSButton.buttonWithTitleTargetAction('셋업', controller, 'openSetup:');
   setupButton.bezelStyle = $.NSBezelStyleRecessed;
-  setupButton.toolTip = '셋업 (셸 연동 · 동기화 방식)';
+  setupButton.toolTip = '셋업 (동기화 방식)';
   setupButton.frame = $.NSMakeRect(labelWidth + inputWidth - 30, row * fields.length + 2, 28, 24);
   view.addSubview(setupButton);
 
@@ -75,7 +75,9 @@ function run(argv) {
   const answer = alert.runModal;
   const out = [];
   fields.forEach((f, i) => {
-    out[f.out] = inputs[i].stringValue.js.replace(/[\r\n]+/g, ' ');
+    // 제목 · 사용자 이름 · 웹사이트 · 메모는 한 줄 값이라 줄바꿈을 공백으로 바꾼다. 암호는 바꾸지 않는다(맨 끝에 두어 save.sh 가 나머지 전부를 암호로 읽음)
+    const v = inputs[i].stringValue.js;
+    out[f.out] = f.secure ? v : v.replace(/[\r\n]+/g, ' ');
   });
   // runModal 이 JXA 에서 문자열로 올 수 있어 숫자로 바꿔 비교
   if (Number(answer) === SETUP_RESPONSE) {
