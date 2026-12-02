@@ -1,0 +1,97 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<style>
+  :root { --ink:#1f2328; --muted:#59636e; --line:#d1d9e0; --bg:#ffffff; --panel:#f6f8fa;
+          --add:#1a7f37; --addbg:#dafbe1; --del:#cf222e; --delbg:#ffebe9; --mod:#9a6700; --modbg:#fff8c5; --rem:#0969da; --rembg:#ddf4ff; }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--ink); font-family:'Malgun Gothic','Apple SD Gothic Neo',sans-serif; }
+  .wrap { padding:22px 26px 20px; width:1100px; }
+  h1 { font-size:20px; margin:0 0 4px; }
+  .sub { color:var(--muted); font-size:14px; margin:0 0 16px; }
+  table { border-collapse:separate; border-spacing:0; width:100%; table-layout:fixed; }
+  td { white-space:nowrap; }
+  thead th:first-child { width:70px; }
+  .items { white-space:nowrap; }
+  .tombline { display:block; margin-top:4px; }
+  th, td { border-bottom:1px solid var(--line); padding:10px 8px; text-align:left; vertical-align:middle; }
+  thead th { font-size:13px; color:var(--muted); font-weight:600; background:var(--panel); border-top:1px solid var(--line); }
+  thead th .n { display:inline-block; width:20px; height:20px; border-radius:10px; background:var(--ink); color:#fff; text-align:center; font-size:12px; line-height:20px; margin-right:6px; }
+  tbody th { width:92px; font-size:14px; white-space:nowrap; }
+  tbody tr.remote th, tbody tr.remote td { background:#fbfcfd; }
+  .chip { display:inline-block; min-width:26px; padding:2px 7px; margin:2px 3px 2px 0; border:1px solid var(--line); border-radius:6px; font-weight:700; font-size:14px; text-align:center; background:#fff; }
+  .chip.add { color:var(--add); background:var(--addbg); border-color:#4ac26b; }
+  .chip.del { color:var(--del); background:var(--delbg); border-color:#ff8182; text-decoration:line-through; }
+  .chip.mod { color:var(--mod); background:var(--modbg); border-color:#d4a72c; }
+  .chip.tomb { color:var(--rem); background:var(--rembg); border-color:#54aeff; font-weight:600; font-size:12px; }
+  .none { color:var(--muted); }
+  .log { display:block; margin-top:5px; font-size:12px; color:var(--muted); }
+  .legend { margin-top:12px; font-size:13px; color:var(--muted); }
+  .legend .chip { font-size:12px; }
+  .note { margin-top:10px; font-size:14px; padding:9px 12px; background:var(--panel); border-left:3px solid var(--ink); border-radius:4px; }
+</style>
+</head>
+<body>
+<div class="wrap" id="root"></div>
+<script>
+// 항목 표기: 'A' 그대로, '+A' 새로 생김, '-A' 지워짐, '~A' 수정됨, '#A' 삭제 표시
+const S = {
+  merge: {
+    title: '1. 처음 합치기: 양쪽 항목이 모두 남는다',
+    sub: 'PC1 은 A · B · E, PC2 는 C · D · E 를 갖고 시작. 동기화하면 두 PC 모두 A ~ E 가 된다',
+    cols: ['처음', 'PC1 동기화', 'PC2 동기화 (PC1 이 승인한 뒤)', 'PC1 동기화'],
+    rows: [
+      ['PC1', ['A B E', 'A B E', 'A B E', 'A B +C +D E|받음 C · 받음 D']],
+      ['원격', ['', '+A +B +E|올림 A · B · E', 'A B +C +D E|올림 C · D', 'A B C D E']],
+      ['PC2', ['C D E', 'C D E', '+A +B C D E|받음 A · 받음 B', 'A B C D E']],
+    ],
+    note: 'E 가 양쪽에서 다른 값이면 최근에 수정된 값을 쓰고, 출력에 "충돌 E" 줄을 남긴다',
+  },
+  delete: {
+    title: '2. 삭제도 전파된다',
+    sub: '마지막 동기화본(base)과 비교해 "그 뒤 누가 무엇을 바꿨는지"를 본다. 한쪽에서 지운 항목은 다른 쪽에서도 지워진다',
+    cols: ['모두 동기화됨', 'PC1 에서 D 삭제', 'PC1 동기화', 'PC2 동기화'],
+    rows: [
+      ['PC1', ['A B C D E', 'A B C -D E', 'A B C E', 'A B C E']],
+      ['원격', ['A B C D E', 'A B C D E', 'A B C -D E #D|삭제 올림 D', 'A B C E #D']],
+      ['PC2', ['A B C D E', 'A B C D E', 'A B C D E', 'A B C -D E|삭제 받음 D']],
+    ],
+    note: '자동 동기화를 켜 두면 PC1 에서 지우는 즉시 원격에 반영되고, PC2 는 다음 동기화 때 지워진다. 삭제 표시는 90일 동안 남는다',
+  },
+  conflict: {
+    title: '3. 삭제와 수정이 겹치면 남은 값이 이긴다',
+    sub: 'PC1 이 D 를 지웠는데, PC2 가 그 소식을 받기 전에 D 를 고쳤다면 D 는 지워지지 않는다 (실수로 지운 것보다 값을 잃는 것이 더 위험)',
+    cols: ['모두 동기화됨', 'D 삭제 / D 수정', 'PC1 동기화', 'PC2 동기화', 'PC1 동기화'],
+    rows: [
+      ['PC1', ['A B C D E', 'A B C -D E|D 삭제', 'A B C E', 'A B C E', 'A B C +D′ E|받음 D (수정 값)']],
+      ['원격', ['A B C D E', 'A B C D E', 'A B C -D E #D|삭제 올림 D', 'A B C +D′ E|충돌 D: 이 PC 값 사용', 'A B C D′ E']],
+      ['PC2', ['A B C D E', 'A B C ~D E|D 수정', 'A B C ~D E', 'A B C ~D E|올림 D (수정 값)', 'A B C ~D E']],
+    ],
+    note: '두 PC 가 같은 항목을 다르게 고쳤을 때도 최근 수정 값을 쓰고 "충돌" 줄을 남긴다',
+  },
+};
+const chip = (t) => {
+  const m = { '+': 'add', '-': 'del', '~': 'mod', '#': 'tomb' }[t[0]];
+  const name = m ? t.slice(1) : t;
+  const label = m === 'tomb' ? `${name} 삭제 표시` : m === 'mod' ? `${name}′` : name;
+  return `<span class="chip ${m || ''}">${label}</span>`;
+};
+const cell = (v) => {
+  const [items, log] = v.split('|');
+  const toks = items.trim() ? items.trim().split(/\s+/) : [];
+  const main = toks.filter((t) => t[0] !== '#'), tomb = toks.filter((t) => t[0] === '#');
+  const body = (main.length ? `<span class="items">${main.map(chip).join('')}</span>` : '<span class="none">없음</span>')
+    + (tomb.length ? `<span class="tombline">${tomb.map(chip).join('')}</span>` : '');
+  return body + (log ? `<span class="log">${log}</span>` : '');
+};
+const s = S[new URLSearchParams(location.search).get('s') || 'merge'];
+document.getElementById('root').innerHTML = `
+  <h1>${s.title}</h1><p class="sub">${s.sub}</p>
+  <table><thead><tr><th></th>${s.cols.map((c, i) => `<th><span class="n">${i + 1}</span>${c}</th>`).join('')}</tr></thead>
+  <tbody>${s.rows.map(([n, cs]) => `<tr class="${n === '원격' ? 'remote' : ''}"><th>${n}</th>${cs.map((c) => `<td>${cell(c)}</td>`).join('')}</tr>`).join('')}</tbody></table>
+  <div class="note">${s.note}</div>
+  <div class="legend">표시: ${chip('+X')} 새로 받음 · 올림 &nbsp; ${chip('-X')} 지워짐 &nbsp; ${chip('~X')} 수정됨 &nbsp; ${chip('#X')} 원격의 삭제 기록</div>`;
+</script>
+</body>
+</html>

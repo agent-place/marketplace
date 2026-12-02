@@ -199,6 +199,27 @@ powershell -NoProfile -ExecutionPolicy Bypass -File <스킬 폴더>\scripts\wind
   실행 권한 · 한글 파일 이름 차이 무시(`core.filemode=false` · `core.quotepath=false` · `core.precomposeunicode=true`), 커밋 서명 끔(`commit.gpgsign=false`)을 고정하고,
   커밋 · 올리기에 `--no-verify` 를 붙여 전역 훅이 백그라운드 동기화를 막지 않게 한다
 
+### 동기화 규칙 (합치기 · 삭제 · 충돌)
+
+동기화는 늘어나기만 하지 않는다. 각 PC 가 기억하는 마지막 동기화본(base)과 비교해 "그 뒤 어느 쪽이 무엇을 바꿨는지"를 보고 합친다.
+
+| 상황 | 결과 | 출력 |
+|---|---|---|
+| 한쪽에만 있는 항목 | 다른 쪽으로 전해짐 | `올림 X` · `받음 X` |
+| 한쪽만 고친 항목 | 고친 값으로 맞춰짐 | `올림 X` · `받음 X` |
+| 양쪽이 다르게 고친 항목 | 최근 수정 값 | `충돌 X: … 값 사용` |
+| 한쪽이 지우고 다른 쪽은 그대로 | 양쪽에서 지워짐 | `삭제 올림 X` · `삭제 받음 X` |
+| 한쪽이 지우고 다른 쪽은 고침 | 고친 값이 남음 (삭제보다 남은 값 우선) | `충돌 X: … 값 사용` |
+
+![처음 합치기: PC1 의 A · B · E 와 PC2 의 C · D · E 가 합쳐져 두 PC 모두 A ~ E](docs/sync-merge.png)
+
+![삭제 전파: PC1 에서 D 를 지우면 원격과 PC2 에서도 D 가 지워짐](docs/sync-delete.png)
+
+![삭제와 수정이 겹치면: PC2 가 고친 D 가 남고 PC1 도 그 값을 다시 받음](docs/sync-conflict.png)
+
+- 원격에는 지운 항목의 삭제 표시를 90일 동안 남긴다. 안전 병합(위)에서는 이 표시가 그 PC 의 마지막 수정보다 나중일 때만 지운다
+- 그림의 원본은 `docs/sync-rules.html` (`?s=merge` · `?s=delete` · `?s=conflict`)
+
 ## 항목 구성
 
 | 칸 | macOS 키체인 | Windows 자격 증명 | 환경 변수 |
