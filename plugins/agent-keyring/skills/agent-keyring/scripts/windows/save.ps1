@@ -63,7 +63,7 @@ function Show-SaveForm([string]$Title, [string]$User, [string]$Site, [string]$Me
     $setup.Anchor = 'Right'
     $setup.DialogResult = 'Retry'
     $tip = New-Object System.Windows.Forms.ToolTip
-    $tip.SetToolTip($setup, '셋업 (셸 연동 · 동기화 방식)')
+    $tip.SetToolTip($setup, '셋업 (동기화 방식)')
     $header.Controls.Add($hint, 0, 0)
     $header.Controls.Add($setup, 1, 0)
     $layout.Controls.Add($header, 0, 0)

@@ -20,6 +20,14 @@ function ConvertTo-KsVersion([string]$value) {
     try { return [version]$value } catch { return [version]'0.0.0' }
 }
 
+# PowerShell 프로필에 2.1.x 이하의 셸 로드 줄이 남아 있으면 알림 (clean-shell.ps1 -Check 의 둘째 줄부터)
+function Write-KsShellHint {
+    $cs = Join-Path $PSScriptRoot 'clean-shell.ps1'
+    if (-not (Test-Path -LiteralPath $cs)) { return }
+    try { $o = @(& $cs -Check) } catch { return }
+    if ($o.Count -and $o[0] -eq 'shell=found') { $o | Select-Object -Skip 1 }
+}
+
 try {
     $latest = (Invoke-WebRequest -UseBasicParsing -TimeoutSec 10 "https://raw.githubusercontent.com/$repo/$ref/$sub/VERSION").Content.Trim()
 } catch {
@@ -29,15 +37,18 @@ try {
 }
 if ((ConvertTo-KsVersion $latest) -le (ConvertTo-KsVersion $current)) {
     Write-Output "current=$current latest=$latest status=up-to-date"
+    Write-KsShellHint
     exit 0
 }
 if ($Check) {
     Write-Output "current=$current latest=$latest status=update-available"
+    Write-KsShellHint
     exit 0
 }
 if ($skill -like '*\plugins\cache\*') {
     Write-Output "current=$current latest=$latest status=plugin"
     Write-Output '플러그인으로 설치되어 있습니다. Claude Code 의 /plugin 에서 agent-place 마켓플레이스를 갱신한 뒤 agent-keyring 를 업데이트하십시오.'
+    Write-KsShellHint
     exit 0
 }
 
@@ -64,6 +75,7 @@ try {
     Copy-Item -Path (Join-Path $src '*') -Destination $skill -Recurse -Force
     Write-Output "current=$current latest=$latest status=updated"
     Write-Output "이전 버전은 $backup 에 두었습니다. 새 셸부터 반영됩니다."
+    Write-KsShellHint
 } finally {
     Remove-Item -Path $tmp -Recurse -Force -ErrorAction SilentlyContinue
 }

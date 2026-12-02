@@ -4,7 +4,8 @@
 #   암호가 자격 증명 값 한도(2,560바이트)를 넘으면 keyring/<NAME>~2 · ~3 … 에 나눠 담는다(조각이 꽉 찼을 때만 다음 조각을 찾음),
 #   웹사이트 = 속성 "url"(UTF-8, 256바이트 이하), 메모 = 설명(256자 이하)
 # 사용:
-#   . kc.ps1                                 함수만 불러옴 (load-env.ps1 · save.ps1 · with-keyring.ps1 이 사용)
+#   . kc.ps1                                 함수만 불러옴 (save.ps1 · sync.ps1 · with-keyring.ps1 · export-env.ps1 이 사용)
+#   . kc.ps1; Invoke-WithKeyring JIRA { ... } 고른 항목 · 칸만(NAME[:칸+칸]) 환경 변수로 넣고 스크립트 블록을 실행한 뒤 바로 지움 (PowerShell 도구용)
 #   powershell -File kc.ps1 list             이름 · 사용자 이름 · 웹사이트 · 메모를 탭으로 구분해 출력 (암호 제외)
 #   powershell -File kc.ps1 get NAME FIELD   속성 하나 출력 (FIELD: user | site | memo). 항목이 없으면 종료 코드 44
 #   powershell -File kc.ps1 rename OLD NEW   이름만 변경. 새 이름이 있으면 종료 코드 1
@@ -450,18 +451,82 @@ function Move-KsLegacy([switch]$DryRun) {
     return -not $failed
 }
 
-# keyring/ 항목(옮기기 전 예전 접두어 포함)을 모두 현재 프로세스의 환경 변수로 등록 (<NAME>_USER · _PW · _URL · _MEMO)
-function Import-KsEnv {
-    foreach ($entry in Get-KsList) {
-        if (-not (Test-KsName $entry.Name) -or (Test-KsInternal $entry.Name)) { continue }
-        $item = Get-KsItem $entry.Name -WithPassword
-        if (-not $item) { continue }
-        [Environment]::SetEnvironmentVariable("$($entry.Name)_USER", $item.User, 'Process')
-        [Environment]::SetEnvironmentVariable("$($entry.Name)_PW", $item.Password, 'Process')
-        if ($item.Site) { [Environment]::SetEnvironmentVariable("$($entry.Name)_URL", $item.Site, 'Process') }
-        if ($item.Memo) { [Environment]::SetEnvironmentVariable("$($entry.Name)_MEMO", $item.Memo, 'Process') }
+# 2.2.0 부터 셸 시작 때 항목을 환경 변수로 올리지 않는다. 비밀 값이 필요한 명령 하나에만, 필요한 항목 · 칸만 읽어 넣는다
+# 지정 형식: NAME[:칸+칸] 을 쉼표 · 공백으로 이어 씀. 칸은 USER · PW · URL · MEMO
+#   JIRA          → JIRA_USER · JIRA_PW · JIRA_URL (기본. 메모는 명령에 필요 없어 넣지 않음)
+#   GITHUB:PW     → GITHUB_PW 만 (토큰만 쓰는 경우)
+#   DB:USER+PW    → DB_USER · DB_PW
+# PW 를 고르지 않으면 암호는 저장소에서 읽지도 않는다
+$script:KsEnvFields = @('USER', 'PW', 'URL', 'MEMO')
+$script:KsEnvDefault = @('USER', 'PW', 'URL')
+
+# 지정 목록을 @{ Name; Fields } 로 풂. 이름 규칙에 맞지 않거나 내부용(KS_) · 모르는 칸이면 throw
+function Resolve-KsNames([string[]]$Names) {
+    $specs = @($Names | ForEach-Object { "$_" -split '[,\s]+' } | Where-Object { $_ })
+    if (-not $specs.Count) { throw '항목 이름이 필요함 (예: JIRA, GITHUB:PW, JIRA,DB:USER+PW)' }
+    $byName = [ordered]@{}
+    foreach ($spec in $specs) {
+        $parts = $spec.Split(':', 2)
+        $n = $parts[0]
+        if (-not (Test-KsName $n) -or (Test-KsInternal $n)) { throw "쓸 수 없는 이름: $n" }
+        $fields = if ($parts.Count -gt 1) { @($parts[1].ToUpperInvariant().Split('+') | Where-Object { $_ }) } else { $script:KsEnvDefault }
+        if (-not $fields.Count) { throw "칸이 비어 있음: $spec" }
+        foreach ($f in $fields) { if ($script:KsEnvFields -notcontains $f) { throw "모르는 칸: $f (USER · PW · URL · MEMO)" } }
+        if (-not $byName.Contains($n)) { $byName[$n] = New-Object Collections.Generic.List[string] }
+        foreach ($f in $fields) { if (-not $byName[$n].Contains($f)) { $byName[$n].Add($f) } }
+    }
+    return @($byName.Keys | ForEach-Object { [pscustomobject]@{ Name = $_; Fields = @($byName[$_]) } })
+}
+
+# 고른 항목 · 칸의 환경 변수 이름 → 값. 없는 항목이 하나라도 있으면 throw. 비어 있는 웹사이트 · 메모는 넣지 않음
+function Get-KsEnvPairs([string[]]$Names) {
+    $pairs = [ordered]@{}
+    foreach ($spec in (Resolve-KsNames $Names)) {
+        $n = $spec.Name
+        $item = Get-KsItem $n -WithPassword:($spec.Fields -contains 'PW')
+        if (-not $item) { throw "없음: keyring/$n" }
+        foreach ($f in $spec.Fields) {
+            $v = switch ($f) { 'USER' { $item.User } 'PW' { $item.Password } 'URL' { $item.Site } 'MEMO' { $item.Memo } }
+            if ($f -eq 'PW' -or $f -eq 'USER' -or $v) { $pairs["${n}_$f"] = $v }
+        }
         $item.Password = $null
     }
+    return $pairs
+}
+
+# 고른 항목만 이 프로세스의 환경 변수로 넣고 스크립트 블록을 실행한 뒤, 끝나면(오류여도) 원래 값으로 되돌림
+# 하위 프로세스(curl · git 등)는 실행 중에만 값을 물려받는다. 스크립트 블록의 출력은 그대로 나간다
+function Invoke-WithKeyring([string[]]$Names, [scriptblock]$ScriptBlock) {
+    if (-not $ScriptBlock) { throw '실행할 스크립트 블록이 필요함: Invoke-WithKeyring JIRA { ... }' }
+    $pairs = Get-KsEnvPairs $Names
+    $saved = @{}
+    try {
+        foreach ($k in @($pairs.Keys)) {
+            $saved[$k] = [Environment]::GetEnvironmentVariable($k, 'Process')
+            [Environment]::SetEnvironmentVariable($k, $pairs[$k], 'Process')
+        }
+        $pairs = $null
+        & $ScriptBlock
+    } finally {
+        foreach ($k in @($saved.Keys)) { [Environment]::SetEnvironmentVariable($k, $saved[$k], 'Process') }
+    }
+}
+
+# age · age-keygen 이 있는지. winget 이 방금 설치해 이 프로세스의 PATH 에 아직 없으면 레지스트리의 PATH 를 다시 읽음
+function Test-KsAge {
+    $has = { [bool]((Get-Command age -ErrorAction SilentlyContinue) -and (Get-Command age-keygen -ErrorAction SilentlyContinue)) }
+    if (& $has) { return $true }
+    $env:Path = (@([Environment]::GetEnvironmentVariable('Path', 'Machine'), [Environment]::GetEnvironmentVariable('Path', 'User'), $env:Path) |
+        Where-Object { $_ }) -join ';'
+    return (& $has)
+}
+
+# age 가 없으면 winget 으로 설치(사용자 확인 창 없이). 이미 있거나 설치했으면 $true, winget 이 없거나 실패하면 $false
+function Install-KsAge {
+    if (Test-KsAge) { return $true }
+    if (-not (Get-Command winget -ErrorAction SilentlyContinue)) { return $false }
+    & winget install --id FiloSottile.age --exact --silent --accept-source-agreements --accept-package-agreements --disable-interactivity *> $null
+    return (Test-KsAge)
 }
 
 # 셋업에서 자동 동기화를 켰으면 sync.ps1 을 숨은 창으로 실행. 결과는 %APPDATA%\agent-keyring\last-sync.log

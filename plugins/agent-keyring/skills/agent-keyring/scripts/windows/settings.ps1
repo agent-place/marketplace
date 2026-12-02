@@ -1,8 +1,8 @@
-﻿# agent-keyring 셋업 (Windows). 셋업 창을 띄워 셸 연동과 동기화 방식을 고르고 적용한다. 비밀 값은 받지 않는다.
+﻿# agent-keyring 셋업 (Windows). 셋업 창을 띄워 동기화 방식을 고르고 적용한다. 비밀 값은 받지 않는다.
 #   - 설정 파일(비밀 없음): %APPDATA%\agent-keyring\config.json
-#   - 셸 연동: PowerShell 프로필($PROFILE)의 표시 블록(>>> agent-keyring >>> ~ <<< agent-keyring <<<)에 로드 줄을 넣거나 뺌.
-#     표시 블록 밖에 직접 넣은 로드 줄은 건드리지 않고, 그 줄이 있으면 블록을 또 넣지 않음
-#   - 동기화를 켜고 age 가 있으면 이 PC 의 age 키를 만들어 비밀 키는 자격 증명 keyring/KS_AGE_KEY 에, 공개 키는 설정 파일에 둠
+#   - 2.2.0 부터 셸 연동(셸 시작 때 모든 항목을 환경 변수로 올림)이 없다. 2.1.x 이하가 PowerShell 프로필($PROFILE)에 넣은
+#     표시 블록(>>> agent-keyring >>> ~ <<< agent-keyring <<<)이 있으면 지운다. 표시 블록 밖에 직접 넣은 로드 줄은 건드리지 않고 알린다
+#   - 동기화를 켜면 age 가 없을 때 winget 으로 설치하고, 이 PC 의 age 키를 만들어 비밀 키는 자격 증명 keyring/KS_AGE_KEY 에, 공개 키는 설정 파일에 둠
 # 사용: powershell -NoProfile -ExecutionPolicy Bypass -File settings.ps1
 #   창 없이 적용만 할 때: -Json '<설정 JSON>'
 # 출력: 적용한 설정 요약. 비밀 키는 출력하지 않는다. 취소하면 종료 코드 1
@@ -18,13 +18,6 @@ $end = '# <<< agent-keyring <<<'
 # 예전 이름의 표시 블록도 지움
 $oldBegin = '# >>> keychain-secrets >>>'
 $oldEnd = '# <<< keychain-secrets <<<'
-$loader = @'
-$ks = @(Get-ChildItem "$HOME\.claude\plugins\cache\*\agent-keyring\*\skills\agent-keyring\scripts\windows\load-env.ps1" -ErrorAction SilentlyContinue |
-    Sort-Object { try { [version]$_.Directory.Parent.Parent.Parent.Parent.Name } catch { [version]'0.0' } } -Descending) +
-    @(Get-Item "$HOME\.claude\skills\agent-keyring\scripts\windows\load-env.ps1" -ErrorAction SilentlyContinue)
-if ($ks) { . $ks[0].FullName }
-Remove-Variable ks
-'@
 # 구글 드라이브 · iCloud Drive 는 둘 다 데스크톱 앱이 동기화하는 로컬 폴더라 '폴더 동기화' 하나로 둔다.
 # 예전 설정의 gdrive · icloud 는 folder 로 읽는다
 $methods = [ordered]@{ 'none' = '사용 안 함'; 'git' = '비공개 git 저장소'; 'folder' = '폴더 동기화 (구글 드라이브 · iCloud Drive 등)' }
@@ -72,9 +65,7 @@ function Resolve-Credential([string]$Value, [string[]]$Names) {
     return $null
 }
 
-$hasAge = [bool](Get-Command age-keygen -ErrorAction SilentlyContinue)
-$profileText = if (Test-Path $profilePath) { Get-Content $profilePath -Raw -Encoding UTF8 } else { '' }
-$hasShell = [bool]($profileText -match $loadLinePattern)
+$hasAge = Test-KsAge
 
 if ($Json) {
     $chosen = $Json | ConvertFrom-Json
@@ -105,7 +96,7 @@ if ($Json) {
 
     # age 가 없을 때만, 동기화를 고르면 보이는 안내
     $ageHint = New-Object System.Windows.Forms.Label
-    $ageHint.Text = 'age 가 설치되어 있지 않음. 동기화하려면 winget install FiloSottile.age'
+    $ageHint.Text = 'age 가 설치되어 있지 않음. 저장하면 winget 으로 자동 설치'
     $ageHint.AutoSize = $true
     $ageHint.ForeColor = [System.Drawing.Color]::DarkRed
     $ageHint.Margin = New-Object System.Windows.Forms.Padding(0, 0, 0, 8)
@@ -127,13 +118,6 @@ if ($Json) {
         [void]$rows.Add(@{ Label = $l; Control = $Control; Extra = $Extra; Show = $Show })
         $script:row++
     }
-
-    # 셸 연동: 설정 파일 값이 없어도 프로필에 로드 줄이 이미 있으면 켜진 것으로 보인다
-    $shell = New-Object System.Windows.Forms.CheckBox
-    $shell.Text = 'PowerShell 프로필에 환경 변수 로드 줄 추가'
-    $shell.AutoSize = $true
-    $shell.Checked = [bool](Get-Conf $current 'shell' $false) -or $hasShell
-    Add-Row '셸 연동' $shell { $true }
 
     $method = New-Object System.Windows.Forms.ComboBox
     $method.DropDownStyle = 'DropDownList'
@@ -256,7 +240,6 @@ if ($Json) {
     if (-not $folderPath -and $folderOptions.Count) { $folderPath = $folderOptions[0] }
     $chosen = [pscustomobject]@{
         version = 1
-        shell = $shell.Checked
         sync = [pscustomobject]@{
             method = $selected
             git = [pscustomobject]@{
@@ -284,32 +267,46 @@ foreach ($p in $chosen.PSObject.Properties) {
         $merged[$p.Name] = $p.Value
     }
 }
+# 2.1.x 이하의 셸 연동 설정 값은 더 쓰지 않음
+$merged.Remove('shell')
 $merged = [pscustomobject]$merged
 
-# 셸 연동: 표시 블록을 지우고, 켜져 있고 직접 넣은 로드 줄이 없으면 다시 넣음
-if (-not (Test-Path $profilePath)) {
-    New-Item -ItemType File -Path $profilePath -Force | Out-Null
+# 2.1.x 이하가 넣은 셸 연동 표시 블록을 지움. Windows PowerShell 5.1 · PowerShell 7 프로필 모두 보고, 바뀐 파일만 다시 씀(원래 BOM 유지)
+$docs = [Environment]::GetFolderPath('MyDocuments')
+$profiles = @($profilePath,
+    (Join-Path $docs 'WindowsPowerShell\Microsoft.PowerShell_profile.ps1'),
+    (Join-Path $docs 'PowerShell\Microsoft.PowerShell_profile.ps1')) | Select-Object -Unique
+$removedFrom = New-Object Collections.Generic.List[string]
+$manualIn = New-Object Collections.Generic.List[string]
+foreach ($pf in $profiles) {
+    if (-not (Test-Path -LiteralPath $pf)) { continue }
+    $bytes = [IO.File]::ReadAllBytes($pf)
+    $bom = $bytes.Length -ge 3 -and $bytes[0] -eq 0xEF -and $bytes[1] -eq 0xBB -and $bytes[2] -eq 0xBF
+    $text = [IO.File]::ReadAllText($pf, [Text.Encoding]::UTF8)
+    $new = $text
+    foreach ($pair in @(@($begin, $end), @($oldBegin, $oldEnd))) {
+        $pattern = '(?s)\r?\n?' + [regex]::Escape($pair[0]) + '.*?' + [regex]::Escape($pair[1]) + '\r?\n?'
+        $new = [regex]::Replace($new, $pattern, "`r`n")
+    }
+    if ($new -ne $text) {
+        [IO.File]::WriteAllText($pf, $new.TrimEnd() + "`r`n", (New-Object Text.UTF8Encoding($bom)))
+        $removedFrom.Add($pf)
+    }
+    if ($new -match $loadLinePattern) { $manualIn.Add($pf) }
 }
-$text = Get-Content $profilePath -Raw -Encoding UTF8
-if ($null -eq $text) { $text = '' }
-foreach ($pair in @(@($begin, $end), @($oldBegin, $oldEnd))) {
-    $pattern = '(?s)\r?\n?' + [regex]::Escape($pair[0]) + '.*?' + [regex]::Escape($pair[1]) + '\r?\n?'
-    $text = [regex]::Replace($text, $pattern, "`r`n")
-}
-$text = $text.TrimEnd() + "`r`n"
-$manualShell = [bool]($text -match $loadLinePattern)
-$shellOn = [bool](Get-Conf $merged 'shell' $false)
-if ($shellOn -and -not $manualShell) {
-    $text += "`r`n$begin`r`n$loader`r`n$end`r`n"
-}
-[IO.File]::WriteAllText($profilePath, $text, (New-Object Text.UTF8Encoding($true)))
 
-# 동기화를 켰으면 age 키 준비
+# 동기화를 켰으면 age 준비(없으면 winget 으로 설치)와 이 PC 의 age 키
 $method = Get-Conf $merged 'sync.method' 'none'
 $ageNote = '필요 없음'
 if ($method -ne 'none') {
+    $ageInstalled = $false
     if (-not $hasAge) {
-        $ageNote = 'age 미설치. winget install FiloSottile.age 후 셋업을 다시 실행'
+        'age 가 없어 winget 으로 설치 중...'
+        $hasAge = Install-KsAge
+        $ageInstalled = $hasAge
+    }
+    if (-not $hasAge) {
+        $ageNote = 'age 자동 설치 실패. winget install FiloSottile.age 로 직접 설치한 뒤 셋업을 다시 실행'
     } elseif (Get-KsItem 'KS_AGE_KEY') {
         $ageNote = '이 PC 의 키 있음'
     } else {
@@ -324,15 +321,14 @@ if ($method -ne 'none') {
             $ageNote = '키 저장 실패'
         }
     }
+    if ($ageInstalled) { $ageNote = "age 설치함. $ageNote" }
 }
 
 New-Item -ItemType Directory -Path $confDir -Force | Out-Null
 [IO.File]::WriteAllText($conf, ($merged | ConvertTo-Json -Depth 5), (New-Object Text.UTF8Encoding($false)))
 "설정 파일: $conf"
-$shellNote = if ($manualShell) {
-    if ($shellOn) { "켬 ($profilePath 에 직접 넣은 로드 줄 유지)" } else { "$profilePath 에 직접 넣은 로드 줄이 남아 있음. 끄려면 그 줄을 직접 지움" }
-} elseif ($shellOn) { "켬 ($profilePath)" } else { '끔' }
-"셸 연동: $shellNote"
+foreach ($pf in $removedFrom) { "셸 연동 블록 지움: $pf (2.2.0 부터 비밀 값은 필요한 명령에만 넣음)" }
+foreach ($pf in $manualIn) { "직접 넣은 로드 줄이 남아 있음: $pf (2.2.0 부터 아무것도 하지 않으니 지워도 됨)" }
 "동기화 방식: $method"
 switch ($method) {
     'git' { "  저장소: $(Get-Conf $merged 'sync.git.url' '') ($(Get-Conf $merged 'sync.git.branch' 'main')), 인증 항목: $(Get-Conf $merged 'sync.git.credential' '')" }

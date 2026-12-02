@@ -10,8 +10,8 @@
       "name": "agent-keyring",
       "displayName": "Keychain Secrets",
       "source": "./plugins/agent-keyring",
-      "description": "에이전트 키링. macOS 키체인 · Windows 자격 증명 관리자의 비밀 값을 환경 변수로 쓰는 스킬 (동기화 · 업데이트 포함)",
-      "version": "2.1.1",
+      "description": "에이전트 키링. macOS 키체인 · Windows 자격 증명 관리자의 비밀 값을 필요한 명령 하나에만 넣어 쓰는 스킬 (동기화 · 업데이트 포함)",
+      "version": "2.2.0",
       "author": {
         "name": "agent-place"
       },

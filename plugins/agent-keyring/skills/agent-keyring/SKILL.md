@@ -8,7 +8,8 @@ description: 에이전트 키링. API 토큰 · 비밀번호 같은 비밀 값�
 사용자는 이 스킬을 **에이전트 키링** 이라고 부른다(줄여서 "키링"). "에이전트 키링에 저장해줘", "키링 목록", "키링 동기화" 처럼 말하면 이 스킬의 해당 절(저장 · 목록 · 동기화 등)을 따른다. 사용자에게 안내할 때도 이 이름을 쓴다.
 
 비밀 값은 OS 저장소에만 저장한다. macOS 는 로그인 키체인의 일반 암호 항목, Windows 는 자격 증명 관리자의 일반 자격 증명이다.
-셸 설정 · 파일에 값을 적지 않고, 환경 변수는 셸 시작 때 저장소에서 읽어 만든다.
+셸 설정 · 파일에 값을 적지 않는다. 셸 시작 때 환경 변수로 올리지도 않는다(2.2.0~).
+비밀 값이 필요한 명령을 실행할 때만, 그 작업에 필요한 항목만 저장소에서 읽어 그 명령 하나에 환경 변수로 넣는다(아래 사용 절). 명령이 끝나면 사라진다.
 
 스크립트는 이 스킬 폴더(스킬을 불러올 때 표시되는 Base directory)의 `scripts/` 에 있다 (아래 `$D`).
 macOS 는 `scripts/`, Windows 는 `scripts/windows/` 를 쓴다. 플러그인으로 설치하면 버전마다 경로가 달라지므로 고정 경로를 쓰지 않는다.
@@ -28,10 +29,10 @@ Windows 의 PowerShell 스크립트는 `powershell.exe -NoProfile -ExecutionPoli
 | 웹사이트 | 일반 속성(`-G`) | 속성 `url` | 값을 보낼 곳. 이 호스트로만 보낸다. 256바이트 이하(두 OS 공통) |
 | 메모 | 설명(`-j`) | 설명 | 이 항목을 쓰는 방법 · 제약. 쓰기 전에 읽고 따른다(아래 메모 절). 비밀은 넣지 않는다. 256자 이하(두 OS 공통) |
 
-`keyring/` 로 시작하는 항목은 등록 없이 모두 환경 변수가 된다. 서비스마다 따로 설정하지 않는다.
-- `<NAME>_USER` = 사용자 이름, `<NAME>_PW` = 암호, `<NAME>_URL` = 웹사이트, `<NAME>_MEMO` = 메모 (웹사이트 · 메모는 있을 때만)
+`keyring/<NAME>` 항목은 등록 없이 이름만으로 명령에 넣을 수 있다. 서비스마다 따로 설정하지 않는다.
+- 넣으면 생기는 변수: `<NAME>_USER` = 사용자 이름, `<NAME>_PW` = 암호, `<NAME>_URL` = 웹사이트, `<NAME>_MEMO` = 메모 (웹사이트 · 메모는 있을 때만)
 - 예: `keyring/JIRA` → `JIRA_USER` · `JIRA_PW`, `keyring/DEV_MEMBER_DB` → `DEV_MEMBER_DB_USER` · `DEV_MEMBER_DB_PW` · `DEV_MEMBER_DB_URL`
-- 셸 시작 때 등록: macOS 는 `~/.zshrc` 의 로드 줄이 `scripts/load-env.zsh` 를, Windows 는 PowerShell 프로필의 로드 줄이 `scripts/windows/load-env.ps1` 을 불러온다 (README 의 "환경 변수 자동 등록")
+- 셸 시작 때 등록하지 않는다. 2.1.x 이하가 `~/.zshrc` · PowerShell 프로필에 넣은 로드 줄은 2.2.0 에서 아무것도 하지 않고, 셋업을 한 번 저장하면 지워진다
 
 값(암호)은 출력 · 파일 저장 · 로그 · 대화에 남기지 않는다. 확인이 필요하면 길이나 종료 코드만 본다.
 
@@ -48,7 +49,7 @@ $PS $D/windows/kc.ps1 migrate                  # Windows: 옮기기
 - 새 항목 저장을 확인한 뒤에만 예전 항목을 지운다. 값이 다른 같은 이름이 `keyring/` 에 있으면 건드리지 않고 알린다
 - 저장 · 이름 변경 · 삭제 · 동기화도 그 항목의 예전 접두어 쪽을 함께 정리한다(저장하면 `keyring/` 로 옮겨짐)
 - 동기화 파일(`secrets.json.age`)은 접두어를 뺀 이름을 쓰므로 형식이 그대로다. 다만 예전 버전 PC 는 예전 접두어로 다시 쓰므로, 동기화하는 PC 를 모두 2.0.0 으로 올린 뒤 각 PC 에서 옮긴다
-- 설정 폴더는 예전 이름(`keychain-secrets`)만 있으면 처음 실행할 때 새 이름으로 옮겨진다. 셸 로드 줄은 셋업을 다시 저장하면 새 블록으로 바뀐다(예전 블록 · 예전 경로 줄도 연동된 것으로 본다)
+- 설정 폴더는 예전 이름(`keychain-secrets`)만 있으면 처음 실행할 때 새 이름으로 옮겨진다. 예전 이름의 셸 로드 블록도 셋업을 저장하면 지워진다
 
 ## 셋업
 "셋업해줘", "동기화 설정" 같은 요청에 셋업 창을 띄운다. 비밀 값은 받지 않는다. timeout 을 넉넉히(300000) 준다.
@@ -57,21 +58,23 @@ $D/settings.sh                       # macOS
 $PS $D/windows/settings.ps1          # Windows
 ```
 - 저장 입력창 상단 오른쪽의 톱니바퀴 버튼으로도 셋업 창에 들어간다. 셋업을 마치면 입력하던 제목 · 사용자 이름 · 웹사이트 · 메모로 입력창이 다시 열리고, 암호는 다시 입력한다
-- 셸 연동: `~/.zshrc` · PowerShell 프로필의 표시 블록(`>>> agent-keyring >>>`)에 로드 줄을 넣거나 뺀다
-    - 로드 줄이 이미 있으면(표시 블록이든 직접 넣은 줄이든) 창에서 체크된 채로 열린다
-    - 표시 블록 밖에 직접 넣은 로드 줄은 건드리지 않고, 그 줄이 있으면 블록을 또 넣지 않는다. 끄려면 그 줄은 직접 지운다
+- 셸 연동은 2.2.0 에서 없어졌다. 셋업을 저장하면 2.1.x 이하가 `~/.zshrc` · PowerShell 프로필(5.1 · 7)에 넣은 표시 블록(`>>> agent-keyring >>>`)을 지운다
+    - 표시 블록 밖에 직접 넣은 로드 줄은 건드리지 않고 출력으로 알린다. 아무것도 하지 않는 줄이니 지워도 된다고 사용자에게 전한다
 - 동기화 방식: 사용 안 함 · 비공개 git · 폴더 동기화. 고른 방식에 맞는 입력칸만 보인다
     - git: 저장소 · 브랜치 · 인증 항목(토큰이 든 keyring/ 항목). 인증 항목 칸은 입력하면 이름에 그 글자가 든 항목만 목록에 남는다(대소문자 무시). 목록에 없는 이름이면 저장하지 않고 다시 묻는다
     - 폴더 동기화: 구글 드라이브 · iCloud Drive 데스크톱 앱이 만든 로컬 폴더. 감지한 폴더가 목록에 나오고 직접 입력도 된다. 예전 설정 값 `gdrive` · `icloud` 는 폴더 동기화로 읽는다
 - 자동 동기화: 저장 · 이름 변경 · 삭제할 때 자동으로 올릴지 (동기화를 켰을 때만 보인다)
-- age 가 없으면 동기화를 고를 때만 창 위에 설치 안내가 나온다
-- 동기화를 켜면 이 PC 의 age 키를 만든다. 비밀 키는 `keyring/KS_AGE_KEY`, 공개 키는 설정 파일에 둔다. age 가 없으면 설치 명령을 안내한다
+- age 는 동기화를 쓸 때만 필요하다(두 OS 모두). 없으면 동기화를 고를 때 창 위에 "저장하면 자동 설치" 안내가 나온다
+- 동기화를 켜고 저장하면 age 가 없을 때 자동으로 설치한다: macOS `brew install age`(Homebrew 필요), Windows `winget install FiloSottile.age`.
+  설치에 1~2분 걸릴 수 있으니 timeout 을 넉넉히 준다. 자동 설치가 실패하면(Homebrew · winget 없음 등) 출력의 안내대로 직접 설치하게 한다
+- 동기화를 켜면 이 PC 의 age 키를 만든다. 비밀 키는 `keyring/KS_AGE_KEY`, 공개 키는 설정 파일에 둔다
 - 설정 파일(비밀 없음): macOS `~/.config/agent-keyring/config.json`, Windows `%APPDATA%\agent-keyring\config.json`
 - `KS_` 로 시작하는 이름은 스킬 내부용이다. 환경 변수 · 동기화 대상이 아니고, 사용자 항목 이름으로 쓰지 않는다
 
 ## 업데이트
 "스킬 업데이트해줘" 요청에 실행한다. 세션에서 이 스킬을 처음 쓸 때 `--check`(Windows `-Check`)로 한 번 확인하고,
 새 버전이 있으면 하던 작업을 마친 뒤 알린다. 사용자 동의 없이 적용하지 않는다.
+출력에 예전 셸 로드 줄 안내가 있으면 아래 "예전 셸 로드 줄 정리" 절을 따른다.
 ```bash
 $D/update.sh --check                   # macOS: 비교만
 $D/update.sh                           # macOS: 새 버전 적용
@@ -84,6 +87,23 @@ $PS $D/windows/update.ps1              # Windows: 새 버전 적용
   (macOS `~/.cache/agent-keyring/backup/<버전>`, Windows `%LOCALAPPDATA%\agent-keyring\backup\<버전>`)에 둔다
 - 플러그인 설치는 파일을 바꾸지 않고, `/plugin` 에서 agent-place 마켓플레이스를 갱신한 뒤 agent-keyring 를 업데이트하라고 안내한다
 - 설정 파일과 저장된 항목은 바뀌지 않는다. 적용 뒤에는 새 셸부터 반영된다
+
+## 예전 셸 로드 줄 정리 (2.1.x 이하에서 올렸을 때)
+2.1.x 이하는 셸이 시작될 때 모든 항목을 환경 변수로 올리는 로드 줄을 `~/.zshrc` · PowerShell 프로필에 넣었다.
+2.2.0 부터 그 줄은 아무것도 하지 않지만(빈 `load-env`), 남겨 두지 않고 지운다.
+- 업데이트 확인(`update.sh --check` · `update.ps1 -Check`) 출력의 둘째 줄부터 "예전 셸 로드 줄이 … 에 남아 있음" 이 나오면,
+  하던 작업을 마친 뒤 그 파일 · 줄 번호를 사용자에게 보여 주고 지울지 묻는다. 동의하면 정리 스크립트를 실행한다
+  ```bash
+  $D/clean-shell.sh --check                     # macOS: 찾기만 (~/.zshrc)
+  $D/clean-shell.sh                             # macOS: 지움 (~/.zshrc.bak-agent-keyring 에 백업)
+  $PS $D/windows/clean-shell.ps1 -Check         # Windows: 찾기만 (PowerShell 5.1 · 7 프로필)
+  $PS $D/windows/clean-shell.ps1                # Windows: 지움 (<프로필>.bak-agent-keyring 에 백업)
+  ```
+- 출력 첫 줄: `shell=clean`(없음) · `shell=found`(있음) · `shell=cleaned`(지움) · `shell=manual`(직접 지워야 할 줄만 남음)
+- 지우는 것: 표시 블록(`# >>> agent-keyring >>>` ~ `# <<< agent-keyring <<<`, 예전 이름 `keychain-secrets` 블록)과 README 의 로더를 그대로 붙여 넣은 줄. 다른 줄은 건드리지 않는다
+- Windows 에서 로더를 고쳐 넣은 줄은 지우면 문법이 깨질 수 있어 건드리지 않고 `shell=manual` 로 위치만 알린다. 그 줄은 사용자가 직접 지우게 안내한다
+- 지운 뒤에도 이미 열린 터미널에는 예전 환경 변수가 남아 있다. 터미널(과 그 안에서 시작한 Claude Code)을 다시 열어야 사라진다고 알린다
+- 셋업을 저장해도 표시 블록은 지워진다(직접 넣은 줄은 이 스크립트로 지운다)
 
 ## 동기화
 "동기화해줘" 요청에 실행한다. 셋업에서 고른 방식(비공개 git · 폴더 동기화)으로 다른 PC 와 항목을 맞춘다. timeout 을 넉넉히(180000) 준다.
@@ -114,7 +134,7 @@ $PS $D/windows/kc.ps1 list                   # Windows
 
 **쓸 때**
 - 작업에 쓸 항목을 고를 때 목록의 이름 · 웹사이트 · 메모를 보고 고른다. 후보가 여럿이면 메모로 가르고, 그래도 모호하면 묻는다
-- 쓰기 전에 그 항목의 메모(`$<NAME>_MEMO`, 없으면 목록 또는 `kc get NAME memo`)를 읽고 따른다
+- 쓰기 전에 그 항목의 메모(목록, 또는 macOS `osascript -l JavaScript $D/kc.js get NAME memo` · Windows `$PS $D/windows/kc.ps1 get NAME memo`)를 읽고 따른다
   - 인증 방식(Basic · Bearer · 헤더 이름 등), 대상 환경(dev · qa · prod), 허용 작업(읽기 전용 · 조회만 등), 만료일
 - 메모의 제약과 요청이 어긋나면 실행하지 않고 그 내용을 알린다 (예: 메모 "읽기 전용" 인데 UPDATE 요청, 만료일 지남)
 - 메모에 적힌 제약을 이유로 멈췄으면 그 문장을 인용해 보고한다
@@ -145,30 +165,50 @@ $PS $D/windows/kc.ps1 list                   # Windows
   macOS 키체인 접근 앱에서 만든 항목은 처음 읽을 때 허용 창이 한 번 뜨며 "항상 허용"을 누르게 한다
 
 ## 사용
-- 값은 그 항목의 웹사이트(`<NAME>_URL`) 호스트로만 보낸다. 웹사이트가 비어 있으면 메모 · 요청에서 용도가 분명할 때만 쓴다
-- 변수를 echo · 출력하지 않는다. 명령 안에서 참조만 한다
-- 셸에 변수가 있으면(`[ -n "$JIRA_PW" ]`) 바로 쓴다
+비밀 값은 셸 환경 변수에 미리 있지 않다. 값이 필요한 명령을 실행할 때마다, **그 명령에 필요한 항목 · 칸만** 그 명령 하나에 넣는다.
+명령이 끝나면 변수는 사라진다. 다음 명령에서 또 필요하면 다시 넣는다.
+
+**순서**
+1. 목록(이름 · 사용자 이름 · 웹사이트 · 메모)을 보고 쓸 항목을 고른다. 메모의 제약을 먼저 확인한다(아래 메모 절)
+2. 그 명령에 필요한 칸만 고른다. 지정 형식 `NAME[:칸+칸]`, 여러 항목은 쉼표로 잇는다
+   | 지정 | 넣는 변수 | 쓰는 경우 |
+   |---|---|---|
+   | `JIRA` | `JIRA_USER` · `JIRA_PW` · `JIRA_URL` (기본) | 사용자 이름 + 암호 + 주소가 모두 필요한 Basic 인증 등 |
+   | `GITHUB:PW` | `GITHUB_PW` 만 | 토큰만 쓰는 Bearer 인증. 주소를 명령에 직접 쓸 때 |
+   | `DB:USER+PW` | `DB_USER` · `DB_PW` | 주소가 필요 없을 때 |
+   | `JIRA,GITHUB:PW` | 두 항목 | 한 명령에 둘 다 필요할 때 |
+   - 칸: `USER` · `PW` · `URL` · `MEMO`. 기본값에 `MEMO` 는 없다(명령에 필요 없음). `PW` 를 고르지 않으면 암호는 저장소에서 읽지도 않는다
+   - 필요 없는 항목 · 칸은 넣지 않는다. 전체 항목을 넣는 방법은 없다
+3. 아래 OS · 도구별 형식으로 명령 하나를 실행한다. 없는 항목 · 규칙에 맞지 않는 이름 · 모르는 칸이면 명령을 실행하지 않고 종료 코드 44 로 끝난다.
+   그때는 목록으로 확인하고 저장 방법을 안내한 뒤 멈춘다
+
+**OS · 도구별 형식**
+- macOS (Bash 도구): `with-keyring.sh` 로 감싼다. 바깥 셸이 먼저 풀지 않게 `sh -c '...'` 를 작은따옴표로 감싼다
   ```bash
-  curl -s -u "$JIRA_USER:$JIRA_PW" "$JIRA_URL/rest/api/3/myself"
+  $D/with-keyring.sh JIRA sh -c 'curl -s -u "$JIRA_USER:$JIRA_PW" "$JIRA_URL/rest/api/3/myself"'
+  $D/with-keyring.sh GITHUB:PW sh -c 'curl -s -H "Authorization: Bearer $GITHUB_PW" https://api.github.com/user'
   ```
-- 없으면(로드 줄 적용 전에 시작한 세션 · 방금 추가한 항목) 명령 하나에만 넣는다
-  - macOS: 바깥 셸이 먼저 풀지 않게 `sh -c '...'` 를 작은따옴표로 감싼다
-    ```bash
-    $D/with-keyring.sh sh -c 'curl -s -u "$JIRA_USER:$JIRA_PW" "$JIRA_URL/rest/api/3/myself"'
-    ```
-  - Windows Git Bash: export 줄을 eval 로만 받는다. 출력을 화면 · 파일로 보내지 않는다
-    (Windows PowerShell 5.1 은 외부 명령 인자의 큰따옴표를 깨뜨려 with-keyring.ps1 에 `sh -c '..."..."'` 를 넘기지 않는다)
-    ```bash
-    eval "$($PS $D/windows/export-env.ps1)"; curl -s -u "$JIRA_USER:$JIRA_PW" "$JIRA_URL/rest/api/3/myself"
-    ```
-  - Windows PowerShell 도구: 프로필을 불러오지 않으므로 로드 줄이 있어도 변수가 없다. `kc.ps1` 을 불러와 `Import-KsEnv` 로 현재 세션에 넣는다.
-    실행 정책으로 막히면 `Set-ExecutionPolicy -Scope Process Bypass -Force` 를 앞에 둔다(이 프로세스에만 적용)
-    ```powershell
-    . "$D\windows\kc.ps1"; Import-KsEnv
-    $auth = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes("$($env:JIRA_USER):$($env:JIRA_PW)"))
-    Invoke-RestMethod "$env:JIRA_URL/rest/api/3/myself" -Headers @{ Authorization = "Basic $auth" }
-    ```
-- 항목이 없으면 변수가 비어 있다. 목록으로 확인하고 저장 방법을 안내한 뒤 멈춘다
+- Windows Git Bash (Bash 도구): 서브셸 `( ... )` 안에서 export 줄을 eval 로만 받고 같은 서브셸에서 명령을 실행한다. 출력을 화면 · 파일로 보내지 않는다.
+  서브셸이 끝나면 변수가 사라진다. `&&` 로 이어 항목이 없으면 명령이 실행되지 않게 한다
+  (Windows PowerShell 5.1 은 외부 명령 인자의 큰따옴표를 깨뜨려 with-keyring.ps1 에 `sh -c '..."..."'` 를 넘기지 않는다)
+  ```bash
+  ( e=$($PS $D/windows/export-env.ps1 JIRA) && eval "$e" && unset e && curl -s -u "$JIRA_USER:$JIRA_PW" "$JIRA_URL/rest/api/3/myself" )
+  ```
+- Windows PowerShell 도구: `kc.ps1` 을 불러와 `Invoke-WithKeyring` 의 스크립트 블록 안에서만 쓴다. 블록이 끝나면(오류여도) 변수를 원래대로 되돌린다.
+  실행 정책으로 막히면 `Set-ExecutionPolicy -Scope Process Bypass -Force` 를 앞에 둔다(이 프로세스에만 적용)
+  ```powershell
+  . "$D\windows\kc.ps1"
+  Invoke-WithKeyring JIRA {
+      $auth = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes("$($env:JIRA_USER):$($env:JIRA_PW)"))
+      Invoke-RestMethod "$env:JIRA_URL/rest/api/3/myself" -Headers @{ Authorization = "Basic $auth" }
+  }
+  ```
+- Windows cmd · PowerShell 7 등 그 밖의 셸: `$PS $D/windows/with-keyring.ps1 JIRA <명령> [인자...]`
+
+**지킬 것**
+- 값은 그 항목의 웹사이트(`<NAME>_URL`) 호스트로만 보낸다. 웹사이트가 비어 있으면 메모 · 요청에서 용도가 분명할 때만 쓴다
+- 변수를 echo · 출력하지 않는다. 명령 안에서 참조만 한다. `env` · `set` · `printenv` 처럼 환경 변수를 통째로 출력하는 명령을 같은 범위에서 실행하지 않는다
+- 셸 설정 파일 · 스크립트 파일에 export 줄이나 값을 쓰지 않는다
 
 ## 이름 변경
 나머지 칸은 그대로 두고 이름만 바꾼다. 새 이름이 있으면 멈추고, 새 항목 저장을 확인한 뒤에만 기존 항목을 지운다.

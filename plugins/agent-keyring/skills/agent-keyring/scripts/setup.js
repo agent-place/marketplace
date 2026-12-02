@@ -1,6 +1,7 @@
-// agent-keyring 셋업 창 (macOS). 셸 연동과 동기화 방식을 고른다. 비밀 값은 받지 않는다(토큰은 keyring/ 항목 이름으로 고름).
+// agent-keyring 셋업 창 (macOS). 동기화 방식을 고른다. 비밀 값은 받지 않는다(토큰은 keyring/ 항목 이름으로 고름).
+// 2.2.0 부터 셸 연동(셸 시작 때 환경 변수로 올림) 선택이 없다. 비밀 값은 with-keyring.sh 로 명령 하나에만 넣는다
 // 사용: osascript -l JavaScript setup.js '<현재 설정 JSON>' '<env 항목 이름 탭 구분>' '<자동 감지 JSON>'
-//   자동 감지 JSON: {"gdrive": "<구글 드라이브 폴더>", "icloud": "<iCloud Drive 폴더>", "age": true|false, "shell": true|false}
+//   자동 감지 JSON: {"gdrive": "<구글 드라이브 폴더>", "icloud": "<iCloud Drive 폴더>", "age": true|false}
 // 저장을 누르면 새 설정 JSON 을 stdout 에 한 줄로 쓰고 종료 코드 0. 취소하면 출력 없이 종료 코드 1
 ObjC.import('Cocoa');
 ObjC.import('stdlib');
@@ -45,8 +46,6 @@ function run(argv) {
   const inputWidth = 360;
   const rowHeight = 30;
 
-  // 셸 연동: 설정 파일 값이 없어도 ~/.zshrc 에 로드 줄이 이미 있으면 켜진 것으로 보인다
-  const shell = checkbox('~/.zshrc 에 환경 변수 로드 줄 추가', config.shell === true || detected.shell === true);
   const method = popup(METHODS.map((m) => m[1]), Math.max(0, METHODS.findIndex((m) => m[0] === currentMethod)));
   const gitUrl = textField(git.url || '', 'https://github.com/<계정>/<저장소>.git');
   const gitBranch = textField(git.branch || 'main', 'main');
@@ -57,7 +56,6 @@ function run(argv) {
 
   // show: 그 동기화 방식에서 보일 행인지
   const rows = [
-    { label: '셸 연동', control: shell, show: () => true },
     { label: '동기화 방식', control: method, show: () => true },
     { label: 'git 저장소', control: gitUrl, show: (m) => m === 'git' },
     { label: 'git 브랜치', control: gitBranch, show: (m) => m === 'git' },
@@ -73,7 +71,7 @@ function run(argv) {
   });
 
   const selectedMethod = () => METHODS[method.indexOfSelectedItem][0];
-  const ageWarning = (m) => (m !== 'none' && !detected.age ? 'age 가 설치되어 있지 않음. 동기화하려면 brew install age' : '');
+  const ageWarning = (m) => (m !== 'none' && !detected.age ? 'age 가 설치되어 있지 않음. 저장하면 Homebrew 로 자동 설치' : '');
 
   // 고른 동기화 방식에 맞는 행만 보이게 하고 창 높이를 다시 맞춘다
   const relayout = () => {
@@ -124,7 +122,6 @@ function run(argv) {
     }
     return JSON.stringify({
       version: 1,
-      shell: shell.state === $.NSControlStateValueOn,
       sync: {
         method: m,
         git: {

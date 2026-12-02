@@ -36,7 +36,11 @@ if (-not $method -or $method -eq 'none') {
     '동기화 꺼짐. 셋업에서 방식을 고름'
     exit 0
 }
-$filter = if ($env:KS_SYNC_FILTER) { $env:KS_SYNC_FILTER } else { $null }
+if (-not (Test-KsAge)) {
+    'age 가 없어 winget 으로 설치'
+    if (-not (Install-KsAge)) { Stop-Sync 'age 가 없고 자동 설치에 실패. winget install FiloSottile.age 로 직접 설치' }
+}
+$filter =if ($env:KS_SYNC_FILTER) { $env:KS_SYNC_FILTER } else { $null }
 
 # 외부 명령 실행. 표준 입력은 BOM 없는 UTF-8 바이트로 넘김
 function Invoke-Native([string]$Exe, [string[]]$Arguments, [string]$InputText = $null) {
@@ -343,6 +347,10 @@ try {
             $branch = if ($config.sync.git.branch) { $config.sync.git.branch } else { 'main' }
             $cred = $config.sync.git.credential
             if (-not $url) { Stop-Sync 'git 저장소 주소가 비어 있음. 셋업에서 고름' }
+            # 인증 항목 이름 · 도우미 경로는 git 이 셸로 실행하는 명령 문자열에 들어가므로 규칙에 맞는지 먼저 확인
+            if ($cred -and -not (Test-KsName $cred)) { Stop-Sync "인증 항목 이름이 규칙에 맞지 않음: $cred" }
+            if ($cred -and -not (Get-KsItem $cred)) { Stop-Sync "인증 항목 없음: keyring/$cred" }
+            if ($cred -and $PSScriptRoot.Contains("'")) { Stop-Sync "스킬 경로에 ' 가 있어 git 인증 도우미를 등록하지 못함: $PSScriptRoot" }
             $repo = Join-Path $confDir 'sync-repo'
             if (-not (Test-Path (Join-Path $repo '.git'))) {
                 New-Item -ItemType Directory -Path $repo -Force | Out-Null

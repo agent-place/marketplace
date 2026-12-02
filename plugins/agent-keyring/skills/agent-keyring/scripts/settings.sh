@@ -1,8 +1,9 @@
 #!/bin/zsh
 # agent-keyring 셋업 (macOS). 셋업 창(setup.js)을 띄워 고른 내용을 적용한다.
 #   - 설정 파일(비밀 없음): ${XDG_CONFIG_HOME:-~/.config}/agent-keyring/config.json
-#   - 셸 연동: ~/.zshrc 의 표시 블록(>>> agent-keyring >>> ~ <<< agent-keyring <<<)에 로드 줄을 넣거나 뺌
-#   - 동기화를 켜고 age 가 있으면 이 PC 의 age 키를 만들어 비밀 키는 키체인 keyring/KS_AGE_KEY 에, 공개 키는 설정 파일에 둠
+#   - 2.2.0 부터 셸 연동(셸 시작 때 모든 항목을 환경 변수로 올림)이 없다. 2.1.x 이하가 ~/.zshrc 에 넣은
+#     표시 블록(>>> agent-keyring >>> ~ <<< agent-keyring <<<)이 있으면 지운다. 표시 블록 밖에 직접 넣은 로드 줄은 건드리지 않고 알린다
+#   - 동기화를 켜면 age 가 없을 때 Homebrew 로 설치하고, 이 PC 의 age 키를 만들어 비밀 키는 키체인 keyring/KS_AGE_KEY 에, 공개 키는 설정 파일에 둠
 # 사용: settings.sh   (창 없이 적용만 할 때: KS_SETUP_JSON='<설정 JSON>' settings.sh)
 # 출력: 적용한 설정 요약. 비밀 키는 출력하지 않는다. 취소하면 종료 코드 1
 set -u
@@ -17,7 +18,7 @@ end='# <<< agent-keyring <<<'
 # 예전 이름의 표시 블록도 지움
 old_begin='# >>> keychain-secrets >>>'
 old_end='# <<< keychain-secrets <<<'
-loader='() { local f=( ~/.claude/plugins/cache/*/agent-keyring/*/skills/agent-keyring/scripts/load-env.zsh(NnOn) ~/.claude/skills/agent-keyring/scripts/load-env.zsh(N) ); (( $#f )) && source $f[1] }'
+source "$dir/age.zsh"
 
 # JSON 값 하나를 읽음 (경로 예: sync.method). 없으면 빈 문자열
 json_get() {
@@ -39,39 +40,40 @@ else
   icloud=( ~/Library/Mobile\ Documents/com~apple~CloudDocs(N/) )
   has_age=false
   command -v age > /dev/null && command -v age-keygen > /dev/null && has_age=true
-  # 표시 블록이든 직접 넣은 source 줄이든 로드 줄이 있으면 셸 연동이 된 것으로 보고 창에서 체크해 둠
-  has_shell=false
-  [[ -r $zshrc ]] && grep -qE '(agent-keyring|keychain-secrets)/.*load-env\.zsh' "$zshrc" && has_shell=true
-  detected=$(osascript -l JavaScript -e 'function run(a) { return JSON.stringify({ gdrive: a[0] ? a[0] + "/agent-keyring" : "", icloud: a[1] ? a[1] + "/agent-keyring" : "", age: a[2] === "true", shell: a[3] === "true" }); }' "${gdrive[1]:-}" "${icloud[1]:-}" "$has_age" "$has_shell")
+  detected=$(osascript -l JavaScript -e 'function run(a) { return JSON.stringify({ gdrive: a[0] ? a[0] + "/agent-keyring" : "", icloud: a[1] ? a[1] + "/agent-keyring" : "", age: a[2] === "true" }); }' "${gdrive[1]:-}" "${icloud[1]:-}" "$has_age")
   chosen=$(osascript -l JavaScript "$dir/setup.js" "$current" "$names" "$detected" 2>/dev/null) || { print "취소됨"; exit 1; }
 fi
 
 mkdir -p "$conf_dir"
 merged=$(json_merge "$current" "$chosen")
+# 2.1.x 이하의 셸 연동 설정 값은 더 쓰지 않음
+merged=$(osascript -l JavaScript -e 'function run(a) { const c = JSON.parse(a[0] || "{}"); delete c.shell; return JSON.stringify(c, null, 2); }' "$merged")
 
-# 셸 연동: 표시 블록을 지우고, 켜져 있으면 다시 넣음
-shell_on=$(json_get "$merged" shell)
-touch "$zshrc"
-for pair in "$begin|$end" "$old_begin|$old_end"; do
-  b=${pair%%|*}; e=${pair#*|}
-  if grep -qF "$b" "$zshrc"; then
-    sed -i '' "/^$b\$/,/^$e\$/d" "$zshrc"
-    perl -0pi -e 's/\n+\z/\n/' "$zshrc"   # 블록을 빼며 남은 끝 빈 줄 정리
-  fi
-done
-# 표시 블록 밖에 직접 넣은 로드 줄은 건드리지 않음. 그 줄이 있으면 블록을 또 넣지 않아 두 번 로드하지 않게 함
+# 2.1.x 이하가 넣은 셸 연동 표시 블록을 지움. 표시 블록 밖에 직접 넣은 로드 줄은 건드리지 않고 알림
+shell_removed=false
 manual_shell=false
-grep -qE '(agent-keyring|keychain-secrets)/.*load-env\.zsh' "$zshrc" && manual_shell=true
-if [[ $shell_on == true && $manual_shell == false ]]; then
-  print -r -- $'\n'"$begin"$'\n'"$loader"$'\n'"$end" >> "$zshrc"
+if [[ -f $zshrc ]]; then
+  for pair in "$begin|$end" "$old_begin|$old_end"; do
+    b=${pair%%|*}; e=${pair#*|}
+    if grep -qF "$b" "$zshrc"; then
+      sed -i '' "/^$b\$/,/^$e\$/d" "$zshrc"
+      perl -0pi -e 's/\n+\z/\n/' "$zshrc"   # 블록을 빼며 남은 끝 빈 줄 정리
+      shell_removed=true
+    fi
+  done
+  grep -qE '(agent-keyring|keychain-secrets)/.*load-env\.zsh' "$zshrc" && manual_shell=true
 fi
 
-# 동기화를 켰으면 age 키 준비
+# 동기화를 켰으면 age 준비(없으면 Homebrew 로 설치)와 이 PC 의 age 키
 method=$(json_get "$merged" sync.method)
 age_note='필요 없음'
 if [[ $method != none && -n $method ]]; then
+  age_installed=false
+  if ! command -v age > /dev/null || ! command -v age-keygen > /dev/null; then
+    ks_ensure_age && age_installed=true
+  fi
   if ! command -v age-keygen > /dev/null; then
-    age_note='age 미설치. brew install age 후 셋업을 다시 실행'
+    age_note='age 자동 설치 실패(Homebrew 없음 등). brew install age 로 직접 설치한 뒤 셋업을 다시 실행'
   elif security find-generic-password -s keyring/KS_AGE_KEY > /dev/null 2>&1 || security find-generic-password -s aisecrets/KS_AGE_KEY > /dev/null 2>&1 || security find-generic-password -s env/KS_AGE_KEY > /dev/null 2>&1; then
     age_note='이 PC 의 키 있음'
   else
@@ -86,19 +88,13 @@ if [[ $method != none && -n $method ]]; then
       age_note='키 저장 실패'
     fi
   fi
+  [[ $age_installed == true ]] && age_note="age 설치함. $age_note"
 fi
 
 print -r -- "$merged" > "$conf"
 print "설정 파일: $conf"
-if [[ $manual_shell == true ]]; then
-  shell_note="켬 ($zshrc 에 직접 넣은 로드 줄 유지)"
-  [[ $shell_on == true ]] || shell_note="$zshrc 에 직접 넣은 로드 줄이 남아 있음. 끄려면 그 줄을 직접 지움"
-elif [[ $shell_on == true ]]; then
-  shell_note="켬 ($zshrc)"
-else
-  shell_note=끔
-fi
-print "셸 연동: $shell_note"
+[[ $shell_removed == true ]] && print "셸 연동 블록 지움: $zshrc (2.2.0 부터 비밀 값은 필요한 명령에만 넣음)"
+[[ $manual_shell == true ]] && print "직접 넣은 로드 줄이 남아 있음: $zshrc (2.2.0 부터 아무것도 하지 않으니 지워도 됨)"
 print "동기화 방식: ${method:-none}"
 case $method in
   git) print "  저장소: $(json_get "$merged" sync.git.url) ($(json_get "$merged" sync.git.branch)), 인증 항목: $(json_get "$merged" sync.git.credential)" ;;

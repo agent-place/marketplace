@@ -49,7 +49,7 @@ function run(argv) {
     ? $.NSButton.buttonWithImageTargetAction(gear, controller, 'openSetup:')
     : $.NSButton.buttonWithTitleTargetAction('셋업', controller, 'openSetup:');
   setupButton.bezelStyle = $.NSBezelStyleRecessed;
-  setupButton.toolTip = '셋업 (셸 연동 · 동기화 방식)';
+  setupButton.toolTip = '셋업 (동기화 방식)';
   setupButton.frame = $.NSMakeRect(labelWidth + inputWidth - 30, row * fields.length + 2, 28, 24);
   view.addSubview(setupButton);
 

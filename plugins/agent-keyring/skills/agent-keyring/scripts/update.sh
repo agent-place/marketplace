@@ -8,8 +8,18 @@
 # 출력 첫 줄: current=<이 스킬 버전> latest=<최신 버전> status=<up-to-date|update-available|updated|plugin|unknown>
 # 이전 버전은 ${XDG_CACHE_HOME:-~/.cache}/agent-keyring/backup/<이전 버전> 에 둔다 (스킬 폴더 밖. 안에 두면 같은 스킬이 둘로 보임)
 # 바꿀 때: KS_UPDATE_REPO(기본 agent-place/marketplace), KS_UPDATE_REF(브랜치, 기본 main)
+# 첫 줄 뒤에, 2.1.x 이하가 ~/.zshrc 에 남긴 셸 로드 줄이 있으면 그 위치와 지우는 방법(clean-shell.sh)을 알린다
 set -u
 dir=${0:A:h}
+
+# ~/.zshrc 에 예전 셸 로드 줄이 남아 있으면 알림 (clean-shell.sh --check 의 둘째 줄부터)
+shell_hint() {
+  local o
+  [[ -x $dir/clean-shell.sh || -r $dir/clean-shell.sh ]] || return 0
+  o=$(zsh "$dir/clean-shell.sh" --check 2> /dev/null)
+  [[ $o == shell=found* ]] && print -r -- "${o#*$'\n'}"
+  return 0
+}
 skill=${dir:h}
 repo=${KS_UPDATE_REPO:-agent-place/marketplace}
 ref=${KS_UPDATE_REF:-main}
@@ -30,15 +40,18 @@ newer() {
 }
 if ! newer "$current" "$latest"; then
   print "current=$current latest=$latest status=up-to-date"
+  shell_hint
   exit 0
 fi
 if [[ ${1:-} == --check ]]; then
   print "current=$current latest=$latest status=update-available"
+  shell_hint
   exit 0
 fi
 if [[ $skill == */plugins/cache/* ]]; then
   print "current=$current latest=$latest status=plugin"
   print "플러그인으로 설치되어 있습니다. Claude Code 의 /plugin 에서 agent-place 마켓플레이스를 갱신한 뒤 agent-keyring 를 업데이트하십시오."
+  shell_hint
   exit 0
 fi
 
@@ -62,3 +75,4 @@ rsync -a --delete "$src[1]/" "$skill/" || { print "교체 중 실패했습니다
 chmod +x "$skill"/scripts/*.sh 2>/dev/null
 print "current=$current latest=$latest status=updated"
 print "이전 버전은 $backup 에 두었습니다. 새 셸부터 반영됩니다."
+shell_hint

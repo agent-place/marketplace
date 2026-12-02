@@ -1,8 +1,63 @@
 #!/bin/zsh
-# 키체인 keyring/<NAME> 항목을 모두 환경 변수(<NAME>_USER · <NAME>_PW · <NAME>_URL · <NAME>_MEMO)로 넣고 명령 하나를 실행한다.
-# ~/.zshrc 의 load-env.zsh 가 적용되지 않은 셸(그 전에 시작한 세션 등)에서 쓴다. 변수는 그 명령에만 있다.
-# 사용: with-keyring.sh 명령 [인자...]
-#   변수를 인자 안에서 쓰려면 sh -c 로 감싼다 (바깥 셸이 먼저 풀지 않게 작은따옴표):
-#   with-keyring.sh sh -c 'curl -u "$JIRA_USER:$JIRA_PW" "$JIRA_URL/rest/api/3/myself"'
-source "${0:A:h}/load-env.zsh"
+# 필요한 키체인 keyring/<NAME> 항목(옮기기 전 예전 접두어 aisecrets/ · env/ 포함)의 필요한 칸만 읽어
+# 환경 변수(<NAME>_USER · <NAME>_PW · <NAME>_URL · <NAME>_MEMO)로 넣고 명령 하나를 실행한다.
+# 2.2.0 부터 셸 시작 때 환경 변수로 올리지 않으므로, 비밀 값이 필요한 명령은 모두 이 스크립트로 실행한다.
+# 변수는 그 명령(과 하위 프로세스)에만 있고, 명령이 끝나면 사라진다.
+# 사용: with-keyring.sh NAME[:칸+칸][,NAME...] 명령 [인자...]
+#   칸: USER · PW · URL · MEMO. 생략하면 USER+PW+URL (메모는 명령에 필요 없어 넣지 않음). PW 를 고르지 않으면 암호는 읽지도 않는다
+#   with-keyring.sh JIRA sh -c 'curl -u "$JIRA_USER:$JIRA_PW" "$JIRA_URL/rest/api/3/myself"'
+#   with-keyring.sh GITHUB:PW sh -c 'curl -H "Authorization: Bearer $GITHUB_PW" https://api.github.com/user'
+#   변수를 인자 안에서 쓰려면 sh -c 로 감싼다 (바깥 셸이 먼저 풀지 않게 작은따옴표)
+# 종료 코드는 실행한 명령의 종료 코드. 없는 항목 · 규칙에 맞지 않는 이름 · 모르는 칸이면 명령을 실행하지 않고 종료 코드 44
+set -u
+dir=${0:A:h}
+if (( $# < 2 )); then
+  print -u2 '사용: with-keyring.sh NAME[:칸+칸][,NAME...] 명령 [인자...]'
+  exit 2
+fi
+specs=(${(s:,:)1})
+shift
+(( ${#specs} )) || { print -u2 '항목 이름이 필요함 (예: JIRA, GITHUB:PW, JIRA,DB:USER+PW)'; exit 44; }
+source "$dir/pw.zsh"
+for spec in $specs; do
+  name=${spec%%:*}
+  if [[ $spec == *:* ]]; then
+    fields=(${(s:+:)${(U)spec#*:}})
+  else
+    fields=(USER PW URL)
+  fi
+  if [[ ! $name =~ '^[A-Z0-9_]+$' || $name == KS_* ]]; then
+    print -u2 "쓸 수 없는 이름: $name"
+    exit 44
+  fi
+  (( ${#fields} )) || { print -u2 "칸이 비어 있음: $spec"; exit 44; }
+  for f in $fields; do
+    [[ $f == (USER|PW|URL|MEMO) ]] || { print -u2 "모르는 칸: $f (USER · PW · URL · MEMO)"; exit 44; }
+  done
+  svc=$(osascript -l JavaScript "$dir/kc.js" svc "$name" 2> /dev/null) || { print -u2 "없음: keyring/$name"; exit 44; }
+  # 사용자 이름은 암호를 찾을 때 계정으로도 쓰므로 USER · PW 중 하나라도 고르면 읽음
+  user=
+  if (( ${fields[(I)USER]} || ${fields[(I)PW]} )); then
+    user=$(osascript -l JavaScript "$dir/kc.js" get "$name" user)
+  fi
+  for f in $fields; do
+    case $f in
+      USER) export "${name}_USER=$user" ;;
+      PW)
+        ks_pw_read "$svc" "$user" || { print -u2 "읽기 실패: keyring/$name"; exit 44; }
+        export "${name}_PW=$REPLY"
+        unset REPLY
+        ;;
+      URL)
+        v=$(osascript -l JavaScript "$dir/kc.js" get "$name" site)
+        if [[ -n $v ]]; then export "${name}_URL=$v"; fi
+        ;;
+      MEMO)
+        v=$(osascript -l JavaScript "$dir/kc.js" get "$name" memo)
+        if [[ -n $v ]]; then export "${name}_MEMO=$v"; fi
+        ;;
+    esac
+  done
+done
+unset spec name fields f svc user v specs
 exec "$@"

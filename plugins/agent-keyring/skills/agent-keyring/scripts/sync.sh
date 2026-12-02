@@ -30,6 +30,12 @@ done
 trap 'rmdir "$lock" 2> /dev/null' EXIT
 method=$(json_get "$cfg" sync.method)
 
+# 동기화를 켰으면 age 가 필요. 없으면 Homebrew 로 설치
+if [[ -n $method && $method != none ]]; then
+  source "$dir/age.zsh"
+  ks_ensure_age || { print '실패: age 가 없고 자동 설치에 실패. brew install age 로 직접 설치'; exit 1; }
+fi
+
 # 병합 엔진 실행. 새 base 는 $base.new 에 쓰고, 올리기 성공 뒤 제자리로 옮김
 merge() {
   rm -f "$base.new"
@@ -61,10 +67,12 @@ case $method in
     repo=$conf_dir/sync-repo
     git_c=(git -C "$repo")
     if [[ -n $cred ]]; then
-      user=$(osascript -l JavaScript "$dir/kc.js" get "$cred" user) || { print "인증 항목 없음: keyring/$cred"; exit 1; }
-      cred_svc=$(osascript -l JavaScript "$dir/kc.js" svc "$cred")
-      # 토큰은 git 이 요청할 때 키체인에서 바로 읽음. 다른 자격 증명 도우미는 쓰지 않음
-      git_c+=(-c credential.helper= -c "credential.helper=!f() { test \"\$1\" = get || exit 0; echo username=$user; echo \"password=\$(security find-generic-password -s $cred_svc -w)\"; }; f")
+      # 인증 항목 이름 · 도우미 경로는 git 이 셸로 실행하는 명령 문자열에 들어가므로 규칙에 맞는지 먼저 확인
+      [[ $cred =~ '^[A-Z0-9_]+$' ]] || { print "인증 항목 이름이 규칙에 맞지 않음: $cred"; exit 1; }
+      osascript -l JavaScript "$dir/kc.js" svc "$cred" > /dev/null 2>&1 || { print "인증 항목 없음: keyring/$cred"; exit 1; }
+      [[ $dir != *\'* ]] || { print "스킬 경로에 ' 가 있어 git 인증 도우미를 등록하지 못함: $dir"; exit 1; }
+      # 토큰은 git 이 요청할 때 git-cred.sh 가 키체인에서 읽어 줌. 사용자 이름 · 토큰은 명령 문자열에 넣지 않음. 다른 자격 증명 도우미는 쓰지 않음
+      git_c+=(-c credential.helper= -c "credential.helper=!'$dir/git-cred.sh' $cred")
     fi
     if [[ ! -d $repo/.git ]]; then
       mkdir -p "$repo"
