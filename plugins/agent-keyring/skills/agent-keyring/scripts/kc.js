@@ -123,11 +123,21 @@ function listMatches(it, site, match) {
 }
 
 /**
+ * KS_NOTICE=0 이면 알림(업데이트 · 변경 내역 · 만료)을 끈다. 이름만 쓰는 내부 호출용
+ * $.getenv 는 설정되지 않은 변수에서 NULL cString 예외를 내므로 프로세스 환경 사전에서 읽는다
+ * @return {boolean}
+ */
+function noticeOff() {
+  const v = $.NSProcessInfo.processInfo.environment.objectForKey('KS_NOTICE');
+  return !v.isNil() && v.js === '0';
+}
+
+/**
  * 업데이트 · 변경 내역 알림(update.sh --notice)을 표준 오류로 낸다. 네트워크를 기다리지 않고, 알릴 것이 없으면 아무것도 내지 않는다
  */
 function notice() {
   try {
-    if ($.getenv('KS_NOTICE') === '0') {
+    if (noticeOff()) {
       return;
     }
     const self = ObjC.deepUnwrap($.NSProcessInfo.processInfo.arguments).find((a) => /(^|\/)kc\.js$/.test(a));
@@ -231,7 +241,7 @@ function main(argv) {
     }
     const names = Object.keys(rows).sort().filter((n) => listMatches(Object.assign({ name: n }, rows[n]), site, match));
     notice();
-    if ($.getenv('KS_NOTICE') !== '0') {
+    if (!noticeOff()) {
       expiryNotes(names.map((n) => ({ name: n, memo: rows[n].memo }))).forEach((l) => console.log(l));
     }
     if ((site || match) && !names.length) {
