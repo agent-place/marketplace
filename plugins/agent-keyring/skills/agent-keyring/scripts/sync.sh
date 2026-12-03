@@ -7,10 +7,80 @@
 #       sync.sh --approve <키|이름>       승인을 기다리는 새 PC 를 승인하고 동기화 (공개 키 전체 · 앞부분(age1 포함 10자 이상) · 기기 이름)
 #       sync.sh --remove <키|이름>        PC 승인 취소(recipients.txt 에서도 지움)하고 동기화
 #   --approve · --remove 는 여러 번 · 쉼표로 여럿 줄 수 있다. 사용자가 PC 정보를 보고 확인한 뒤에만 쓴다
+#       sync.sh --notice                  목록(kc.js list)이 부른다. 기다리지 않음. 마지막 동기화 결과에서 알릴 것(실패 · 승인 대기)을
+#                                          [agent-keyring 알림] 줄로 내고, 자동 동기화가 켜져 있고 마지막 동기화가 1시간보다 오래됐으면 뒤에서 동기화(받기)를 시작
 #   (시험용 환경 변수 KS_SYNC_FILTER 는 sync.js 로 넘어감)
-# 출력: 항목별 처리 요약. 값은 출력하지 않는다
+# 동기화할 때 이 PC 의 age 키가 없거나 예전 형식이면 새로 만든다(deps.zsh ks_ensure_age_key). 새 PC 면 공개 키를 올려 승인 대기로 끝난다
+# 출력: 항목별 처리 요약. 값은 출력하지 않는다. 같은 내용을 설정 폴더의 last-sync.log 에 남기고 끝에
+#   "== 결과: 종료 코드 N · <UTC 시각> ==" 줄을 붙인다(목록 알림이 읽음. 다른 동기화가 진행 중이라 멈춘 때는 남기지 않음)
 set -u
 dir=${0:A:h}
+conf_dir=${XDG_CONFIG_HOME:-$HOME/.config}/agent-keyring
+# 예전 이름(keychain-secrets)의 설정 폴더만 있으면 새 이름으로 옮김 (설정 · 동기화 기준 파일 유지)
+[[ ! -e $conf_dir && -d ${conf_dir:h}/keychain-secrets ]] && mv "${conf_dir:h}/keychain-secrets" "$conf_dir"
+conf=$conf_dir/config.json
+sync_log=$conf_dir/last-sync.log
+
+json_get() {
+  osascript -l JavaScript -e 'function run(a) { let v = JSON.parse(a[0] || "{}"); for (const k of a[1].split(".")) { v = (v || {})[k]; } return v === undefined || v === null ? "" : String(v); }' "$1" "$2"
+}
+
+# --notice: 마지막 동기화 결과 알림과 자동 받기. kc.ps1 의 Invoke-KsSyncNotice 와 같은 규칙
+if [[ ${1:-} == --notice ]]; then
+  [[ -r $conf ]] || exit 0
+  cfg=$(<"$conf")
+  method=$(json_get "$cfg" sync.method)
+  [[ -n $method && $method != none ]] || exit 0
+  if [[ -r $sync_log ]]; then
+    lines=("${(@f)$(<$sync_log)}")
+    if [[ ${lines[-1]:-} =~ '^== 결과: 종료 코드 ([0-9]+) · ([^ ]+) ==$' ]]; then
+      code=${match[1]}
+      when=${match[2]}
+      body=("${(@)lines[1,-2]}")
+      reason=''
+      for l in "${body[@]}"; do
+        case $l in
+          '승인 대기(이 PC): '*) print -r -- "[agent-keyring 알림] 이 PC 는 승인 대기 중. 이미 동기화하는 PC 에서 승인해야 항목을 받음 (${l#*: })" ;;
+          '승인 대기: '*) print -r -- "[agent-keyring 알림] 새 PC 승인 대기: ${l#*: }" ;;
+          '실패: '*) reason=${l#실패: } ;;
+        esac
+      done
+      if (( code != 0 )); then
+        if [[ -z $reason ]]; then
+          for l in "${(@Oa)body}"; do
+            [[ -n ${l//[[:space:]]/} ]] && { reason=$l; break; }
+          done
+        fi
+        print -r -- "[agent-keyring 알림] 동기화 실패 ($when): $reason"
+      fi
+    fi
+  fi
+  # 자동 받기: 자동 동기화가 켜져 있고, 진행 중인 동기화가 없고, 마지막 동기화(또는 시작)가 1시간보다 오래됐을 때
+  [[ $(json_get "$cfg" sync.autoPush) == false ]] && exit 0
+  [[ -d $conf_dir/sync.lock ]] && exit 0
+  started=$conf_dir/last-sync.started
+  [[ -n $(find "$sync_log" "$started" -mmin -60 2> /dev/null) ]] && exit 0
+  : > "$started"
+  zsh "${0:A}" < /dev/null > /dev/null 2>&1 &!
+  exit 0
+fi
+
+# 결과를 last-sync.log 에 남김. 자기 자신을 한 번 더 실행해 출력을 화면과 기록에 함께 보낸다
+if [[ -z ${KS_SYNC_LOGGED:-} ]]; then
+  mkdir -p "$conf_dir"
+  tmp=$sync_log.$$
+  KS_SYNC_LOGGED=1 zsh "${0:A}" "$@" 2>&1 | tee "$tmp"
+  code=${pipestatus[1]}
+  # 다른 동기화가 진행 중이라 멈춘 것은 기록하지 않음(진행 중인 동기화의 결과가 기록됨)
+  if (( code != 0 )) && grep -q '다른 동기화가 진행 중' "$tmp"; then
+    rm -f "$tmp"
+    exit $code
+  fi
+  print -r -- "== 결과: 종료 코드 $code · $(date -u +%Y-%m-%dT%H:%M:%SZ) ==" >> "$tmp"
+  mv -f "$tmp" "$sync_log"
+  exit $code
+fi
+
 # 승인 · 승인 취소 인자는 sync.js 로 --approve=<값> 형태로 넘김
 js_args=()
 while (( $# )); do
@@ -30,15 +100,7 @@ while (( $# )); do
       ;;
   esac
 done
-conf_dir=${XDG_CONFIG_HOME:-$HOME/.config}/agent-keyring
-# 예전 이름(keychain-secrets)의 설정 폴더만 있으면 새 이름으로 옮김 (설정 · 동기화 기준 파일 유지)
-[[ ! -e $conf_dir && -d ${conf_dir:h}/keychain-secrets ]] && mv "${conf_dir:h}/keychain-secrets" "$conf_dir"
-conf=$conf_dir/config.json
 base=$conf_dir/sync-base.age
-
-json_get() {
-  osascript -l JavaScript -e 'function run(a) { let v = JSON.parse(a[0] || "{}"); for (const k of a[1].split(".")) { v = (v || {})[k]; } return v === undefined || v === null ? "" : String(v); }' "$1" "$2"
-}
 
 [[ -r $conf ]] || { print "설정 파일 없음. 셋업을 먼저 실행"; exit 1; }
 cfg=$(<"$conf")
@@ -57,6 +119,9 @@ method=$(json_get "$cfg" sync.method)
 if [[ -n $method && $method != none ]]; then
   source "$dir/deps.zsh"
   ks_ensure_age || { print '실패: 동기화에 age 가 필요함 (자동 설치 실패). brew install age 로 설치한 뒤 다시 동기화'; exit 1; }
+  # 이 PC 의 키가 없거나 예전 형식이면 새로 만듦(셋업을 다시 열지 않아도 됨). 새 PC 면 이 동기화에서 공개 키가 올라가 승인 대기가 됨
+  ks_ensure_age_key "$conf_dir" || { print "실패: 이 PC 의 동기화 키를 준비하지 못함. $REPLY"; exit 1; }
+  [[ $ks_age_created == true ]] && print -r -- "$REPLY"
 fi
 
 # 병합 엔진 실행. 새 base 는 $base.new 에 쓰고, 올리기 성공 뒤 제자리로 옮김

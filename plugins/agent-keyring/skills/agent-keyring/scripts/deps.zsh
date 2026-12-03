@@ -49,6 +49,60 @@ ks_ensure_age() {
   ks_ensure_brew_pkg age age age-keygen
 }
 
+# ks_ensure_age_key <설정 폴더>: 이 PC 의 동기화 age 키(양자 내성)를 준비한다. settings.sh · sync.sh 가 부른다(ks_ensure_age 뒤에)
+#   키가 있으면 그대로, 없으면 만들고, 예전 형식(X25519) 키면 새 키로 바꾼다(예전 키로 암호화된 sync-base.age 도 지움)
+#   age 는 양자 내성 키와 예전 X25519 키를 한 파일에 섞어 암호화하지 않으므로 동기화는 양자 내성 키만 쓴다
+#   결과: 0 준비됨 · 1 실패. REPLY = 알릴 내용, ks_age_pub = 새로 만든 공개 키(새로 만들었을 때만), ks_age_created = true(만들거나 바꿈) | false
+#   비밀 키는 출력하지 않고 키체인 keyring/KS_AGE_KEY 에만 둔다
+ks_ensure_age_key() {
+  local conf_dir=$1 old_key='' p secret pub replaced=false
+  ks_age_pub=''
+  ks_age_created=false
+  for p in keyring/ aisecrets/ env/; do
+    old_key=$(security find-generic-password -s ${p}KS_AGE_KEY -w 2> /dev/null) && break
+  done
+  if [[ $old_key == AGE-SECRET-KEY-PQ-* ]]; then
+    REPLY='이 PC 의 키 있음'
+    return 0
+  fi
+  [[ -n $old_key ]] && replaced=true
+  old_key=''
+  secret=$(age-keygen 2> /dev/null | grep '^AGE-SECRET-KEY-PQ-')
+  if [[ -z $secret ]] && ks_find_brew; then
+    # age 1.2 이하는 양자 내성 키를 만들지 못함. Homebrew 로 올린 뒤 다시 만듦
+    print 'age 가 양자 내성 키를 지원하지 않아 Homebrew 로 업그레이드 (brew upgrade age)'
+    HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_ENV_HINTS=1 "$REPLY" upgrade age > /dev/null 2>&1
+    rehash
+    secret=$(age-keygen 2> /dev/null | grep '^AGE-SECRET-KEY-PQ-')
+  fi
+  pub=$(print -r -- "$secret" | age-keygen -y 2> /dev/null)
+  if [[ -z $secret || $pub != age1pq1* ]]; then
+    REPLY='age 1.3 이상이 필요함 (양자 내성 키). brew upgrade age 로 올린 뒤 다시 실행'
+    return 1
+  fi
+  # 예전 키(예전 접두어 포함)를 지운 뒤 새 키 저장
+  if $replaced; then
+    for p in keyring/ aisecrets/ env/; do
+      while security delete-generic-password -s ${p}KS_AGE_KEY > /dev/null 2>&1; do :; done
+    done
+  fi
+  print -r -- "add-generic-password -U -a \"$(hostname -s)\" -s \"keyring/KS_AGE_KEY\" -l \"keyring/KS_AGE_KEY\" -j \"agent-keyring 동기화용 age 비밀 키(양자 내성). 환경 변수 · 동기화 대상 아님\" -w \"$secret\"" | security -i > /dev/null
+  if [[ $(security find-generic-password -s keyring/KS_AGE_KEY -w 2> /dev/null) != "$secret" ]]; then
+    REPLY='키 저장 실패'
+    return 1
+  fi
+  ks_age_pub=$pub
+  ks_age_created=true
+  if $replaced; then
+    REPLY="이 PC 의 양자 내성 키로 바꿈 (예전 형식 키 버림) (${pub[1,16]}…)"
+    # 마지막 동기화본(sync-base.age)은 예전 키로 암호화돼 더 읽을 수 없으므로 지움
+    rm -f "$conf_dir/sync-base.age"
+  else
+    REPLY="이 PC 의 양자 내성 키 생성 (${pub[1,16]}…)"
+  fi
+  return 0
+}
+
 ks_ensure_gh() {
   [[ -n ${KS_GH:-} ]] && return 0
   ks_ensure_brew_pkg gh gh

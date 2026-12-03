@@ -7,9 +7,9 @@
 #     비밀 키는 키체인 keyring/KS_AGE_KEY 에, 공개 키는 설정 파일에 둠. 예전 형식(X25519) 키가 있으면 새 키로 바꿈
 #   - git 인증: GitHub 로그인(창의 로그인 버튼 또는 저장할 때. gh 가 없으면 Homebrew 로 자동 설치 → 로그인) · 토큰 입력(창에서 받은 토큰을 키체인 keyring/KS_GIT_TOKEN 에 저장.
 #     내부 항목이라 동기화 · 환경 변수 대상이 아님)
-#   - 창의 '동기화' 버튼: 저장한 뒤 바로 동기화(sync.sh)하고 그 결과도 출력
+#   - 동기화를 켜고 저장하면(창의 '동기화' 버튼도) 저장한 뒤 바로 동기화(sync.sh)하고 그 결과도 출력
 # 사용: settings.sh   (설정은 셋업 창에서만 바꾼다. 창 없이 동기화 위치를 바꾸는 경로는 두지 않음)
-# 출력: 적용한 설정 요약(동기화 버튼이면 그 뒤에 동기화 결과). 비밀 키 · 토큰은 출력하지 않는다. 취소하면 종료 코드 1
+# 출력: 적용한 설정 요약(동기화를 켰으면 그 뒤에 동기화 결과). 비밀 키 · 토큰은 출력하지 않는다. 취소하면 종료 코드 1
 set -u
 dir=${0:A:h}
 conf_dir=${XDG_CONFIG_HOME:-$HOME/.config}/agent-keyring
@@ -74,47 +74,10 @@ if [[ $method != none && -n $method ]]; then
   if ! command -v age-keygen > /dev/null; then
     age_note='age 가 없음 (자동 설치 실패). brew install age 로 설치한 뒤 셋업을 다시 실행'
   else
-    # 동기화 age 키는 양자 내성 키(ML-KEM-768 + X25519, age 1.3 이상)만 쓴다. age 는 양자 내성 키와 예전 X25519 키를
-    # 한 파일에 섞어 암호화하지 않으므로, 이 PC 에 예전 형식 키가 있으면 새 키로 바꾼다
-    old_key=''
-    for p in keyring/ aisecrets/ env/; do
-      old_key=$(security find-generic-password -s ${p}KS_AGE_KEY -w 2> /dev/null) && break
-    done
-    if [[ $old_key == AGE-SECRET-KEY-PQ-* ]]; then
-      age_note='이 PC 의 키 있음'
-    else
-      replaced=false
-      [[ -n $old_key ]] && replaced=true
-      secret=$(age-keygen 2>/dev/null | grep '^AGE-SECRET-KEY-PQ-')
-      if [[ -z $secret ]] && ks_find_brew; then
-        # age 1.2 이하는 양자 내성 키를 만들지 못함. Homebrew 로 올린 뒤 다시 만듦
-        print 'age 가 양자 내성 키를 지원하지 않아 Homebrew 로 업그레이드 (brew upgrade age)'
-        HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_ENV_HINTS=1 "$REPLY" upgrade age > /dev/null 2>&1
-        rehash
-        secret=$(age-keygen 2>/dev/null | grep '^AGE-SECRET-KEY-PQ-')
-      fi
-      pub=$(print -r -- "$secret" | age-keygen -y 2>/dev/null)
-      if [[ -z $secret || $pub != age1pq1* ]]; then
-        age_note='age 1.3 이상이 필요함 (양자 내성 키). brew upgrade age 로 올린 뒤 셋업을 다시 실행'
-      else
-        # 예전 키(예전 접두어 포함)를 지운 뒤 새 키 저장
-        if $replaced; then
-          for p in keyring/ aisecrets/ env/; do
-            while security delete-generic-password -s ${p}KS_AGE_KEY > /dev/null 2>&1; do :; done
-          done
-        fi
-        print -r -- "add-generic-password -U -a \"$(hostname -s)\" -s \"keyring/KS_AGE_KEY\" -l \"keyring/KS_AGE_KEY\" -j \"agent-keyring 동기화용 age 비밀 키(양자 내성). 환경 변수 · 동기화 대상 아님\" -w \"$secret\"" | security -i > /dev/null
-        if [[ $(security find-generic-password -s keyring/KS_AGE_KEY -w 2> /dev/null) == "$secret" ]]; then
-          merged=$(json_merge "$merged" "{\"device\": {\"name\": \"$(hostname -s)\", \"agePublicKey\": \"$pub\"}}")
-          $replaced && age_note="이 PC 의 양자 내성 키로 바꿈 (예전 형식 키 버림) (${pub[1,16]}…)" || age_note="이 PC 의 양자 내성 키 생성 (${pub[1,16]}…)"
-          # 마지막 동기화본(sync-base.age)은 예전 키로 암호화돼 더 읽을 수 없으므로 지움
-          $replaced && rm -f "$conf_dir/sync-base.age"
-        else
-          age_note='키 저장 실패'
-        fi
-      fi
-      unset secret old_key
-    fi
+    # 이 PC 의 양자 내성 키를 준비(없으면 만들고, 예전 형식이면 바꿈. deps.zsh)
+    ks_ensure_age_key "$conf_dir"
+    age_note=$REPLY
+    [[ $ks_age_created == true ]] && merged=$(json_merge "$merged" "{\"device\": {\"name\": \"$(hostname -s)\", \"agePublicKey\": \"$ks_age_pub\"}}")
   fi
   [[ $age_installed == true ]] && age_note="age 설치함. $age_note"
 fi
@@ -184,8 +147,8 @@ esac
 print "자동 동기화: $(json_get "$merged" sync.autoPush)"
 print "age 키: $age_note"
 
-# 창에서 '동기화' 를 눌렀으면 저장한 설정으로 바로 동기화
-if [[ $action == sync ]]; then
+# 동기화를 켰으면 저장한 설정으로 바로 동기화(창의 '동기화' 버튼과 같음). 새 PC 면 공개 키를 올려 승인 대기로 끝난다
+if [[ $action == sync || ( -n $method && $method != none ) ]]; then
   print '== 동기화 =='
   zsh "$dir/sync.sh"
   exit $?

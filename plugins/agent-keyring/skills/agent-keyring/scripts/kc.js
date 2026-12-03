@@ -3,6 +3,7 @@
 // 사용:
 //   osascript -l JavaScript kc.js list               이름 · 사용자 이름 · 웹사이트 · 메모를 탭으로 구분해 출력
 //                                                    알릴 것(업데이트 · 변경 내역)이 있으면 update.sh --notice 의 출력을 표준 오류로 덧붙인다
+//                                                    동기화 결과(실패 · 승인 대기) 알림과 자동 받기는 sync.sh --notice
 //                                                    메모의 만료일이 지났거나 7일 안이면 [agent-keyring 알림] 만료 줄도 표준 오류로 덧붙인다
 //                                                    (KS_NOTICE=0 이면 하지 않음. 이름만 쓰는 내부 호출용)
 //   osascript -l JavaScript kc.js list [--site 주소] [--match 단어]
@@ -144,10 +145,13 @@ function notice() {
     if (!self) {
       return;
     }
-    const out = exec(['/bin/zsh', self.replace(/kc\.js$/, 'update.sh'), '--notice']).out.trim();
-    if (out) {
-      console.log(out);
-    }
+    // 업데이트 · 변경 내역, 그리고 동기화 결과(실패 · 승인 대기)와 자동 받기
+    ['update.sh', 'sync.sh'].forEach((script) => {
+      const out = exec(['/bin/zsh', self.replace(/kc\.js$/, script), '--notice']).out.trim();
+      if (out) {
+        console.log(out);
+      }
+    });
   } catch (e) {
     // 알림은 목록에 덧붙는 것이라 실패해도 목록은 그대로 낸다
   }

@@ -10,13 +10,13 @@
 #     저장할 때 아직 로그인돼 있지 않으면 같은 로그인을 한 번 더 진행한다(로그인 버튼을 이미 눌렀으면 확인만)
 #     토큰은 자격 증명 keyring/KS_GIT_TOKEN(내부 항목, 동기화 · 환경 변수 대상 아님)에 저장한다
 #     예전 설정의 keyring(사용자가 고른 keyring/ 항목) · system(이 PC 의 git 설정)은 토큰을 새로 넣지 않으면 그대로 둔다
-#   - 창의 '동기화' 버튼: 저장한 뒤 바로 동기화(sync.ps1)하고 그 결과도 출력
+#   - 동기화를 켜고 저장하면(창의 '동기화' 버튼도) 저장한 뒤 바로 동기화(sync.ps1)하고 그 결과도 출력
 #   - 동기화를 켜면 age 가 없을 때 winget 으로 자동 설치하고, 이 PC 의 age 키(양자 내성. age 1.3 이상, 낮으면 winget 으로 업그레이드)를 만들어
 #     비밀 키는 자격 증명 keyring/KS_AGE_KEY 에, 공개 키는 설정 파일에 둠. 예전 형식(X25519) 키가 있으면 새 키로 바꿈
 # 사용: powershell -NoProfile -ExecutionPolicy Bypass -File settings.ps1
 #   설정은 셋업 창에서만 바꾼다. 예전의 창 없는 경로(-Json)는 에이전트가 속으면 사용자 확인 없이
 #   동기화 위치를 바꿔 비밀 값이 새 나갈 수 있어 없앴다
-# 출력: 적용한 설정 요약(동기화 버튼이면 그 뒤에 동기화 결과). 비밀 키 · 토큰은 출력하지 않는다. 취소하면 종료 코드 1
+# 출력: 적용한 설정 요약(동기화를 켰으면 그 뒤에 동기화 결과). 비밀 키 · 토큰은 출력하지 않는다. 취소하면 종료 코드 1
 
 . (Join-Path $PSScriptRoot 'kc.ps1')
 [Console]::OutputEncoding = [Text.Encoding]::UTF8
@@ -382,42 +382,11 @@ if ($method -ne 'none') {
     if (-not $hasAge) {
         $ageNote = 'age 가 없음 (자동 설치 실패). winget install FiloSottile.age 로 설치한 뒤 셋업을 다시 실행'
     } else {
-        # 동기화 age 키는 양자 내성 키(ML-KEM-768 + X25519, age 1.3 이상)만 쓴다. age 는 양자 내성 키와 예전 X25519 키를
-        # 한 파일에 섞어 암호화하지 않으므로, 이 PC 에 예전 형식 키가 있으면 새 키로 바꾼다
-        $oldKey = Get-KsItem 'KS_AGE_KEY' -WithPassword
-        $oldPq = $oldKey -and "$($oldKey.Password)".Trim() -like 'AGE-SECRET-KEY-PQ-*'
-        $replaced = $oldKey -and -not $oldPq
-        $oldKey = $null
-        if ($oldPq) {
-            $ageNote = '이 PC 의 키 있음'
-        } else {
-            # 공개 키는 생성 출력의 '# public key:' 줄에서 읽는다(PowerShell 5.1 파이프는 BOM 을 붙여 age-keygen -y 가 못 읽음)
-            $keyOut = @(& age-keygen 2>$null)
-            if (-not ($keyOut -like 'AGE-SECRET-KEY-PQ-*')) {
-                # age 1.2 이하는 양자 내성 키를 만들지 못함. winget 으로 올린 뒤 다시 만듦
-                Write-Host 'age 가 양자 내성 키를 지원하지 않아 winget 으로 업그레이드 (winget upgrade FiloSottile.age)'
-                & winget upgrade --id FiloSottile.age --exact --silent --accept-source-agreements --accept-package-agreements --disable-interactivity *> $null
-                [void](Test-KsAge)
-                $keyOut = @(& age-keygen 2>$null)
-            }
-            $secret = $keyOut | Where-Object { $_ -like 'AGE-SECRET-KEY-PQ-*' } | Select-Object -First 1
-            $pub = ($keyOut | Where-Object { $_ -like '# public key: *' } | Select-Object -First 1) -replace '^# public key: ', ''
-            $keyOut = $null
-            if (-not $secret -or -not $pub.StartsWith('age1pq1')) {
-                $ageNote = 'age 1.3 이상이 필요함 (양자 내성 키). winget upgrade FiloSottile.age 로 올린 뒤 셋업을 다시 실행'
-            } else {
-                Save-KsItem 'KS_AGE_KEY' $env:COMPUTERNAME $secret '' 'agent-keyring 동기화용 age 비밀 키(양자 내성). 환경 변수 · 동기화 대상 아님'
-                $secret = $null
-                if ((Get-KsItem 'KS_AGE_KEY' -WithPassword).Password -like 'AGE-SECRET-KEY-PQ-*') {
-                    $merged | Add-Member -NotePropertyName device -NotePropertyValue ([pscustomobject]@{ name = $env:COMPUTERNAME; agePublicKey = "$pub" }) -Force
-                    $ageNote = "이 PC 의 양자 내성 키 $(if ($replaced) { '로 바꿈 (예전 형식 키 버림)' } else { '생성' }) ($($pub.Substring(0, 16))…)"
-                    # 마지막 동기화본(sync-base.age)은 예전 키로 암호화돼 더 읽을 수 없으므로 지움
-                    if ($replaced) { Remove-Item -LiteralPath (Join-Path $confDir 'sync-base.age') -Force -ErrorAction SilentlyContinue }
-                } else {
-                    $ageNote = '키 저장 실패'
-                }
-            }
-            $secret = $null
+        # 이 PC 의 양자 내성 키를 준비(없으면 만들고, 예전 형식이면 바꿈. kc.ps1 Initialize-KsAgeKey)
+        $ageKey = Initialize-KsAgeKey
+        $ageNote = $ageKey.Note
+        if ($ageKey.Created) {
+            $merged | Add-Member -NotePropertyName device -NotePropertyValue ([pscustomobject]@{ name = $env:COMPUTERNAME; agePublicKey = "$($ageKey.Pub)" }) -Force
         }
     }
     if ($ageInstalled) { $ageNote = "age 설치함. $ageNote" }
@@ -487,8 +456,8 @@ switch ($method) {
 "자동 동기화: $(Get-Conf $merged 'sync.autoPush' $true)"
 "age 키: $ageNote"
 
-# 창에서 '동기화' 를 눌렀으면 저장한 설정으로 바로 동기화
-if ($script:runSync) {
+# 동기화를 켰으면 저장한 설정으로 바로 동기화(창의 '동기화' 버튼과 같음). 새 PC 면 공개 키를 올려 승인 대기로 끝난다
+if ($script:runSync -or $method -ne 'none') {
     '== 동기화 =='
     & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'sync.ps1') 2>&1 | ForEach-Object { "$_" }
     exit $LASTEXITCODE

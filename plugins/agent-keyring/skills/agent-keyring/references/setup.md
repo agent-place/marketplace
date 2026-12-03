@@ -21,13 +21,15 @@ $PS $D/windows/settings.ps1          # Windows
           토큰은 이 PC 의 `keyring/KS_GIT_TOKEN`(내부 항목. 동기화 · 환경 변수 대상 아님)에 저장되고, 저장돼 있으면 칸을 비워 둬도 그대로 쓴다.
           PC 마다 한 번 넣는다. 그 저장소 하나에 읽기 · 쓰기만 주는 토큰(GitHub fine-grained token · GitLab project access token)을 권한다
         - 예전 설정의 "keyring/ 항목의 토큰" · "이 PC 의 git 설정" 은 창에서 "토큰 입력" 으로 보이고, 토큰을 새로 넣지 않으면 그대로 동작한다
-- 창의 버튼: 왼쪽부터 동기화 · 저장 · 취소. "동기화" 는 저장한 뒤 바로 동기화하고 그 결과까지 출력한다(`references/sync.md` 의 "동기화"의 출력 규칙을 따른다). timeout 을 넉넉히(400000) 준다
+- 창의 버튼: 왼쪽부터 동기화 · 저장 · 취소. 동기화를 켠 채 저장해도 "동기화" 와 같이 저장한 뒤 바로 동기화하고 그 결과까지 출력한다
+  (`references/sync.md` 의 "동기화"의 출력 규칙을 따른다. 새 PC 면 "승인 대기" 로 끝남). timeout 을 넉넉히(400000) 준다
     - 폴더 동기화: 구글 드라이브 · iCloud Drive 데스크톱 앱이 만든 로컬 폴더. 감지한 폴더가 목록에 나오고 직접 입력도 된다. 예전 설정 값 `gdrive` · `icloud` 는 폴더 동기화로 읽는다
 - 자동 동기화: 저장 · 이름 변경 · 삭제할 때 자동으로 올릴지 (동기화를 켰을 때만 보인다)
 - age(동기화) · gh(GitHub 로그인)는 필요할 때 자동으로 설치한다: macOS `brew install age` · `brew install gh`(Homebrew 필요),
   Windows `winget install FiloSottile.age` · `winget install GitHub.cli`. 설치에 1~2분 걸릴 수 있으니 timeout 을 넉넉히 준다
   - 설치가 안 되면(Homebrew · winget 없음 등) 출력의 "실패:" · 안내대로 사용자에게 알린다
-- 동기화를 켜면 이 PC 의 age 키를 만든다. 비밀 키는 `keyring/KS_AGE_KEY`, 공개 키는 설정 파일에 둔다
+- 동기화를 켜면 이 PC 의 age 키를 만든다. 비밀 키는 `keyring/KS_AGE_KEY`, 공개 키는 설정 파일에 둔다.
+  동기화(자동 동기화 포함)도 키가 없거나 예전 형식이면 같은 방법으로 새 키를 만든 뒤 진행한다(셋업을 다시 열지 않아도 됨)
   - 양자 내성 키(`AGE-SECRET-KEY-PQ-1…` · `age1pq1…`, age 1.3 이상)만 쓴다. age 가 낮으면 업그레이드하고, 예전 형식(X25519) 키는 새 키로 바꾼다
   - 동기화 출력의 "예전 형식(X25519)" 줄은 사용자에게 그대로 알린다. 원격 데이터를 지우는 안내가 나와도 사용자 확인 없이 지우지 않는다
 - 설정 파일(비밀 없음): macOS `~/.config/agent-keyring/config.json`, Windows `%APPDATA%\agent-keyring\config.json`

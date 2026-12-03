@@ -59,7 +59,7 @@ Windows 의 PowerShell 스크립트는 `powershell.exe -NoProfile -ExecutionPoli
 | 요청 · 상황 | 문서 |
 |---|---|
 | "셋업해줘", "동기화 설정", "GitHub 로그인해줘", 동기화가 "GitHub 로그인 필요" 로 멈춤 | `references/setup.md` |
-| "동기화해줘", 새 PC 승인 · 승인 취소, 동기화 출력에 "승인 대기:" | `references/sync.md` |
+| "동기화해줘", 새 PC 승인 · 승인 취소, 동기화 출력 · 목록 알림에 "승인 대기" · "동기화 실패" | `references/sync.md` |
 | "업데이트 확인해줘" · "스킬 업데이트해줘", 셸 로드 줄 정리, 예전 이름 · 접두어(`aisecrets/` · `env/`) 항목 옮기기 | `references/maintenance.md` |
 | ".env 비밀 값 옮겨줘", "평문 비밀 정리해줘", 작업 중 `.env` · `.netrc` · `.pgpass` · `~/.aws/credentials` · `~/.git-credentials` 에 비밀 값이 평문으로 있는 것을 봄 | `references/import.md` |
 

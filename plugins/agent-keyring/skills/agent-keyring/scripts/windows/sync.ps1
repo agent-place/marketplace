@@ -12,7 +12,8 @@
 # 사용: powershell -NoProfile -ExecutionPolicy Bypass -File sync.ps1 [-Approve <키|이름>] [-Remove <키|이름>]
 #   -Approve: recipients.txt 에서 승인을 기다리는 새 PC 를 승인 (공개 키 전체 · 앞부분(age1 포함 10자 이상) · 기기 이름)
 #   -Remove: PC 승인 취소(recipients.txt 에서도 지움). 둘 다 쉼표로 여럿. 사용자가 PC 정보를 보고 확인한 뒤에만 쓴다
-# 출력: 항목별 처리 요약. 값은 출력하지 않는다. 종료 코드: 0 성공, 1 실패
+# 동기화할 때 이 PC 의 age 키가 없거나 예전 형식이면 새로 만든다(kc.ps1 Initialize-KsAgeKey). 새 PC 면 공개 키를 올려 승인 대기로 끝난다
+# 출력: 항목별 처리 요약. 값은 출력하지 않는다. 같은 내용을 last-sync.log 에 남긴다. 종료 코드: 0 성공, 1 실패
 param([string[]]$Approve = @(), [string[]]$Remove = @())
 # -File 로 부르면 배열 인자가 "a,b" 한 문자열로 오므로 쉼표로 나눔
 $approveSel = @($Approve | ForEach-Object { "$_".Split(',') } | ForEach-Object { $_.Trim() } | Where-Object { $_ })
@@ -20,6 +21,27 @@ $removeSel = @($Remove | ForEach-Object { "$_".Split(',') } | ForEach-Object { $
 . (Join-Path $PSScriptRoot 'kc.ps1')
 . (Join-Path $PSScriptRoot 'trust.ps1')
 [Console]::OutputEncoding = [Text.Encoding]::UTF8
+
+# 결과를 %APPDATA%\agent-keyring\last-sync.log 에 남김(목록 알림 Invoke-KsSyncNotice 가 읽음). 끝에 "== 결과: 종료 코드 N · <UTC 시각> ==" 줄.
+# 자기 자신을 한 번 더 실행해 출력을 화면과 기록에 함께 보낸다. 다른 동기화가 진행 중이라 멈춘 때는 남기지 않음
+if (-not $env:KS_SYNC_LOGGED) {
+    $env:KS_SYNC_LOGGED = '1'
+    $logDir = Get-KsConfDir
+    New-Item -ItemType Directory -Force -Path $logDir | Out-Null
+    $childArgs = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $PSCommandPath)
+    if ($approveSel.Count) { $childArgs += @('-Approve', ($approveSel -join ',')) }
+    if ($removeSel.Count) { $childArgs += @('-Remove', ($removeSel -join ',')) }
+    $outLines = New-Object Collections.Generic.List[string]
+    & powershell.exe @childArgs 2>&1 | ForEach-Object { $line = "$_"; $outLines.Add($line); $line }
+    $code = $LASTEXITCODE
+    if ($code -ne 0 -and @($outLines | Where-Object { $_ -like '*다른 동기화가 진행 중*' }).Count) { exit $code }
+    $outLines.Add("== 결과: 종료 코드 $code · $((Get-Date).ToUniversalTime().ToString("yyyy-MM-dd'T'HH:mm:ss'Z'")) ==")
+    $logFile = Join-Path $logDir 'last-sync.log'
+    $tmp = "$logFile.$PID"
+    [IO.File]::WriteAllLines($tmp, [string[]]$outLines, (New-Object Text.UTF8Encoding($false)))
+    Move-Item -LiteralPath $tmp -Destination $logFile -Force
+    exit $code
+}
 # 외부 명령(git)의 stderr 가 오류로 바뀌어 멈추지 않게 Continue 로 두고 종료 코드로 판단
 $ErrorActionPreference = 'Continue'
 $utf8 = New-Object Text.UTF8Encoding($false)
@@ -47,6 +69,10 @@ if (-not $method -or $method -eq 'none') {
 if (-not (Test-KsAge)) {
     if (-not (Install-KsAge)) { Stop-Sync '동기화에 age 가 필요함 (자동 설치 실패). winget install FiloSottile.age 로 설치한 뒤 다시 동기화' }
 }
+# 이 PC 의 키가 없거나 예전 형식이면 새로 만듦(셋업을 다시 열지 않아도 됨). 새 PC 면 이 동기화에서 공개 키가 올라가 승인 대기가 됨
+$ageKey = Initialize-KsAgeKey
+if (-not $ageKey.Ok) { Stop-Sync "이 PC 의 동기화 키를 준비하지 못함. $($ageKey.Note)" }
+if ($ageKey.Created) { $ageKey.Note }
 $filter =if ($env:KS_SYNC_FILTER) { $env:KS_SYNC_FILTER } else { $null }
 
 # 외부 명령 실행. 표준 입력은 BOM 없는 UTF-8 바이트로 넘김
