@@ -8,7 +8,7 @@
 #   . kc.ps1; Invoke-WithKeyring JIRA { ... } 고른 항목 · 칸만(NAME[:칸+칸]) 환경 변수로 넣고 스크립트 블록을 실행한 뒤 바로 지움 (PowerShell 도구용)
 #   powershell -File kc.ps1 list             이름 · 사용자 이름 · 웹사이트 · 메모를 탭으로 구분해 출력 (암호 제외)
 #                                            알릴 것(업데이트 · 변경 내역)이 있으면 update.ps1 -Notice 의 출력을 덧붙인다 (KS_NOTICE=0 이면 하지 않음)
-#                                            동기화 결과(실패 · 승인 대기) 알림과 자동 받기는 Invoke-KsSyncNotice
+#                                            동기화 결과(실패 · 승인 대기) 알림은 Invoke-KsSyncNotice
 #                                            메모의 만료일이 지났거나 7일 안이면 [agent-keyring 알림] 만료 줄도 덧붙인다
 #   powershell -File kc.ps1 list [-Site 주소] [-Match 단어]
 #                                            거른 목록. -Site: 웹사이트 호스트가 같거나 한쪽이 다른 쪽의 하위 도메인,
@@ -608,10 +608,9 @@ function Invoke-KsAutoSync {
     '자동 동기화 시작 (결과: last-sync.log)'
 }
 
-# 목록(list)이 부른다. 기다리지 않음. macOS sync.sh --notice 와 같은 규칙
+# 목록(list)이 부른다. macOS sync.sh --notice 와 같은 규칙. 동기화는 시작하지 않는다
 #   마지막 동기화 결과(last-sync.log 끝의 "== 결과: 종료 코드 N · <UTC 시각> ==")에서 알릴 것을 [agent-keyring 알림] 줄로 낸다:
 #   실패(종료 코드가 0 이 아님. "실패:" 줄, 없으면 마지막 줄) · 이 PC 승인 대기 · 다른 새 PC 승인 대기
-#   자동 동기화가 켜져 있고, 진행 중인 동기화가 없고, 마지막 동기화(또는 시작)가 1시간보다 오래됐으면 뒤에서 동기화(받기)를 시작
 function Invoke-KsSyncNotice {
     $confDir = Get-KsConfDir
     $confFile = Join-Path $confDir 'config.json'
@@ -641,20 +640,6 @@ function Invoke-KsSyncNotice {
             }
         }
     }
-    # 자동 받기
-    if ($c.sync.autoPush -eq $false) { return }
-    $lock = Join-Path $confDir 'sync.lock'
-    if (Test-Path -LiteralPath $lock) {
-        # 진행 중인 동기화가 잠금 파일을 열어 두고 있으면 열리지 않음
-        try { ([IO.File]::Open($lock, 'Open', 'ReadWrite', 'None')).Close() } catch { return }
-    }
-    $started = Join-Path $confDir 'last-sync.started'
-    $limit = (Get-Date).AddMinutes(-60)
-    foreach ($f in @($log, $started)) {
-        if ((Test-Path -LiteralPath $f) -and (Get-Item -LiteralPath $f).LastWriteTime -gt $limit) { return }
-    }
-    try { [IO.File]::WriteAllText($started, '') } catch { return }
-    Start-KsBackgroundSync
 }
 
 # 이 PC 의 동기화 age 키(양자 내성)를 준비한다. settings.ps1 · sync.ps1 이 부른다(age 가 있을 때). macOS deps.zsh 의 ks_ensure_age_key 와 같은 규칙

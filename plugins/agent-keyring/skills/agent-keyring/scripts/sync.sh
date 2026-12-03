@@ -7,8 +7,8 @@
 #       sync.sh --approve <키|이름>       승인을 기다리는 새 PC 를 승인하고 동기화 (공개 키 전체 · 앞부분(age1 포함 10자 이상) · 기기 이름)
 #       sync.sh --remove <키|이름>        PC 승인 취소(recipients.txt 에서도 지움)하고 동기화
 #   --approve · --remove 는 여러 번 · 쉼표로 여럿 줄 수 있다. 사용자가 PC 정보를 보고 확인한 뒤에만 쓴다
-#       sync.sh --notice                  목록(kc.js list)이 부른다. 기다리지 않음. 마지막 동기화 결과에서 알릴 것(실패 · 승인 대기)을
-#                                          [agent-keyring 알림] 줄로 내고, 자동 동기화가 켜져 있고 마지막 동기화가 1시간보다 오래됐으면 뒤에서 동기화(받기)를 시작
+#       sync.sh --notice                  목록(kc.js list)이 부른다. 마지막 동기화 결과에서 알릴 것(실패 · 승인 대기)을
+#                                          [agent-keyring 알림] 줄로 낸다. 동기화는 시작하지 않음
 #   (시험용 환경 변수 KS_SYNC_FILTER 는 sync.js 로 넘어감)
 # 동기화할 때 이 PC 의 age 키가 없거나 예전 형식이면 새로 만든다(deps.zsh ks_ensure_age_key). 새 PC 면 공개 키를 올려 승인 대기로 끝난다
 # 출력: 항목별 처리 요약. 값은 출력하지 않는다. 같은 내용을 설정 폴더의 last-sync.log 에 남기고 끝에
@@ -25,7 +25,7 @@ json_get() {
   osascript -l JavaScript -e 'function run(a) { let v = JSON.parse(a[0] || "{}"); for (const k of a[1].split(".")) { v = (v || {})[k]; } return v === undefined || v === null ? "" : String(v); }' "$1" "$2"
 }
 
-# --notice: 마지막 동기화 결과 알림과 자동 받기. kc.ps1 의 Invoke-KsSyncNotice 와 같은 규칙
+# --notice: 마지막 동기화 결과 알림. 동기화는 시작하지 않는다. kc.ps1 의 Invoke-KsSyncNotice 와 같은 규칙
 if [[ ${1:-} == --notice ]]; then
   [[ -r $conf ]] || exit 0
   cfg=$(<"$conf")
@@ -55,13 +55,6 @@ if [[ ${1:-} == --notice ]]; then
       fi
     fi
   fi
-  # 자동 받기: 자동 동기화가 켜져 있고, 진행 중인 동기화가 없고, 마지막 동기화(또는 시작)가 1시간보다 오래됐을 때
-  [[ $(json_get "$cfg" sync.autoPush) == false ]] && exit 0
-  [[ -d $conf_dir/sync.lock ]] && exit 0
-  started=$conf_dir/last-sync.started
-  [[ -n $(find "$sync_log" "$started" -mmin -60 2> /dev/null) ]] && exit 0
-  : > "$started"
-  zsh "${0:A}" < /dev/null > /dev/null 2>&1 &!
   exit 0
 fi
 
