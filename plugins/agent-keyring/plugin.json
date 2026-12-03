@@ -1,7 +1,7 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "agent-keyring",
-  "version": "2.2.0",
+  "version": "2.2.1",
   "description": "에이전트 키링. AI 에이전트가 로그인 자동화(터미널 · 브라우저 · 앱)에서 아이디 · 암호 · 토큰을 대화에 드러내지 않고 꺼내 쓰게 하는 스킬. 값은 macOS 키체인 · Windows 자격 증명 관리자의 keyring/<NAME> 항목에만 두고, 입력을 처리하는 명령 하나에만 필요한 칸을 넣는다. 브라우저 암호 관리자 · gh auth 등 기본 인증이 안 될 때 쓰는 대체 수단이다. 입력창으로 저장하고(작업 중 필요할 때 포함) 출력 · 파일 저장하지 않는다. .env 등 평문 비밀 값 옮기기, PC 간 암호화 동기화와 업데이트 포함.",
   "author": {
     "name": "agent-place"
