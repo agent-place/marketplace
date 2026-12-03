@@ -592,20 +592,19 @@ function Set-KsSyncRepoConfig([string]$Repo, [string]$Helper) {
     [IO.File]::WriteAllText($gitConfig, $text, $utf8)
 }
 
-# sync.ps1 을 숨은 창으로 실행. 결과는 sync.ps1 이 %APPDATA%\agent-keyring\last-sync.log 에 남긴다
-function Start-KsBackgroundSync {
-    Start-Process powershell.exe -WindowStyle Hidden `
-        -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', ('"' + (Join-Path $PSScriptRoot 'sync.ps1') + '"') | Out-Null
-}
-
-# 셋업에서 자동 동기화를 켰으면 sync.ps1 을 숨은 창으로 실행. 실패하면 다음 목록 때 알림(Invoke-KsSyncNotice)
+# 셋업에서 자동 동기화를 켰으면 sync.ps1 을 실행하고 끝날 때까지 기다린다. save.ps1 · kc.ps1(rename · delete · migrate) · import.ps1 이 부른다
+#   출력은 "== 자동 동기화 ==" 아래에 동기화 결과(승인 대기 · 실패 줄 포함)를 그대로 낸다. 에이전트는 references/sync.md 의 출력 규칙을 따른다
+#   결과는 sync.ps1 이 last-sync.log 에도 남긴다. 동기화가 실패해도 부른 스크립트의 종료 코드는 바꾸지 않는다
 function Invoke-KsAutoSync {
     $confFile = Join-Path (Get-KsConfDir) 'config.json'
     if (-not (Test-Path $confFile)) { return }
     $c = Get-Content $confFile -Raw -Encoding UTF8 | ConvertFrom-Json
     if (-not $c.sync -or -not $c.sync.method -or $c.sync.method -eq 'none' -or $c.sync.autoPush -eq $false) { return }
-    Start-KsBackgroundSync
-    '자동 동기화 시작 (결과: last-sync.log)'
+    '== 자동 동기화 =='
+    # sync.ps1 은 UTF-8 로 출력하므로 그 출력을 UTF-8 로 읽음
+    try { [Console]::OutputEncoding = [Text.Encoding]::UTF8 } catch { }
+    & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'sync.ps1') 2>&1 | ForEach-Object { "$_" }
+    $global:LASTEXITCODE = 0
 }
 
 # 목록(list)이 부른다. macOS sync.sh --notice 와 같은 규칙. 동기화는 시작하지 않는다

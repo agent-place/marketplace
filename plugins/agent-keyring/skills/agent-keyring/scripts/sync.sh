@@ -191,7 +191,7 @@ case $method in
     fi
     git -C "$repo" remote set-url origin "$url"
     # macOS · Windows 가 같은 저장소를 쓰므로 PC 의 전역 git 설정과 상관없이 파일을 바이트 그대로 주고받게 고정
-    #   줄바꿈 변환 끔(암호문 손상 방지) · 실행 권한 비트 무시 · 한글 파일 이름 그대로 · 커밋 서명 끔(백그라운드에서 서명 창 · 실패 방지)
+    #   줄바꿈 변환 끔(암호문 손상 방지) · 실행 권한 비트 무시 · 한글 파일 이름 그대로 · 커밋 서명 끔(자동 동기화 중 서명 창 · 실패 방지)
     for kv in core.autocrlf=false core.eol=lf core.safecrlf=false core.filemode=false core.quotepath=false \
       core.precomposeunicode=true commit.gpgsign=false; do
       git -C "$repo" config "${kv%%=*}" "${kv#*=}"

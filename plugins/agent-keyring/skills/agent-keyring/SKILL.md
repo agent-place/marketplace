@@ -227,4 +227,4 @@ $PS $D/windows/kc.ps1 rename JIRA JIRA_CLOUD    # Windows
 $D/delete.sh NAME                               # macOS
 $PS $D/windows/kc.ps1 delete NAME               # Windows
 ```
-자동 동기화를 켰으면 삭제도 다른 PC 에 전파된다.
+자동 동기화를 켜면 저장 · 이름 변경 · 삭제가 동기화까지 마친다(timeout 180000 이상, 삭제도 전파). 출력 끝 `== 자동 동기화 ==` 아래 결과는 `references/sync.md` 출력 규칙대로 알리고, "승인 대기:" 줄이 있으면 바로 사용자에게 승인을 묻는다.

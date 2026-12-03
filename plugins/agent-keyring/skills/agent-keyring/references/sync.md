@@ -15,7 +15,10 @@ $PS $D/windows/sync.ps1        # Windows
   - 클라우드 충돌 사본(`secrets.json (1).age` 등)은 합친 뒤 지운다
 - base 가 있는데 원격 파일이 없으면 멈춘다(받지 않은 파일을 "모든 항목 삭제"로 처리하지 않게). 처음부터 다시 올리려면 설정 폴더의 `sync-base.age` 를 지운 뒤 동기화한다. 사용자 확인 없이 지우지 않는다
 - 새 PC 는 첫 동기화에서 공개 키와 기기 정보만 올리고 "승인 대기(이 PC)" 로 끝난다. 사용자에게 기존 PC 에서 승인해야 한다고 알린다
-- 자동 동기화를 켰으면 저장 · 이름 변경 · 삭제 뒤 백그라운드로 실행된다. 다른 PC 가 올린 항목은 이 PC 에서 동기화(자동 동기화 포함)할 때 받는다
+- 자동 동기화를 켰으면 저장 · 이름 변경 · 삭제(가져오기 · 옮기기 포함) 뒤 동기화를 실행하고 끝날 때까지 기다린다. 출력 끝의 `== 자동 동기화 ==` 아래가 그 동기화 결과다
+  - 그 결과도 "동기화해줘" 와 같이 다룬다. 실패 · 충돌 줄은 그대로 알리고, "승인 대기:" 줄이 있으면 그 자리에서 아래 "새 PC 승인" 대로 사용자에게 묻는다(AI 가 혼자 승인하지 않음)
+  - 동기화가 실패해도 저장 · 이름 변경 · 삭제는 끝난 것이다. 종료 코드는 그 작업의 결과다
+- 다른 PC 가 올린 항목은 이 PC 에서 동기화(자동 동기화 포함)할 때 받는다
 - 동기화 결과는 매번 설정 폴더의 `last-sync.log` 에 남는다(끝 줄 `== 결과: 종료 코드 N · <UTC 시각> ==`). 목록이 이 기록을 읽어 알린다
   - `[agent-keyring 알림] 동기화 실패 (<시각>): <까닭>`: 까닭을 사용자에게 전하고 이 문서 · `references/setup.md` 의 해당 안내(GitHub 로그인 필요 등)를 따른다
   - `[agent-keyring 알림] 새 PC 승인 대기: …`: 아래 "새 PC 승인" 을 따른다(사용자에게 묻고 승인)
@@ -29,7 +32,7 @@ $PS $D/windows/sync.ps1        # Windows
 - git 방식은 macOS · Windows 가 같은 저장소를 쓰므로, 동기화 저장소(설정 폴더의 `sync-repo`)에 PC 의 전역 git 설정과 상관없이 아래를 고정한다
   - `core.autocrlf=false` · `core.eol=lf` · `core.safecrlf=false`: 줄바꿈 변환을 하지 않아 암호문 · 공개 키 파일이 바이트 그대로 오간다
   - `core.filemode=false` · `core.quotepath=false` · `core.precomposeunicode=true`: 실행 권한 비트 · 한글 파일 이름 차이를 무시한다
-  - `commit.gpgsign=false`, 커밋 · 올리기에 `--no-verify`: 전역 서명 설정 · 훅(pre-commit 등)이 백그라운드 동기화를 막거나 창을 띄우지 않게 한다
+  - `commit.gpgsign=false`, 커밋 · 올리기에 `--no-verify`: 전역 서명 설정 · 훅(pre-commit 등)이 자동 동기화를 막거나 창을 띄우지 않게 한다
 - "GitHub 로그인 필요" 가 나오면 `references/setup.md` 의 "GitHub 로그인"을 따른다
 - 출력에 "승인 대기:" 줄이 있으면 `references/sync.md` 의 "새 PC 승인"을 따른다
 
