@@ -121,6 +121,32 @@ if ($seen) {
 # 이번에 본 버전을 기록 (새 버전 적용에 성공하면 아래에서 최신 버전으로 다시 씀)
 Write-KsText $seenFile $current
 
+# Claude Code 플러그인 캐시(<plugins>\cache\<마켓>\agent-keyring\<버전>)에서 실행 중이면 이 버전보다 낮은 버전 폴더를 지운다.
+# 그 버전을 쓰는 프로세스(폴더의 .in_use\<PID>)가 살아 있거나, installed_plugins.json 이 가리키는 폴더면 남긴다(다음 실행 때 다시 봄)
+function Remove-KsOldCache {
+    $root = Split-Path (Split-Path $skill -Parent) -Parent
+    $vdir = Split-Path $root -Parent
+    $pdir = Split-Path (Split-Path (Split-Path $vdir -Parent) -Parent) -Parent
+    if ((Split-Path $vdir -Leaf) -ne 'agent-keyring' -or (Split-Path (Split-Path (Split-Path $vdir -Parent) -Parent) -Leaf) -ne 'cache' -or (Split-Path $pdir -Leaf) -ne 'plugins') { return }
+    $installed = @()
+    try {
+        $j = Get-Content -LiteralPath (Join-Path $pdir 'installed_plugins.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+        foreach ($prop in $j.plugins.PSObject.Properties) { foreach ($e in @($prop.Value)) { if ($e.installPath) { $installed += ([string]$e.installPath).TrimEnd('\') } } }
+    } catch { }
+    foreach ($sib in @(Get-ChildItem -LiteralPath $vdir -Directory -ErrorAction SilentlyContinue)) {
+        if ($sib.FullName -eq $root -or $sib.Name -notmatch '^\d+\.\d+\.\d+$') { continue }
+        if ((ConvertTo-KsVersion $sib.Name) -ge (ConvertTo-KsVersion $current)) { continue }
+        if ($installed -contains $sib.FullName) { continue }
+        $alive = $false
+        foreach ($f in @(Get-ChildItem -LiteralPath (Join-Path $sib.FullName '.in_use') -Force -ErrorAction SilentlyContinue)) {
+            # PID 가 아닌 표시는 모르는 것이라 남김
+            if ($f.Name -notmatch '^\d+$' -or (Get-Process -Id ([int]$f.Name) -ErrorAction SilentlyContinue)) { $alive = $true; break }
+        }
+        if (-not $alive) { try { Remove-Item -LiteralPath $sib.FullName -Recurse -Force -ErrorAction Stop } catch { } }
+    }
+}
+if (-not $Refresh) { try { Remove-KsOldCache } catch { } }
+
 # 새 버전의 변경 내역 (받아 둔 GitHub 의 CHANGELOG.md). 없으면 조용히 넘어감
 function Write-KsUpcoming {
     $remoteLog = Read-KsUtf8 $remoteLogFile

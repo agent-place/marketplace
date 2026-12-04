@@ -121,6 +121,28 @@ elif [[ -e $conf_root/agent-keyring/config.json || -e $conf_root/keychain-secret
 fi
 # 이번에 본 버전을 기록 (새 버전 적용에 성공하면 아래에서 최신 버전으로 다시 씀)
 mkdir -p "$cache_dir" 2> /dev/null && print -r -- "$current" > "$seen_file" 2> /dev/null
+
+# Claude Code 플러그인 캐시(<plugins>/cache/<마켓>/agent-keyring/<버전>)에서 실행 중이면 이 버전보다 낮은 버전 폴더를 지운다.
+# 그 버전을 쓰는 프로세스(폴더의 .in_use/<PID>)가 살아 있거나, installed_plugins.json 이 가리키는 폴더면 남긴다(다음 실행 때 다시 봄)
+prune_old_cache() {
+  local root=${skill:h:h} vdir pdir sib v f alive
+  vdir=${root:h}
+  pdir=${vdir:h:h:h}
+  [[ ${vdir:t} == agent-keyring && ${vdir:h:h:t} == cache && ${pdir:t} == plugins ]] || return 0
+  for sib in $vdir/*(N/); do
+    v=${sib:t}
+    [[ $sib != $root && $v =~ '^[0-9]+\.[0-9]+\.[0-9]+$' ]] && newer "$v" "$current" || continue
+    grep -qF -- "\"$sib\"" "$pdir/installed_plugins.json" 2> /dev/null && continue
+    alive=0
+    for f in $sib/.in_use/*(N); do
+      # PID 가 아닌 표시는 모르는 것이라 남김. 다른 사용자의 프로세스(권한 없음)도 살아 있는 것으로 봄
+      if [[ ${f:t} != <-> ]] || kill -0 ${f:t} 2> /dev/null || [[ $(kill -0 ${f:t} 2>&1) == *permit* ]]; then alive=1; break; fi
+    done
+    (( alive )) || rm -rf -- "$sib"
+  done
+  return 0
+}
+[[ $mode == --refresh ]] || prune_old_cache
 show_applied() { [[ -n $applied ]] && print -r -- "$applied"; return 0; }
 
 # 새 버전의 변경 내역 (받아 둔 GitHub 의 CHANGELOG.md). 없으면 조용히 넘어감

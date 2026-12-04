@@ -6,6 +6,7 @@
 //                     GitHub 확인은 일주일에 한 번만, 백그라운드(--refresh)로 한다. 결과는 다음 --notice 가 읽는다
 //   update --refresh  GitHub 에서 최신 버전 · 변경 내역을 받아 기록만 함
 // --check · 적용의 출력 첫 줄: current=<이 스킬 버전> latest=<최신 버전> status=<up-to-date|update-available|updated|plugin|unknown>
+// Claude Code 플러그인 캐시에서 실행 중이면 이 버전보다 낮은 버전 폴더를 지운다(쓰는 프로세스가 없을 때. pruneOldCache)
 // 기록: ${XDG_CACHE_HOME:-~/.cache}/agent-keyring (seen-version · last-check · latest-CHANGELOG.md · notified), 이전 버전은 그 아래 backup/<버전>
 // 바꿀 때: KS_UPDATE_REPO(기본 agent-place/marketplace), KS_UPDATE_REF(기본 main). 시험용: KS_UPDATE_RAW · KS_UPDATE_CODELOAD(주소 앞부분)
 const fs = require('fs');
@@ -102,6 +103,58 @@ function printChanges(title, log, from, to) {
   return body ? `${title}\n${body}` : '';
 }
 
+/** 프로세스가 살아 있으면 참. 다른 사용자의 프로세스(권한 없음)도 살아 있는 것으로 봄 */
+function alive(pid) {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (e) {
+    return e.code === 'EPERM';
+  }
+}
+
+/**
+ * Claude Code 플러그인 캐시(<plugins>/cache/<마켓>/agent-keyring/<버전>)에서 실행 중이면 이 버전보다 낮은 버전 폴더를 지운다.
+ * 그 버전을 쓰는 프로세스(폴더의 .in_use/<PID>)가 살아 있거나, installed_plugins.json 이 가리키는 폴더면 남긴다(다음 실행 때 다시 봄)
+ */
+function pruneOldCache(current) {
+  try {
+    const root = path.dirname(path.dirname(SKILL));
+    const vdir = path.dirname(root);
+    const cache = path.dirname(path.dirname(vdir));
+    const pdir = path.dirname(cache);
+    if (path.basename(vdir) !== 'agent-keyring' || path.basename(cache) !== 'cache' || path.basename(pdir) !== 'plugins') {
+      return;
+    }
+    const installed = [];
+    try {
+      const j = JSON.parse(fs.readFileSync(path.join(pdir, 'installed_plugins.json'), 'utf8'));
+      Object.values(j.plugins || {}).forEach((list) => [].concat(list).forEach((e) => e && e.installPath && installed.push(path.resolve(e.installPath))));
+    } catch (e) {
+      // 없으면 .in_use 만 봄
+    }
+    fs.readdirSync(vdir, { withFileTypes: true }).forEach((d) => {
+      const sib = path.join(vdir, d.name);
+      if (!d.isDirectory() || sib === root || !/^[0-9]+\.[0-9]+\.[0-9]+$/.test(d.name) || !newer(d.name, current) || installed.includes(sib)) {
+        return;
+      }
+      let marks = [];
+      try {
+        marks = fs.readdirSync(path.join(sib, '.in_use'));
+      } catch (e) {
+        marks = [];
+      }
+      // PID 가 아닌 표시는 모르는 것이라 남김
+      if (marks.some((m) => !/^[0-9]+$/.test(m) || alive(Number(m)))) {
+        return;
+      }
+      fs.rmSync(sib, { recursive: true, force: true });
+    });
+  } catch (e) {
+    // 정리는 덧붙는 것
+  }
+}
+
 /**
  * 업데이트 명령
  * @param {string[]} args 인자
@@ -160,6 +213,7 @@ async function runUpdate(args, say, sayErr, self) {
     applied = printChanges(`== 이번에 적용된 변경 내역 (${current}) ==`, localLog, '-', current);
   }
   writeQuiet(seenFile, `${current}\n`);
+  pruneOldCache(current);
   const showApplied = () => applied && say(applied);
   const upcoming = () => {
     const log = readText(remoteLogFile);

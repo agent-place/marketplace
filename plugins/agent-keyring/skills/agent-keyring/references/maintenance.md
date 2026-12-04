@@ -31,6 +31,7 @@ $PS $D/windows/update.ps1              # Windows: 새 버전 적용
 - 수동 설치(`~/.claude/skills/agent-keyring` 등)는 GitHub 최신본으로 스킬 폴더를 바꾼다. 이전 버전은 스킬 폴더 밖
   (macOS `~/.cache/agent-keyring/backup/<버전>`, Windows `%LOCALAPPDATA%\agent-keyring\backup\<버전>`)에 둔다
 - 플러그인 설치(Claude Code `/plugin` · Codex `/plugins` · Antigravity `agy plugin`)는 파일을 바꾸지 않고, 출력에 나온 그 에이전트의 업데이트 방법을 안내한다
+- Claude Code 플러그인 캐시에서 실행하면 목록 · 업데이트 확인 때 이 버전보다 낮은 버전 폴더를 지운다. 그 버전을 쓰는 프로세스(`.in_use`)가 살아 있거나 설치 정보가 가리키는 폴더는 남기고 다음에 다시 본다
 - Gemini CLI 의 `gemini skills install` 로 설치한 곳(`~/.gemini/skills/agent-keyring`)은 업데이트 명령이 따로 없으므로 수동 설치와 같이 스킬 폴더를 최신본으로 바꾼다
 - 설정 파일과 저장된 항목은 바뀌지 않는다. 적용 뒤에는 새 셸부터 반영된다
 

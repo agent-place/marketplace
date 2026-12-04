@@ -4,6 +4,9 @@
 업데이트 스크립트(`update.sh` · `update.ps1`)가 이 파일에서 올린 버전 사이의 절을 골라 보여 준다.
 형식: `## <버전> (<YYYY-MM-DD>)` 아래에 `- ` 줄. 올릴 때 할 일은 `- 올릴 때:` 로 시작한다.
 
+## 2.3.1 (2026-12-04)
+- Claude Code 플러그인 캐시(`~/.claude/plugins/cache/.../agent-keyring/<버전>`)의 이전 버전 폴더를 목록 · 업데이트 확인 때 지운다. 그 버전을 쓰는 세션(`.in_use`)이 살아 있거나 설치 정보가 가리키는 폴더는 남긴다(세 OS 공통)
+
 ## 2.3.0 (2026-12-04)
 - 리눅스 · Android Termux 지원(`scripts/linux/keyring.js`, node 18 이상). 명령 이름 · 출력은 macOS 와 같다. 저장소는 Secret Service(`secret-tool`), 없으면 암호화 파일
 - 리눅스판도 평문 파일 옮기기(`import`) · 업데이트 확인 · 알림(`update`) · 예전 접두어 옮기기(`migrate`)를 macOS 와 같게 쓴다. Termux 는 age · gh 가 없으면 `pkg` 로 자동 설치한다
