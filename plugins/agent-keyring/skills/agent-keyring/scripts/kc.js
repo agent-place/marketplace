@@ -4,6 +4,8 @@
 //   osascript -l JavaScript kc.js list               이름 · 사용자 이름 · 웹사이트 · 메모를 탭으로 구분해 출력
 //                                                    알릴 것(업데이트 · 변경 내역)이 있으면 update.sh --notice 의 출력을 표준 오류로 덧붙인다
 //                                                    동기화 결과(실패 · 승인 대기) 알림은 sync.sh --notice
+//                                                    자동 받기: 목록 전에 sync.sh --pull list (마지막 동기화가 하루보다 오래됐으면 받고 15초까지 기다림),
+//                                                    거른 목록이 비면 sync.sh --pull miss(1시간에 한 번까지)로 받아 한 번 더 거른다. 결과는 표준 오류 "== 자동 받기 ==" 아래
 //                                                    메모의 만료일이 지났거나 7일 안이면 [agent-keyring 알림] 만료 줄도 표준 오류로 덧붙인다
 //                                                    (KS_NOTICE=0 이면 하지 않음. 이름만 쓰는 내부 호출용)
 //   osascript -l JavaScript kc.js list [--site 주소] [--match 단어]
@@ -133,20 +135,47 @@ function noticeOff() {
   return !v.isNil() && v.js === '0';
 }
 
+/** 이 스크립트(kc.js)의 경로. 못 찾으면 '' */
+function selfPath() {
+  return ObjC.deepUnwrap($.NSProcessInfo.processInfo.arguments).find((a) => /(^|\/)kc\.js$/.test(a)) || '';
+}
+
+/**
+ * 자동 받기(sync.sh --pull). 결과를 표준 오류로 낸다. KS_NOTICE=0 이면 하지 않는다
+ * @param {string} mode list | miss
+ * @return {number} 0 받지 않음 · 3 끝남 · 4 뒤에서 계속
+ */
+function pull(mode) {
+  try {
+    const self = selfPath();
+    if (noticeOff() || !self) {
+      return 0;
+    }
+    const res = exec(['/bin/zsh', self.replace(/kc\.js$/, 'sync.sh'), '--pull', mode]);
+    if (res.out.trim()) {
+      console.log(res.out.trim());
+    }
+    return res.code === 3 || res.code === 4 ? res.code : 0;
+  } catch (e) {
+    return 0;
+  }
+}
+
 /**
  * 업데이트 · 변경 내역 알림(update.sh --notice)을 표준 오류로 낸다. 네트워크를 기다리지 않고, 알릴 것이 없으면 아무것도 내지 않는다
+ * @param {boolean} pulled 방금 자동 받기를 했으면 true (그 결과에 동기화 알림이 들어 있으므로 sync.sh --notice 는 건너뜀)
  */
-function notice() {
+function notice(pulled) {
   try {
     if (noticeOff()) {
       return;
     }
-    const self = ObjC.deepUnwrap($.NSProcessInfo.processInfo.arguments).find((a) => /(^|\/)kc\.js$/.test(a));
+    const self = selfPath();
     if (!self) {
       return;
     }
     // 업데이트 · 변경 내역, 그리고 동기화 결과(실패 · 승인 대기)
-    ['update.sh', 'sync.sh'].forEach((script) => {
+    (pulled ? ['update.sh'] : ['update.sh', 'sync.sh']).forEach((script) => {
       const out = exec(['/bin/zsh', self.replace(/kc\.js$/, script), '--notice']).out.trim();
       if (out) {
         console.log(out);
@@ -193,6 +222,37 @@ function parse(text) {
 }
 
 /**
+ * 키체인의 keyring/ (예전 접두어 포함) 항목을 이름 → 행으로 읽는다. PREFIXES 앞쪽 접두어가 우선
+ * @return {Object<string, {prefix: string, user: string, site: string, memo: string, line: string}>}
+ */
+function readRows() {
+  const rows = {};
+  parse(exec(['/usr/bin/security', 'dump-keychain']).out).forEach((it) => {
+    const svc = it.svce || '';
+    const prefix = PREFIXES.find((p) => svc.startsWith(p));
+    if (!prefix) {
+      return;
+    }
+    const name = svc.slice(prefix.length);
+    // 나눠 저장한 조각(<NAME>~2 …)은 본 항목에 딸린 것이라 목록에 넣지 않음
+    if (name.includes('~')) {
+      return;
+    }
+    if (rows[name] && PREFIXES.indexOf(rows[name].prefix) <= PREFIXES.indexOf(prefix)) {
+      return;
+    }
+    rows[name] = {
+      prefix,
+      user: it.acct || '',
+      site: it.gena || '',
+      memo: it.icmt || '',
+      line: [name, it.acct || '', it.gena || '', it.icmt || ''].join('\t'),
+    };
+  });
+  return rows;
+}
+
+/**
  * 명령을 처리한다
  * @param {string[]} argv 명령 인자
  * @return {string} 출력할 문자열
@@ -216,35 +276,23 @@ function main(argv) {
         $.exit(2);
       }
     }
-    // 이름 → 행. PREFIXES 앞쪽 접두어가 우선
-    const rows = {};
-    parse(exec(['/usr/bin/security', 'dump-keychain']).out).forEach((it) => {
-      const svc = it.svce || '';
-      const prefix = PREFIXES.find((p) => svc.startsWith(p));
-      if (!prefix) {
-        return;
-      }
-      const name = svc.slice(prefix.length);
-      // 나눠 저장한 조각(<NAME>~2 …)은 본 항목에 딸린 것이라 목록에 넣지 않음
-      if (name.includes('~')) {
-        return;
-      }
-      if (rows[name] && PREFIXES.indexOf(rows[name].prefix) <= PREFIXES.indexOf(prefix)) {
-        return;
-      }
-      rows[name] = {
-        prefix,
-        user: it.acct || '',
-        site: it.gena || '',
-        memo: it.icmt || '',
-        line: [name, it.acct || '', it.gena || '', it.icmt || ''].join('\t'),
-      };
-    });
+    // 자동 받기: 다른 PC 가 올린 항목을 목록 전에 받음
+    let pulled = argv[0] === 'list' ? pull('list') : 0;
+    let rows = readRows();
     if (argv[0] === 'legacy') {
       return Object.keys(rows).filter((n) => rows[n].prefix !== PREFIX).sort().map((n) => `${n}\t${rows[n].prefix}${n}`).join('\n');
     }
-    const names = Object.keys(rows).sort().filter((n) => listMatches(Object.assign({ name: n }, rows[n]), site, match));
-    notice();
+    const filter = () => Object.keys(rows).sort().filter((n) => listMatches(Object.assign({ name: n }, rows[n]), site, match));
+    let names = filter();
+    // 찾는 항목이 없으면 바로 받아 한 번 더 거름 (방금 받았으면 하지 않음)
+    if ((site || match) && !names.length && !pulled) {
+      pulled = pull('miss');
+      if (pulled === 3) {
+        rows = readRows();
+        names = filter();
+      }
+    }
+    notice(pulled !== 0);
     if (!noticeOff()) {
       expiryNotes(names.map((n) => ({ name: n, memo: rows[n].memo }))).forEach((l) => console.log(l));
     }

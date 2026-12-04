@@ -1,0 +1,293 @@
+'use strict';
+// 리눅스판 공통: 경로 · 설정 파일 · 명령 실행 · 이름 규칙 · 목록 거르기 · 만료 알림 · 토큰 종류 알아내기.
+// 규칙은 macOS(kc.js · prompt.js) · Windows(kc.ps1) 와 같다
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const { spawnSync } = require('child_process');
+
+const PREFIX = 'keyring/';
+const NAME_RE = /^[A-Z0-9_]+$/;
+
+function home() {
+  return process.env.HOME || os.homedir();
+}
+
+/** 설정 폴더 (macOS 와 같은 위치) */
+function confDir() {
+  return path.join(process.env.XDG_CONFIG_HOME || path.join(home(), '.config'), 'agent-keyring');
+}
+
+/** 파일 저장소 · 임시 폴더 위치 */
+function dataDir() {
+  return path.join(process.env.XDG_DATA_HOME || path.join(home(), '.local', 'share'), 'agent-keyring');
+}
+
+function ensureDir(dir, mode = 0o700) {
+  fs.mkdirSync(dir, { recursive: true, mode });
+  try {
+    fs.chmodSync(dir, mode);
+  } catch (e) {
+    // 다른 사용자 소유면 그대로
+  }
+  return dir;
+}
+
+function readConfig() {
+  try {
+    return JSON.parse(fs.readFileSync(path.join(confDir(), 'config.json'), 'utf8'));
+  } catch (e) {
+    return {};
+  }
+}
+
+/** 설정 파일을 원자적으로(임시 파일 → 이름 바꾸기) 쓴다 */
+function writeConfig(c) {
+  writeFileAtomic(path.join(ensureDir(confDir()), 'config.json'), JSON.stringify(c, null, 2) + '\n', 0o600);
+}
+
+function writeFileAtomic(file, data, mode = 0o600) {
+  const tmp = `${file}.${process.pid}.tmp`;
+  fs.writeFileSync(tmp, data, { mode });
+  fs.renameSync(tmp, file);
+}
+
+/**
+ * 명령을 실행해 결과를 돌려준다. input 은 표준 입력으로 넘긴다(값 · 비밀 키를 인자에 넣지 않기 위함)
+ * @return {{out: string, err: string, code: number}}
+ */
+function run(cmd, args, input, opts = {}) {
+  const r = spawnSync(cmd, args, Object.assign({
+    input: input === undefined ? '' : input,
+    encoding: 'utf8',
+    maxBuffer: 64 * 1024 * 1024,
+    stdio: ['pipe', 'pipe', 'pipe'],
+  }, opts));
+  return { out: r.stdout || '', err: r.stderr || (r.error ? r.error.message : ''), code: r.status === null ? (r.error ? 127 : 1) : r.status };
+}
+
+/** PATH 에서 실행 파일을 찾는다 */
+function which(cmd) {
+  for (const dir of (process.env.PATH || '').split(':')) {
+    if (!dir) {
+      continue;
+    }
+    const p = path.join(dir, cmd);
+    try {
+      fs.accessSync(p, fs.constants.X_OK);
+      if (fs.statSync(p).isFile()) {
+        return p;
+      }
+    } catch (e) {
+      // 다음 폴더
+    }
+  }
+  return '';
+}
+
+function isTermux() {
+  return !!process.env.TERMUX_VERSION || /com\.termux/.test(process.env.PREFIX || '');
+}
+
+function nowIso() {
+  return new Date().toISOString().replace(/\.\d+Z$/, 'Z');
+}
+
+/** 제목(keyring/NAME, 예전 접두어 aisecrets/ · env/ 포함) 또는 이름에서 NAME 만 */
+function nameOf(title) {
+  return String(title || '').replace(/^(keyring|aisecrets|env)\//, '');
+}
+
+/** UTF-8 바이트 수 */
+function byteLen(s) {
+  return Buffer.byteLength(String(s || ''), 'utf8');
+}
+
+/** 글자 수(코드 포인트). Windows 메모 256자 한도와 맞춤 */
+function charLen(s) {
+  return Array.from(String(s || '')).length;
+}
+
+/**
+ * 저장할 칸 확인. 문제가 있으면 까닭 문자열, 없으면 ''
+ * 칸 한도는 macOS · Windows 와 같다(메모 256자, 웹사이트 256바이트). 사용자 이름 · 웹사이트 · 메모에는 줄바꿈을 넣지 않는다
+ */
+function checkItem(name, item) {
+  if (!NAME_RE.test(name)) {
+    return `제목 규칙에 맞지 않음: keyring/${name} (keyring/ 뒤 영문 대문자 · 숫자 · _)`;
+  }
+  if (!item.user || !item.pw) {
+    return '사용자 이름 · 암호가 비어 있어 저장하지 않음';
+  }
+  if ([item.user, item.site, item.memo].some((v) => /[\r\n]/.test(v || ''))) {
+    return '사용자 이름 · 웹사이트 · 메모에 줄바꿈이 있어 저장하지 않음';
+  }
+  if (charLen(item.memo) > 256) {
+    return `메모가 256자를 넘어 저장하지 않음 (${charLen(item.memo)}자)`;
+  }
+  if (byteLen(item.site) > 256) {
+    return '웹사이트가 256바이트를 넘어 저장하지 않음';
+  }
+  return '';
+}
+
+/** 웹사이트 값에서 호스트만 소문자로 (kc.js siteHost 와 같은 규칙) */
+function siteHost(site) {
+  let s = String(site || '').trim().toLowerCase();
+  const i = s.indexOf('://');
+  if (i >= 0) {
+    s = s.slice(i + 3);
+  }
+  s = s.split(/[/?#]/)[0];
+  s = s.slice(s.lastIndexOf('@') + 1);
+  return s.replace(/:\d*$/, '').replace(/^\[|\]$/g, '').replace(/\.$/, '');
+}
+
+/** 목록 거르기 (kc.js listMatches 와 같은 규칙) */
+function listMatches(it, site, match) {
+  if (site) {
+    const q = siteHost(site);
+    const h = siteHost(it.site);
+    if (!q || !h) {
+      return false;
+    }
+    const sub = (a, b) => a.endsWith('.' + b) && b.includes('.');
+    if (!(q === h || sub(q, h) || sub(h, q))) {
+      return false;
+    }
+  }
+  if (match) {
+    const w = match.toLowerCase();
+    if (![it.name, it.user, it.site, it.memo].some((f) => String(f || '').toLowerCase().includes(w))) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/** 메모의 만료일 알림 (kc.js expiryNotes 와 같은 규칙) */
+function expiryNotes(items, today) {
+  const t = today || new Date();
+  const base = Date.UTC(t.getFullYear(), t.getMonth(), t.getDate());
+  const out = [];
+  items.slice().sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0)).forEach((it) => {
+    const m = /만료\s*[:：]?\s*(\d{4})-(\d{2})-(\d{2})/.exec(it.memo || '');
+    if (!m) {
+      return;
+    }
+    const y = Number(m[1]);
+    const mo = Number(m[2]);
+    const d = Number(m[3]);
+    const when = new Date(Date.UTC(y, mo - 1, d));
+    if (when.getUTCFullYear() !== y || when.getUTCMonth() !== mo - 1 || when.getUTCDate() !== d) {
+      return;
+    }
+    const left = Math.round((when.getTime() - base) / 86400000);
+    const ymd = `${m[1]}-${m[2]}-${m[3]}`;
+    if (left < 0) {
+      out.push(`[agent-keyring 알림] 만료 지남: ${it.name} (${ymd}). 새 값으로 저장하거나 지우기를 권함`);
+    } else if (left <= 7) {
+      out.push(`[agent-keyring 알림] 만료 임박: ${it.name} (${ymd}, ${left}일 남음)`);
+    }
+  });
+  return out;
+}
+
+// 붙여 넣은 토큰의 앞부분으로 종류를 알아낸다 (prompt.js TOKEN_KINDS 와 같음)
+const TOKEN_KINDS = [
+  { re: /^github_pat_/, kind: 'GitHub fine-grained 토큰', site: 'https://github.com', auth: 'Bearer' },
+  { re: /^gh[pousr]_/, kind: 'GitHub 토큰', site: 'https://github.com', auth: 'Bearer' },
+  { re: /^glpat-/, kind: 'GitLab 액세스 토큰', site: 'https://gitlab.com', auth: 'Bearer' },
+  { re: /^xox[abp]-/, kind: 'Slack 토큰', site: 'https://slack.com', auth: 'Bearer' },
+  { re: /^sk-ant-/, kind: 'Anthropic API 키', site: 'https://api.anthropic.com', auth: 'x-api-key 헤더' },
+  { re: /^sk-proj-/, kind: 'OpenAI API 키', site: 'https://api.openai.com', auth: 'Bearer' },
+  { re: /^ATATT/, kind: 'Atlassian API 토큰', site: '', auth: 'Basic, 사용자 이름은 Atlassian 이메일' },
+  { re: /^npm_/, kind: 'npm 액세스 토큰', site: 'https://registry.npmjs.org', auth: 'Bearer' },
+  { re: /^pypi-/, kind: 'PyPI API 토큰', site: 'https://upload.pypi.org', auth: '사용자 이름 __token__', user: '__token__' },
+  { re: /^eyJ[\w-]*\.[\w-]*\.[\w-]*$/, kind: 'JWT 토큰', site: '', auth: 'Bearer' },
+];
+
+/** 암호 칸의 값을 살펴 빈 칸 제안값과 알릴 점 (prompt.js inspectSecret 와 같은 규칙). 값 자체는 돌려주지 않는다 */
+function inspectSecret(pw, user, site, memo) {
+  const r = { user, site, memo, notes: [], warnings: [] };
+  if (!pw) {
+    return r;
+  }
+  const k = TOKEN_KINDS.find((t) => t.re.test(pw));
+  if (k) {
+    const filled = [];
+    if (!site && k.site) {
+      r.site = k.site;
+      filled.push('웹사이트');
+    }
+    if (!memo) {
+      r.memo = `${k.kind}. 인증: ${k.auth}`;
+      filled.push('메모');
+    }
+    if (!user && k.user) {
+      r.user = k.user;
+      filled.push('사용자 이름');
+    }
+    r.notes.push(`토큰 종류: ${k.kind}${filled.length ? `. ${filled.join(', ')} 칸을 채웠음` : ''}`);
+  }
+  if (/^https?:\/\//i.test(pw)) {
+    r.warnings.push('암호 칸에 URL 이 들어 있음');
+  }
+  if (/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(pw)) {
+    r.warnings.push('암호 칸에 이메일 주소가 들어 있음');
+  }
+  if (pw !== pw.trim()) {
+    r.warnings.push('암호 앞뒤에 공백이 있음');
+  }
+  if (user && pw === user) {
+    r.warnings.push('암호가 사용자 이름과 같음');
+  }
+  if (/^(AKIA|ASIA)[A-Z0-9]{16}$/.test(pw)) {
+    r.warnings.push('AWS 액세스 키 ID 로 보임. 키 ID 는 사용자 이름 칸, 비밀 액세스 키는 암호 칸에 넣음');
+  }
+  if (/-----BEGIN [A-Z0-9 ]+-----/.test(pw)) {
+    r.warnings.push('키 · 인증서로 보임. 줄바꿈이 사라졌을 수 있으므로 base64 한 줄로 바꿔 저장');
+  }
+  return r;
+}
+
+/** 셸 명령 문자열에 넣을 작은따옴표 인용 */
+function shq(s) {
+  return `'${String(s).replace(/'/g, `'\\''`)}'`;
+}
+
+/** 잠금 폴더를 잡는다. waitSec 동안 못 잡으면 false */
+function lock(dir, waitSec) {
+  for (let i = 0; i <= waitSec; i++) {
+    try {
+      fs.mkdirSync(dir);
+      return true;
+    } catch (e) {
+      if (e.code !== 'EEXIST') {
+        throw e;
+      }
+      if (i === waitSec) {
+        return false;
+      }
+      sleep(1000);
+    }
+  }
+  return false;
+}
+
+function unlock(dir) {
+  try {
+    fs.rmdirSync(dir);
+  } catch (e) {
+    // 이미 없음
+  }
+}
+
+function sleep(ms) {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+}
+
+module.exports = {
+  PREFIX, NAME_RE, home, confDir, dataDir, ensureDir, readConfig, writeConfig, writeFileAtomic, run, which, isTermux,
+  nowIso, nameOf, byteLen, charLen, checkItem, siteHost, listMatches, expiryNotes, inspectSecret, shq, lock, unlock, sleep,
+};

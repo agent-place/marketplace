@@ -9,6 +9,10 @@
 #   --approve · --remove 는 여러 번 · 쉼표로 여럿 줄 수 있다. 사용자가 PC 정보를 보고 확인한 뒤에만 쓴다
 #       sync.sh --notice                  목록(kc.js list)이 부른다. 마지막 동기화 결과에서 알릴 것(실패 · 승인 대기)을
 #                                          [agent-keyring 알림] 줄로 낸다. 동기화는 시작하지 않음
+#       sync.sh --pull list|miss          자동 받기. 목록(list) · 찾는 항목이 없을 때(miss: 거른 목록이 비었음 · with-keyring.sh 의 없는 항목)
+#                                          부른다. 자동 동기화가 켜져 있고, 진행 중인 동기화가 없고, 마지막 동기화(또는 받기 시작)가
+#                                          list 는 KS_PULL_EVERY 분(기본 1440, 하루), miss 는 KS_PULL_MISS 분(기본 60)보다 오래됐으면 동기화하고 KS_PULL_WAIT 초(기본 15)까지 기다린다.
+#                                          "== 자동 받기 ==" 아래에 결과를 낸다. 종료 코드: 0 받지 않음(출력 없음) · 3 끝남 · 4 시간 안에 끝나지 않아 뒤에서 계속
 #   (시험용 환경 변수 KS_SYNC_FILTER 는 sync.js 로 넘어감)
 # 동기화할 때 이 PC 의 age 키가 없거나 예전 형식이면 새로 만든다(deps.zsh ks_ensure_age_key). 새 PC 면 공개 키를 올려 승인 대기로 끝난다
 # 출력: 항목별 처리 요약. 값은 출력하지 않는다. 같은 내용을 설정 폴더의 last-sync.log 에 남기고 끝에
@@ -56,6 +60,46 @@ if [[ ${1:-} == --notice ]]; then
     fi
   fi
   exit 0
+fi
+
+# --pull: 자동 받기. kc.ps1 의 Invoke-KsAutoPull 과 같은 규칙
+if [[ ${1:-} == --pull ]]; then
+  mode=${2:-list}
+  [[ -r $conf ]] || exit 0
+  cfg=$(<"$conf")
+  method=$(json_get "$cfg" sync.method)
+  [[ -n $method && $method != none ]] || exit 0
+  [[ $(json_get "$cfg" sync.autoPush) == false ]] && exit 0
+  [[ -d $conf_dir/sync.lock ]] && exit 0
+  zmodload zsh/datetime
+  zmodload -F zsh/stat b:zstat
+  every=$(( ${KS_PULL_EVERY:-1440} * 60 ))
+  [[ $mode == miss ]] && every=$(( ${KS_PULL_MISS:-60} * 60 ))
+  started=$conf_dir/last-sync.started
+  for f in $sync_log $started; do
+    if [[ -e $f ]]; then
+      mt=$(zstat +mtime -- "$f" 2> /dev/null) || mt=0
+      (( EPOCHSECONDS - mt < every )) && exit 0
+    fi
+  done
+  : > "$started"
+  out=$conf_dir/pull.out
+  rm -f "$out" "$out.done"
+  # 뒤에서 동기화(기록은 평소처럼 last-sync.log). 출력은 파일로만 보내 부른 쪽(목록)이 끝나기를 기다리지 않게 한다
+  ( zsh "${0:A}" < /dev/null > "$out" 2>&1; print $? > "$out.done" ) < /dev/null > /dev/null 2>&1 &!
+  wait_s=${KS_PULL_WAIT:-15}
+  for (( i = 0; i < wait_s * 5; i++ )); do
+    [[ -e $out.done ]] && break
+    sleep 0.2
+  done
+  print '== 자동 받기 =='
+  if [[ -e $out.done ]]; then
+    cat "$out"
+    rm -f "$out" "$out.done"
+    exit 3
+  fi
+  print -r -- "${wait_s}초 안에 끝나지 않아 뒤에서 계속함 (결과는 다음 목록 때 알림)"
+  exit 4
 fi
 
 # 결과를 last-sync.log 에 남김. 자기 자신을 한 번 더 실행해 출력을 화면과 기록에 함께 보낸다

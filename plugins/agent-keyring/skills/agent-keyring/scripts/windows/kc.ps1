@@ -9,6 +9,8 @@
 #   powershell -File kc.ps1 list             이름 · 사용자 이름 · 웹사이트 · 메모를 탭으로 구분해 출력 (암호 제외)
 #                                            알릴 것(업데이트 · 변경 내역)이 있으면 update.ps1 -Notice 의 출력을 덧붙인다 (KS_NOTICE=0 이면 하지 않음)
 #                                            동기화 결과(실패 · 승인 대기) 알림은 Invoke-KsSyncNotice
+#                                            자동 받기: 목록 전에 Invoke-KsAutoPull list (마지막 동기화가 하루보다 오래됐으면 받고 15초까지 기다림),
+#                                            거른 목록이 비면 Invoke-KsAutoPull miss(1시간에 한 번까지)로 받아 한 번 더 거른다. 결과는 "== 자동 받기 ==" 아래
 #                                            메모의 만료일이 지났거나 7일 안이면 [agent-keyring 알림] 만료 줄도 덧붙인다
 #   powershell -File kc.ps1 list [-Site 주소] [-Match 단어]
 #                                            거른 목록. -Site: 웹사이트 호스트가 같거나 한쪽이 다른 쪽의 하위 도메인,
@@ -492,6 +494,12 @@ function Get-KsEnvPairs([string[]]$Names) {
     foreach ($spec in (Resolve-KsNames $Names)) {
         $n = $spec.Name
         $item = Get-KsItem $n -WithPassword:($spec.Fields -contains 'PW')
+        if (-not $item -and $env:KS_NOTICE -ne '0') {
+            # 없으면 자동 받기(다른 PC 가 막 올렸을 수 있음) 뒤 한 번 더 찾음. 받기 결과는 표준 오류로(export-env 의 출력은 eval 용)
+            $pulled = 0
+            try { $pulled = Invoke-KsAutoPull 'miss' -ToError } catch { }
+            if ($pulled -eq 3) { $item = Get-KsItem $n -WithPassword:($spec.Fields -contains 'PW') }
+        }
         if (-not $item) { throw "없음: keyring/$n" }
         foreach ($f in $spec.Fields) {
             $v = switch ($f) { 'USER' { $item.User } 'PW' { $item.Password } 'URL' { $item.Site } 'MEMO' { $item.Memo } }
@@ -605,6 +613,61 @@ function Invoke-KsAutoSync {
     try { [Console]::OutputEncoding = [Text.Encoding]::UTF8 } catch { }
     & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'sync.ps1') 2>&1 | ForEach-Object { "$_" }
     $global:LASTEXITCODE = 0
+}
+
+# 자동 받기. macOS sync.sh --pull 과 같은 규칙. list 는 목록 전, miss 는 찾는 항목이 없을 때(거른 목록이 빔 · with-keyring 의 없는 항목) 부른다
+#   자동 동기화가 켜져 있고, 진행 중인 동기화가 없고, 마지막 동기화(또는 받기 시작)가 list 는 KS_PULL_EVERY 분(기본 1440, 하루), miss 는 KS_PULL_MISS 분(기본 60)보다
+#   오래됐으면 sync.ps1 을 숨은 창으로 띄우고 KS_PULL_WAIT 초(기본 15)까지 기다린다. "== 자동 받기 ==" 아래에 결과를 낸다(-ToError 면 표준 오류로)
+#   숨은 창은 부른 쪽의 출력 파이프를 물려받지 않게(Start-Process 리디렉션 없이) 띄우고, 결과는 그 창이 파일에 쓴다
+#   반환: 0 받지 않음(출력 없음) · 3 끝남 · 4 시간 안에 끝나지 않아 뒤에서 계속
+function Invoke-KsAutoPull([string]$Mode = 'list', [switch]$ToError) {
+    $confDir = Get-KsConfDir
+    $confFile = Join-Path $confDir 'config.json'
+    if (-not (Test-Path -LiteralPath $confFile)) { return 0 }
+    try { $c = Get-Content -LiteralPath $confFile -Raw -Encoding UTF8 | ConvertFrom-Json } catch { return 0 }
+    if (-not $c.sync -or -not $c.sync.method -or $c.sync.method -eq 'none' -or $c.sync.autoPush -eq $false) { return 0 }
+    $lock = Join-Path $confDir 'sync.lock'
+    if (Test-Path -LiteralPath $lock) {
+        # 진행 중인 동기화가 잠금 파일을 열어 두고 있으면 열리지 않음
+        try { ([IO.File]::Open($lock, 'Open', 'ReadWrite', 'None')).Close() } catch { return 0 }
+    }
+    $every = 60 * $(if ($Mode -eq 'miss') { if ($env:KS_PULL_MISS) { [int]$env:KS_PULL_MISS } else { 60 } } else { if ($env:KS_PULL_EVERY) { [int]$env:KS_PULL_EVERY } else { 1440 } })
+    $log = Join-Path $confDir 'last-sync.log'
+    $started = Join-Path $confDir 'last-sync.started'
+    $limit = (Get-Date).AddSeconds(-$every)
+    foreach ($f in @($log, $started)) {
+        if ((Test-Path -LiteralPath $f) -and (Get-Item -LiteralPath $f).LastWriteTime -gt $limit) { return 0 }
+    }
+    [IO.File]::WriteAllText($started, '')
+    $out = Join-Path $confDir 'pull.out'
+    $done = "$out.done"
+    Remove-Item -LiteralPath $out, $done -Force -ErrorAction SilentlyContinue
+    $q = { param($s) "'" + ($s -replace "'", "''") + "'" }
+    $sync = Join-Path $PSScriptRoot 'sync.ps1'
+    $cmd = "[Console]::OutputEncoding = [Text.Encoding]::UTF8; " +
+        "`$o = @(& powershell.exe -NoProfile -ExecutionPolicy Bypass -File $(& $q $sync) 2>&1 | ForEach-Object { `"`$_`" }); " +
+        "`$code = `$LASTEXITCODE; " +
+        "[IO.File]::WriteAllLines($(& $q $out), [string[]]`$o, (New-Object Text.UTF8Encoding(`$false))); " +
+        "[IO.File]::WriteAllText($(& $q $done), [string]`$code)"
+    $enc = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($cmd))
+    Start-Process powershell.exe -WindowStyle Hidden -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', $enc | Out-Null
+    $wait = if ($env:KS_PULL_WAIT) { [int]$env:KS_PULL_WAIT } else { 15 }
+    $deadline = (Get-Date).AddSeconds($wait)
+    while (-not (Test-Path -LiteralPath $done) -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 200 }
+    $lines = New-Object Collections.Generic.List[string]
+    $lines.Add('== 자동 받기 ==')
+    $code = 4
+    if (Test-Path -LiteralPath $done) {
+        if (Test-Path -LiteralPath $out) { foreach ($l in [IO.File]::ReadAllLines($out, [Text.Encoding]::UTF8)) { $lines.Add($l) } }
+        Remove-Item -LiteralPath $out, $done -Force -ErrorAction SilentlyContinue
+        $code = 3
+    } else {
+        $lines.Add("${wait}초 안에 끝나지 않아 뒤에서 계속함 (결과는 다음 목록 때 알림)")
+    }
+    $w = if ($ToError) { [Console]::Error } else { [Console]::Out }
+    foreach ($l in $lines) { $w.WriteLine($l) }
+    $w.Flush()
+    return $code
 }
 
 # 목록(list)이 부른다. macOS sync.sh --notice 와 같은 규칙. 동기화는 시작하지 않는다
@@ -766,12 +829,22 @@ switch ($Command) {
     'list' {
         if (-not $ListMatch -and $Name) { $ListMatch = $Name }
         $filtered = [bool]($ListSite -or $ListMatch)
+        $notice = $env:KS_NOTICE -ne '0'
+        # 자동 받기: 다른 PC 가 올린 항목을 목록 전에 받음
+        $pulled = 0
+        if ($notice) { try { $pulled = Invoke-KsAutoPull 'list' } catch { } }
         $items = @(Get-KsList | Where-Object { -not $filtered -or (Test-KsListMatch $_ $ListSite $ListMatch) })
+        # 찾는 항목이 없으면 바로 받아 한 번 더 거름 (방금 받았으면 하지 않음)
+        if ($notice -and $filtered -and -not $items.Count -and -not $pulled) {
+            try { $pulled = Invoke-KsAutoPull 'miss' } catch { }
+            if ($pulled -eq 3) { $items = @(Get-KsList | Where-Object { Test-KsListMatch $_ $ListSite $ListMatch }) }
+        }
         $items | ForEach-Object { "$($_.Name)`t$($_.User)`t$($_.Site)`t$($_.Memo)" }
         # 알릴 것(업데이트 · 변경 내역 · 만료일)이 있으면 덧붙임. 네트워크를 기다리지 않고, 없으면 아무것도 내지 않는다
-        if ($env:KS_NOTICE -ne '0') {
+        # 방금 받았으면 그 결과에 동기화 알림이 들어 있으므로 Invoke-KsSyncNotice 는 건너뜀
+        if ($notice) {
             try { & (Join-Path $PSScriptRoot 'update.ps1') -Notice } catch { }
-            try { Invoke-KsSyncNotice } catch { }
+            if (-not $pulled) { try { Invoke-KsSyncNotice } catch { } }
             Get-KsExpiryNotes $items
         }
         if ($filtered -and -not $items.Count) { exit 1 }

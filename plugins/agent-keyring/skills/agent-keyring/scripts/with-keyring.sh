@@ -9,6 +9,7 @@
 #   with-keyring.sh GITHUB:PW sh -c 'curl -H "Authorization: Bearer $GITHUB_PW" https://api.github.com/user'
 #   변수를 인자 안에서 쓰려면 sh -c 로 감싼다 (바깥 셸이 먼저 풀지 않게 작은따옴표)
 # 종료 코드는 실행한 명령의 종료 코드. 없는 항목 · 규칙에 맞지 않는 이름 · 모르는 칸이면 명령을 실행하지 않고 종료 코드 44
+# 항목이 없으면 자동 받기(sync.sh --pull miss)를 한 번 하고 다시 찾는다(자동 동기화가 켜져 있고 마지막 동기화 · 받기가 1시간보다 오래됐을 때)
 set -u
 dir=${0:A:h}
 if (( $# < 2 )); then
@@ -34,7 +35,13 @@ for spec in $specs; do
   for f in $fields; do
     [[ $f == (USER|PW|URL|MEMO) ]] || { print -u2 "모르는 칸: $f (USER · PW · URL · MEMO)"; exit 44; }
   done
-  svc=$(osascript -l JavaScript "$dir/kc.js" svc "$name" 2> /dev/null) || { print -u2 "없음: keyring/$name"; exit 44; }
+  svc=$(osascript -l JavaScript "$dir/kc.js" svc "$name" 2> /dev/null)
+  if (( $? )); then
+    # 없으면 자동 받기(다른 PC 가 막 올렸을 수 있음) 뒤 한 번 더 찾음. 받기 결과는 표준 오류로
+    zsh "$dir/sync.sh" --pull miss >&2
+    (( $? == 3 )) && svc=$(osascript -l JavaScript "$dir/kc.js" svc "$name" 2> /dev/null)
+    [[ -n $svc ]] || { print -u2 "없음: keyring/$name"; exit 44; }
+  fi
   # 사용자 이름은 암호를 찾을 때 계정으로도 쓰므로 USER · PW 중 하나라도 고르면 읽음
   user=
   if (( ${fields[(I)USER]} || ${fields[(I)PW]} )); then

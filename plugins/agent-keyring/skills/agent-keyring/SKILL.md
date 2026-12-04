@@ -1,6 +1,6 @@
 ---
 name: agent-keyring
-description: 에이전트 키링. 로그인 자동화(터미널 DB 접속 · API 호출 · git, 브라우저 아이디 · 암호 칸, 앱 로그인)에서 그 도구 · 에이전트의 기본 인증(브라우저 암호 관리자 자동 채우기 · 로그인된 세션 · SSO · gh auth · git 자격 증명 · SSH 키 등)이 없거나 실패했을 때, 또는 사용자가 키링을 쓰라고 할 때 아이디 · 암호 · 토큰을 대화에 드러내지 않고 꺼내 쓴다. 또 그 값을 OS 저장소(macOS 키체인 · Windows 자격 증명 관리자)에 저장 · 조회 · 이름 변경 · 삭제 · PC 간 동기화하고, .env · .netrc 등 평문 파일의 비밀 값을 저장소로 옮길 때. "에이전트 키링", "키링", "키링에 저장해줘", "토큰 저장해줘", "키링 목록", "비밀 값 지워줘", ".env 비밀 값 옮겨줘", 다른 인증 방법으로 로그인이 안 되는 Jira · GitHub · DB · 사내 시스템 작업 포함
+description: 에이전트 키링. 로그인 자동화(터미널 DB 접속 · API 호출 · git, 브라우저 아이디 · 암호 칸, 앱 로그인)에서 그 도구 · 에이전트의 기본 인증(브라우저 암호 관리자 자동 채우기 · 로그인된 세션 · SSO · gh auth · git 자격 증명 · SSH 키 등)이 없거나 실패했을 때, 또는 사용자가 키링을 쓰라고 할 때 아이디 · 암호 · 토큰을 대화에 드러내지 않고 꺼내 쓴다. 또 그 값을 OS 저장소(macOS 키체인 · Windows 자격 증명 관리자 · 리눅스 Secret Service)에 저장 · 조회 · 이름 변경 · 삭제 · PC 간 동기화하고, .env · .netrc 등 평문 파일의 비밀 값을 저장소로 옮길 때. "에이전트 키링", "키링", "키링에 저장해줘", "토큰 저장해줘", "키링 목록", "비밀 값 지워줘", ".env 비밀 값 옮겨줘", 다른 인증 방법으로 로그인이 안 되는 Jira · GitHub · DB · 사내 시스템 작업 포함
 ---
 
 # agent-keyring (에이전트 키링)
@@ -28,10 +28,11 @@ description: 에이전트 키링. 로그인 자동화(터미널 DB 접속 · API
 비밀 값이 필요한 명령을 실행할 때만, 그 작업에 필요한 항목만 저장소에서 읽어 그 명령 하나에 환경 변수로 넣는다(아래 사용 절). 명령이 끝나면 사라진다.
 
 이 문서는 Claude Code · Codex · Antigravity · Gemini CLI 등 셸 명령을 실행할 수 있는 에이전트가 함께 쓴다.
-스크립트는 이 스킬 폴더(이 SKILL.md 가 있는 폴더. Claude Code 는 스킬을 불러올 때 Base directory 로 알려 줌)의 `scripts/` 에 있다 (아래 `$D`).
-macOS 는 `scripts/`, Windows 는 `scripts/windows/` 를 쓴다. 설치 방식(플러그인 · 스킬 설치 · 수동 복사)과 버전마다 경로가 다르므로 고정 경로를 쓰지 않는다.
-OS 는 POSIX 셸(bash · zsh)에서 `uname` 으로 가른다(`Darwin` = macOS, `MINGW*` · `MSYS*` = Windows Git Bash).
-명령을 PowerShell 로만 실행할 수 있으면(Windows 에 Git for Windows 가 없을 때 등) Windows 로 보고 `scripts/windows/` 를 쓴다.
+스크립트는 이 스킬 폴더(이 SKILL.md 가 있는 폴더, Claude Code 의 Base directory)의 `scripts/` 에 있다 (아래 `$D`).
+설치 방식 · 버전마다 경로가 다르므로 고정 경로를 쓰지 않는다. OS 는 POSIX 셸에서 `uname` 으로 가른다.
+- `Darwin`: macOS, `scripts/`
+- `MINGW*` · `MSYS*`: Windows Git Bash, `scripts/windows/`. PowerShell 로만 실행할 수 있어도 Windows 로 본다
+- `Linux`(Termux 포함): `node $D/linux/keyring.js <명령>`. 명령 · 출력은 macOS 와 같다. 먼저 `references/linux.md` 를 읽는다
 
 Windows 의 PowerShell 스크립트는 `powershell.exe -NoProfile -ExecutionPolicy Bypass -File <스크립트>` 로 실행한다 (아래 `$PS`).
 
@@ -49,7 +50,7 @@ Windows 의 PowerShell 스크립트는 `powershell.exe -NoProfile -ExecutionPoli
 `keyring/<NAME>` 항목은 등록 없이 이름만으로 명령에 넣을 수 있다. 서비스마다 따로 설정하지 않는다.
 - 넣으면 생기는 변수: `<NAME>_USER` = 사용자 이름, `<NAME>_PW` = 암호, `<NAME>_URL` = 웹사이트, `<NAME>_MEMO` = 메모 (웹사이트 · 메모는 있을 때만)
 - 예: `keyring/JIRA` → `JIRA_USER` · `JIRA_PW`, `keyring/DEV_MEMBER_DB` → `DEV_MEMBER_DB_USER` · `DEV_MEMBER_DB_PW` · `DEV_MEMBER_DB_URL`
-- 셸 시작 때 등록하지 않는다. 2.1.x 이하가 `~/.zshrc` · PowerShell 프로필에 넣은 로드 줄은 2.2.0 에서 아무것도 하지 않는다. 지우는 방법은 `references/maintenance.md` 의 "예전 셸 로드 줄 정리"
+- 셸 시작 때 등록하지 않는다. 2.1.x 이하가 `~/.zshrc` · PowerShell 프로필에 넣은 로드 줄은 아무것도 하지 않는다(정리: `references/maintenance.md`)
 
 값(암호)은 출력 · 파일 저장 · 로그 · 대화에 남기지 않는다. 확인이 필요하면 길이나 종료 코드만 본다.
 
@@ -227,4 +228,4 @@ $PS $D/windows/kc.ps1 rename JIRA JIRA_CLOUD    # Windows
 $D/delete.sh NAME                               # macOS
 $PS $D/windows/kc.ps1 delete NAME               # Windows
 ```
-자동 동기화를 켜면 저장 · 이름 변경 · 삭제가 동기화까지 마친다(timeout 180000 이상, 삭제도 전파). 출력 끝 `== 자동 동기화 ==` 아래 결과는 `references/sync.md` 출력 규칙대로 알리고, "승인 대기:" 줄이 있으면 바로 사용자에게 승인을 묻는다.
+자동 동기화를 켜면 저장 · 이름 변경 · 삭제가 동기화까지 마치고, 목록 · `with-keyring` 은 다른 PC 의 새 항목을 먼저 받는다(timeout 180000 이상). `== 자동 동기화 ==` · `== 자동 받기 ==` 아래 결과는 `references/sync.md` 출력 규칙대로 알리고, "승인 대기:" 줄이 있으면 바로 사용자에게 승인을 묻는다.
