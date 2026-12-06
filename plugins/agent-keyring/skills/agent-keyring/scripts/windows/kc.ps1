@@ -9,19 +9,24 @@
 #   powershell -File kc.ps1 list             이름 · 사용자 이름 · 웹사이트 · 메모를 탭으로 구분해 출력 (암호 제외)
 #                                            알릴 것(업데이트 · 변경 내역)이 있으면 update.ps1 -Notice 의 출력을 덧붙인다 (KS_NOTICE=0 이면 하지 않음)
 #                                            동기화 결과(실패 · 승인 대기) 알림은 Invoke-KsSyncNotice
-#                                            자동 받기: 목록 전에 Invoke-KsAutoPull list (마지막 동기화가 하루보다 오래됐으면 받고 15초까지 기다림),
-#                                            거른 목록이 비면 Invoke-KsAutoPull miss(1시간에 한 번까지)로 받아 한 번 더 거른다. 결과는 "== 자동 받기 ==" 아래
+#                                            자동 받기: 목록 전에 Invoke-KsAutoPull list (마지막 동기화가 하루보다 오래됐으면 받고 15초까지 기다림).
+#                                            거른 목록은 이 PC 에서 먼저 찾아, 있으면 받기를 기다리지 않고 뒤에서 돌리고(-NoWait),
+#                                            없으면 list(하루) · miss(1시간) 주기로 받기를 기다려 한 번 더 거른다. 결과는 "== 자동 받기 ==" 아래
 #                                            메모의 만료일이 지났거나 7일 안이면 [agent-keyring 알림] 만료 줄도 덧붙인다
 #   powershell -File kc.ps1 list [-Site 주소] [-Match 단어]
 #                                            거른 목록. -Site: 웹사이트 호스트가 같거나 한쪽이 다른 쪽의 하위 도메인,
 #                                            -Match: 이름 · 사용자 이름 · 웹사이트 · 메모에 든 글자(대소문자 무시). 맞는 항목이 없으면 종료 코드 1
 #                                            (list 단어 = list -Match 단어. 만료 알림은 거른 항목만)
+#   powershell -File kc.ps1 list -Site 주소 -Match 단어 -Any [-Save keyring/NAME [-SaveUser U] [-SaveSite S] [-SaveMemo M]]
+#                                            한 번에 찾기. -Any: 웹사이트나 글자 중 하나만 맞아도 됨.
+#                                            -Save: 맞는 항목이 없으면 같은 프로세스에서 save.ps1 입력창을 띄움(종료 코드 0 저장 · 1 취소)
 #   powershell -File kc.ps1 get NAME FIELD   속성 하나 출력 (FIELD: user | site | memo). 항목이 없으면 종료 코드 44
 #   powershell -File kc.ps1 rename OLD NEW   이름만 변경. 새 이름이 있으면 종료 코드 1
 #   powershell -File kc.ps1 delete NAME      삭제(예전 접두어에 남은 같은 이름도). 항목이 없으면 종료 코드 44
 #   powershell -File kc.ps1 migrate [-DryRun] 예전 접두어 항목을 keyring/ 로 옮김. 옮기지 못한 항목이 있으면 종료 코드 1
 # -Site · -Match 는 별칭. 이 파일을 점 소싱하면 param 변수가 부른 쪽 변수를 덮으므로(save.ps1 의 $Site 등) 겹치지 않는 이름을 쓴다
-param([string]$Command, [string]$Name, [string]$Arg, [switch]$DryRun, [Alias('Site')][string]$ListSite, [Alias('Match')][string]$ListMatch)
+param([string]$Command, [string]$Name, [string]$Arg, [switch]$DryRun, [Alias('Site')][string]$ListSite, [Alias('Match')][string]$ListMatch,
+    [Alias('Any')][switch]$ListAny, [Alias('Save')][string]$SaveTitle, [string]$SaveUser = '', [string]$SaveSite = '', [string]$SaveMemo = '')
 
 # 2.0.0 이하의 KsCred(UTF-16 저장)가 같은 세션에 올라와 있어도 섞이지 않게 이름을 바꿈
 if (-not ('KsCred2' -as [type])) {
@@ -619,8 +624,9 @@ function Invoke-KsAutoSync {
 #   자동 동기화가 켜져 있고, 진행 중인 동기화가 없고, 마지막 동기화(또는 받기 시작)가 list 는 KS_PULL_EVERY 분(기본 1440, 하루), miss 는 KS_PULL_MISS 분(기본 60)보다
 #   오래됐으면 sync.ps1 을 숨은 창으로 띄우고 KS_PULL_WAIT 초(기본 15)까지 기다린다. "== 자동 받기 ==" 아래에 결과를 낸다(-ToError 면 표준 오류로)
 #   숨은 창은 부른 쪽의 출력 파이프를 물려받지 않게(Start-Process 리디렉션 없이) 띄우고, 결과는 그 창이 파일에 쓴다
+#   -NoWait: 기다리지 않고 뒤에서 받는다(거른 목록에 찾는 항목이 이미 있을 때. 결과는 다음 목록 때 알림)
 #   반환: 0 받지 않음(출력 없음) · 3 끝남 · 4 시간 안에 끝나지 않아 뒤에서 계속
-function Invoke-KsAutoPull([string]$Mode = 'list', [switch]$ToError) {
+function Invoke-KsAutoPull([string]$Mode = 'list', [switch]$ToError, [switch]$NoWait) {
     $confDir = Get-KsConfDir
     $confFile = Join-Path $confDir 'config.json'
     if (-not (Test-Path -LiteralPath $confFile)) { return 0 }
@@ -651,7 +657,7 @@ function Invoke-KsAutoPull([string]$Mode = 'list', [switch]$ToError) {
         "[IO.File]::WriteAllText($(& $q $done), [string]`$code)"
     $enc = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($cmd))
     Start-Process powershell.exe -WindowStyle Hidden -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', $enc | Out-Null
-    $wait = if ($env:KS_PULL_WAIT) { [int]$env:KS_PULL_WAIT } else { 15 }
+    $wait = if ($NoWait) { 0 } elseif ($env:KS_PULL_WAIT) { [int]$env:KS_PULL_WAIT } else { 15 }
     $deadline = (Get-Date).AddSeconds($wait)
     while (-not (Test-Path -LiteralPath $done) -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 200 }
     $lines = New-Object Collections.Generic.List[string]
@@ -661,6 +667,8 @@ function Invoke-KsAutoPull([string]$Mode = 'list', [switch]$ToError) {
         if (Test-Path -LiteralPath $out) { foreach ($l in [IO.File]::ReadAllLines($out, [Text.Encoding]::UTF8)) { $lines.Add($l) } }
         Remove-Item -LiteralPath $out, $done -Force -ErrorAction SilentlyContinue
         $code = 3
+    } elseif ($NoWait) {
+        $lines.Add('뒤에서 받는 중 (결과는 다음 목록 때 알림)')
     } else {
         $lines.Add("${wait}초 안에 끝나지 않아 뒤에서 계속함 (결과는 다음 목록 때 알림)")
     }
@@ -801,7 +809,11 @@ function Get-KsSiteHost([string]$Site) {
 # 목록 거르기. macOS kc.js 의 listMatches 와 같은 규칙
 #   $Site: 호스트가 같거나 한쪽이 다른 쪽의 하위 도메인(짧은 쪽에 점이 있을 때만. "net" 같은 최상위 도메인만으로는 맞지 않음)
 #   $Match: 이름 · 사용자 이름 · 웹사이트 · 메모 중 하나에 든 글자(대소문자 무시). 둘 다 주면 둘 다 맞아야 함
-function Test-KsListMatch($Item, [string]$Site, [string]$Match) {
+#   $Any: 둘 다 주었을 때 하나만 맞아도 됨(웹사이트로도 이름으로도 한 번에 찾기)
+function Test-KsListMatch($Item, [string]$Site, [string]$Match, [switch]$Any) {
+    if ($Any -and $Site -and $Match) {
+        return (Test-KsListMatch $Item $Site '') -or (Test-KsListMatch $Item '' $Match)
+    }
     if ($Site) {
         $q = Get-KsSiteHost $Site
         $h = Get-KsSiteHost $Item.Site
@@ -830,14 +842,23 @@ switch ($Command) {
         if (-not $ListMatch -and $Name) { $ListMatch = $Name }
         $filtered = [bool]($ListSite -or $ListMatch)
         $notice = $env:KS_NOTICE -ne '0'
-        # 자동 받기: 다른 PC 가 올린 항목을 목록 전에 받음
+        $read = { @(Get-KsList | Where-Object { -not $filtered -or (Test-KsListMatch $_ $ListSite $ListMatch -Any:$ListAny) }) }
         $pulled = 0
-        if ($notice) { try { $pulled = Invoke-KsAutoPull 'list' } catch { } }
-        $items = @(Get-KsList | Where-Object { -not $filtered -or (Test-KsListMatch $_ $ListSite $ListMatch) })
-        # 찾는 항목이 없으면 바로 받아 한 번 더 거름 (방금 받았으면 하지 않음)
-        if ($notice -and $filtered -and -not $items.Count -and -not $pulled) {
-            try { $pulled = Invoke-KsAutoPull 'miss' } catch { }
-            if ($pulled -eq 3) { $items = @(Get-KsList | Where-Object { Test-KsListMatch $_ $ListSite $ListMatch }) }
+        $items = @()
+        if ($filtered) {
+            # 거른 목록은 이 PC 에서 먼저 찾는다. 있으면 받기(하루 주기)를 기다리지 않고 뒤에서 돌린다
+            $items = & $read
+            if ($notice -and $items.Count) { try { $pulled = Invoke-KsAutoPull 'list' -NoWait } catch { } }
+            # 없으면 받기를 기다려 한 번 더 거름. 하루 주기가 안 됐으면 1시간 주기(miss)로
+            if ($notice -and -not $items.Count) {
+                try { $pulled = Invoke-KsAutoPull 'list' } catch { }
+                if (-not $pulled) { try { $pulled = Invoke-KsAutoPull 'miss' } catch { } }
+                if ($pulled -eq 3) { $items = & $read }
+            }
+        } else {
+            # 자동 받기: 다른 PC 가 올린 항목을 목록 전에 받음
+            if ($notice) { try { $pulled = Invoke-KsAutoPull 'list' } catch { } }
+            $items = & $read
         }
         $items | ForEach-Object { "$($_.Name)`t$($_.User)`t$($_.Site)`t$($_.Memo)" }
         # 알릴 것(업데이트 · 변경 내역 · 만료일)이 있으면 덧붙임. 네트워크를 기다리지 않고, 없으면 아무것도 내지 않는다
@@ -847,7 +868,15 @@ switch ($Command) {
             if (-not $pulled) { try { Invoke-KsSyncNotice } catch { } }
             Get-KsExpiryNotes $items
         }
-        if ($filtered -and -not $items.Count) { exit 1 }
+        if ($filtered -and -not $items.Count) {
+            # -Save: 찾는 항목이 없으면 같은 프로세스에서 저장 입력창을 띄움(PowerShell 을 새로 띄우지 않음). 종료 코드는 save.ps1 의 것(0 저장 · 1 취소)
+            if ($SaveTitle) {
+                '== 찾는 항목이 없어 저장 창을 띄움 =='
+                & (Join-Path $PSScriptRoot 'save.ps1') $SaveTitle $SaveUser $SaveSite $SaveMemo
+                exit $LASTEXITCODE
+            }
+            exit 1
+        }
     }
     'get' {
         $item = Get-KsItem $Name
@@ -883,7 +912,7 @@ switch ($Command) {
         if (-not ($ok -is [bool] -and $ok)) { exit 1 }
     }
     default {
-        Write-Error '사용: kc.ps1 list [-Site 주소] [-Match 단어] | get NAME user|site|memo | rename OLD NEW | delete NAME | migrate [-DryRun]'
+        Write-Error '사용: kc.ps1 list [-Site 주소] [-Match 단어] [-Any] [-Save keyring/NAME -SaveUser U -SaveSite S -SaveMemo M] | get NAME user|site|memo | rename OLD NEW | delete NAME | migrate [-DryRun]'
         exit 2
     }
 }

@@ -195,3 +195,5 @@ $saved = Get-KsItem $name -WithPassword
 "암호 길이: $($saved.Password.Length)"
 $saved.Password = $null
 Invoke-KsAutoSync
+# 저장됨. kc.ps1 list -Save 가 같은 프로세스에서 부를 때 자동 동기화의 종료 코드가 남지 않게 0 으로 끝냄
+exit 0

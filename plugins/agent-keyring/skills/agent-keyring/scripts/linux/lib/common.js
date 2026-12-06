@@ -143,8 +143,11 @@ function siteHost(site) {
   return s.replace(/:\d*$/, '').replace(/^\[|\]$/g, '').replace(/\.$/, '');
 }
 
-/** 목록 거르기 (kc.js listMatches 와 같은 규칙) */
-function listMatches(it, site, match) {
+/** 목록 거르기 (kc.js listMatches 와 같은 규칙). any 면 site · match 중 하나만 맞아도 된다 */
+function listMatches(it, site, match, any) {
+  if (any && site && match) {
+    return listMatches(it, site, '') || listMatches(it, '', match);
+  }
   if (site) {
     const q = siteHost(site);
     const h = siteHost(it.site);

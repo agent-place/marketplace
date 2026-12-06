@@ -98,7 +98,12 @@ if [[ ${1:-} == --pull ]]; then
     rm -f "$out" "$out.done"
     exit 3
   fi
-  print -r -- "${wait_s}초 안에 끝나지 않아 뒤에서 계속함 (결과는 다음 목록 때 알림)"
+  if (( wait_s == 0 )); then
+    # KS_PULL_WAIT=0: 찾는 항목이 이미 있어 기다리지 않음(kc.js list 의 거른 목록)
+    print -r -- '뒤에서 받는 중 (결과는 다음 목록 때 알림)'
+  else
+    print -r -- "${wait_s}초 안에 끝나지 않아 뒤에서 계속함 (결과는 다음 목록 때 알림)"
+  fi
   exit 4
 fi
 

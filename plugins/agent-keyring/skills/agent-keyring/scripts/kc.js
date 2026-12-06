@@ -4,14 +4,16 @@
 //   osascript -l JavaScript kc.js list               이름 · 사용자 이름 · 웹사이트 · 메모를 탭으로 구분해 출력
 //                                                    알릴 것(업데이트 · 변경 내역)이 있으면 update.sh --notice 의 출력을 표준 오류로 덧붙인다
 //                                                    동기화 결과(실패 · 승인 대기) 알림은 sync.sh --notice
-//                                                    자동 받기: 목록 전에 sync.sh --pull list (마지막 동기화가 하루보다 오래됐으면 받고 15초까지 기다림),
-//                                                    거른 목록이 비면 sync.sh --pull miss(1시간에 한 번까지)로 받아 한 번 더 거른다. 결과는 표준 오류 "== 자동 받기 ==" 아래
+//                                                    자동 받기: 목록 전에 sync.sh --pull list (마지막 동기화가 하루보다 오래됐으면 받고 15초까지 기다림).
+//                                                    거른 목록은 이 PC 에서 먼저 찾아, 있으면 받기를 기다리지 않고 뒤에서 돌리고(KS_PULL_WAIT=0),
+//                                                    없으면 list(하루) · miss(1시간) 주기로 받기를 기다려 한 번 더 거른다. 결과는 표준 오류 "== 자동 받기 ==" 아래
 //                                                    메모의 만료일이 지났거나 7일 안이면 [agent-keyring 알림] 만료 줄도 표준 오류로 덧붙인다
 //                                                    (KS_NOTICE=0 이면 하지 않음. 이름만 쓰는 내부 호출용)
 //   osascript -l JavaScript kc.js list [--site 주소] [--match 단어]
 //                                                    거른 목록. --site: 웹사이트 호스트가 같거나 한쪽이 다른 쪽의 하위 도메인,
 //                                                    --match: 이름 · 사용자 이름 · 웹사이트 · 메모에 든 글자(대소문자 무시). 맞는 항목이 없으면 종료 코드 1
 //                                                    (list 단어 = list --match 단어. 만료 알림은 거른 항목만)
+//                                                    --any: 웹사이트나 글자 중 하나만 맞아도 됨(한 번에 찾기)
 //   osascript -l JavaScript kc.js get NAME FIELD     한 항목의 속성 하나 출력 (FIELD: user | site | memo). 항목이 없으면 종료 코드 44
 //   osascript -l JavaScript kc.js svc NAME           그 항목이 실제로 저장된 서비스 이름(keyring/NAME, 없으면 예전 접두어). 없으면 종료 코드 44
 //   osascript -l JavaScript kc.js legacy             아직 예전 접두어로만 있는 항목. 이름 · 서비스 이름을 탭으로 구분(옮길 대상)
@@ -98,13 +100,17 @@ function siteHost(site) {
 /**
  * 목록 거르기. windows/kc.ps1 의 Test-KsListMatch 와 같은 규칙
  * site: 호스트가 같거나 한쪽이 다른 쪽의 하위 도메인(짧은 쪽에 점이 있을 때만). match: 이름 · 사용자 이름 · 웹사이트 · 메모 중 하나에 든 글자(대소문자 무시).
- * 둘 다 주면 둘 다 맞아야 한다
+ * 둘 다 주면 둘 다 맞아야 한다. any 면 하나만 맞아도 된다(웹사이트로도 이름으로도 한 번에 찾기)
  * @param {{name: string, user: string, site: string, memo: string}} it
  * @param {string} site
  * @param {string} match
+ * @param {boolean} [any]
  * @return {boolean}
  */
-function listMatches(it, site, match) {
+function listMatches(it, site, match, any) {
+  if (any && site && match) {
+    return listMatches(it, site, '') || listMatches(it, '', match);
+  }
   if (site) {
     const q = siteHost(site);
     const h = siteHost(it.site);
@@ -143,15 +149,17 @@ function selfPath() {
 /**
  * 자동 받기(sync.sh --pull). 결과를 표준 오류로 낸다. KS_NOTICE=0 이면 하지 않는다
  * @param {string} mode list | miss
+ * @param {boolean} [noWait] 기다리지 않고 뒤에서 받는다(거른 목록에 찾는 항목이 이미 있을 때)
  * @return {number} 0 받지 않음 · 3 끝남 · 4 뒤에서 계속
  */
-function pull(mode) {
+function pull(mode, noWait) {
   try {
     const self = selfPath();
     if (noticeOff() || !self) {
       return 0;
     }
-    const res = exec(['/bin/zsh', self.replace(/kc\.js$/, 'sync.sh'), '--pull', mode]);
+    const sync = ['/bin/zsh', self.replace(/kc\.js$/, 'sync.sh'), '--pull', mode];
+    const res = exec(noWait ? ['/usr/bin/env', 'KS_PULL_WAIT=0'].concat(sync) : sync);
     if (res.out.trim()) {
       console.log(res.out.trim());
     }
@@ -258,12 +266,15 @@ function readRows() {
  * @return {string} 출력할 문자열
  */
 function main(argv) {
-  const usage = '사용: kc.js list [--site 주소] [--match 단어] | kc.js get NAME user|site|memo | kc.js svc NAME | kc.js legacy';
+  const usage = '사용: kc.js list [--site 주소] [--match 단어] [--any] | kc.js get NAME user|site|memo | kc.js svc NAME | kc.js legacy';
   if (argv[0] === 'list' || argv[0] === 'legacy') {
     let site = '';
     let match = '';
+    let any = false;
     for (let i = 1; argv[0] === 'list' && i < argv.length; i++) {
-      if ((argv[i] === '--site' || argv[i] === '--match') && i + 1 < argv.length) {
+      if (argv[i] === '--any') {
+        any = true;
+      } else if ((argv[i] === '--site' || argv[i] === '--match') && i + 1 < argv.length) {
         if (argv[i] === '--site') {
           site = argv[++i];
         } else {
@@ -276,17 +287,21 @@ function main(argv) {
         $.exit(2);
       }
     }
-    // 자동 받기: 다른 PC 가 올린 항목을 목록 전에 받음
-    let pulled = argv[0] === 'list' ? pull('list') : 0;
+    const filtered = Boolean(site || match);
+    // 자동 받기: 다른 PC 가 올린 항목을 목록 전에 받음. 거른 목록은 이 PC 에서 먼저 찾는다
+    let pulled = argv[0] === 'list' && !filtered ? pull('list') : 0;
     let rows = readRows();
     if (argv[0] === 'legacy') {
       return Object.keys(rows).filter((n) => rows[n].prefix !== PREFIX).sort().map((n) => `${n}\t${rows[n].prefix}${n}`).join('\n');
     }
-    const filter = () => Object.keys(rows).sort().filter((n) => listMatches(Object.assign({ name: n }, rows[n]), site, match));
+    const filter = () => Object.keys(rows).sort().filter((n) => listMatches(Object.assign({ name: n }, rows[n]), site, match, any));
     let names = filter();
-    // 찾는 항목이 없으면 바로 받아 한 번 더 거름 (방금 받았으면 하지 않음)
-    if ((site || match) && !names.length && !pulled) {
-      pulled = pull('miss');
+    if (filtered && names.length) {
+      // 찾는 항목이 있으면 받기(하루 주기)를 기다리지 않고 뒤에서 돌림
+      pulled = pull('list', true);
+    } else if (filtered) {
+      // 없으면 받기를 기다려 한 번 더 거름. 하루 주기가 안 됐으면 1시간 주기(miss)로
+      pulled = pull('list') || pull('miss');
       if (pulled === 3) {
         rows = readRows();
         names = filter();

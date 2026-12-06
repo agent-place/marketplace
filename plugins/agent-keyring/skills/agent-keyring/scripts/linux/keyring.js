@@ -2,9 +2,11 @@
 'use strict';
 // agent-keyring 리눅스판 (데스크톱 리눅스 · 화면 없는 서버 · Android Termux). node 18 이상, 외부 모듈 없음.
 // 명령은 macOS 스크립트와 같은 이름 · 같은 출력이다. 비밀 값은 출력 · 인자 · 로그에 남기지 않는다
-//   list [--site 주소] [--match 단어] [단어]   이름 · 사용자 이름 · 웹사이트 · 메모(탭 구분). 알림은 표준 오류
+//   list [--site 주소] [--match 단어] [--any] [단어]   이름 · 사용자 이름 · 웹사이트 · 메모(탭 구분). 알림은 표준 오류
+//                                               --any: 웹사이트나 글자 중 하나만 맞아도 됨(한 번에 찾기)
 //                                               자동 받기: 목록 전에(마지막 동기화가 하루보다 오래됐으면) · 거른 목록이 비면(1시간에 한 번까지) 동기화하고
-//                                               15초까지 기다려 결과를 표준 오류 "== 자동 받기 ==" 아래에 낸다(autoPull). with 도 없는 항목이면 같게
+//                                               15초까지 기다려 결과를 표준 오류 "== 자동 받기 ==" 아래에 낸다(autoPull). with 도 없는 항목이면 같게.
+//                                               거른 목록에 찾는 항목이 이미 있으면 기다리지 않고 뒤에서 받는다
 //   get NAME user|site|memo                    속성 하나. 없으면 종료 코드 44
 //   save [keyring/NAME] [사용자 이름] [웹사이트] [메모]
 //                                               입력창(TUI)을 사용자가 보는 터미널에 띄워 받는다(lib/launch.js).
@@ -51,8 +53,11 @@ function selfCommand(args) {
 async function cmdList(args) {
   let site = '';
   let match = '';
+  let any = false;
   for (let i = 0; i < args.length; i++) {
-    if ((args[i] === '--site' || args[i] === '--match') && i + 1 < args.length) {
+    if (args[i] === '--any') {
+      any = true;
+    } else if ((args[i] === '--site' || args[i] === '--match') && i + 1 < args.length) {
       if (args[i] === '--site') {
         site = args[++i];
       } else {
@@ -61,20 +66,30 @@ async function cmdList(args) {
     } else if (!args[i].startsWith('-') && !match) {
       match = args[i];
     } else {
-      out('사용: keyring.js list [--site 주소] [--match 단어]');
+      out('사용: keyring.js list [--site 주소] [--match 단어] [--any]');
       return 2;
     }
   }
   const notice = process.env.KS_NOTICE !== '0';
-  // 자동 받기: 다른 PC 가 올린 항목을 목록 전에 받음
-  let pulled = notice ? await autoPull('list') : 0;
-  const read = () => openStore().list().filter((r) => C.listMatches(r, site, match));
-  let rows = read();
-  // 찾는 항목이 없으면 바로 받아 한 번 더 거름 (방금 받았으면 하지 않음)
-  if (notice && (site || match) && !rows.length && !pulled) {
-    pulled = await autoPull('miss');
-    if (pulled === 3) {
-      rows = read();
+  const filtered = Boolean(site || match);
+  const read = () => openStore().list().filter((r) => C.listMatches(r, site, match, any));
+  let pulled = 0;
+  let rows;
+  if (!filtered) {
+    // 자동 받기: 다른 PC 가 올린 항목을 목록 전에 받음
+    pulled = notice ? await autoPull('list') : 0;
+    rows = read();
+  } else {
+    // 거른 목록은 이 PC 에서 먼저 찾는다. 있으면 받기(하루 주기)를 기다리지 않고 뒤에서 돌린다
+    rows = read();
+    if (notice && rows.length) {
+      pulled = await autoPull('list', true);
+    } else if (notice) {
+      // 없으면 받기를 기다려 한 번 더 거름. 하루 주기가 안 됐으면 1시간 주기(miss)로
+      pulled = (await autoPull('list')) || (await autoPull('miss'));
+      if (pulled === 3) {
+        rows = read();
+      }
     }
   }
   if (notice) {
@@ -649,9 +664,10 @@ async function cmdSync(args) {
  * 자동 동기화가 켜져 있고, 진행 중인 동기화가 없고, 마지막 동기화(또는 받기 시작)가 list 는 KS_PULL_EVERY 분(기본 1440, 하루), miss 는 KS_PULL_MISS 분(기본 60)보다
  * 오래됐으면 동기화를 따로 떠 있는 프로세스로 시작하고 KS_PULL_WAIT 초(기본 15)까지 기다린다. 결과는 표준 오류 "== 자동 받기 ==" 아래.
  * 시간 안에 끝나지 않으면 그 프로세스는 뒤에서 계속한다(출력은 파일로만 보내 부른 쪽의 출력 파이프를 붙잡지 않음)
+ * noWait 면 기다리지 않고 뒤에서 받는다(거른 목록에 찾는 항목이 이미 있을 때. 결과는 다음 목록 때 알림)
  * @return {Promise<number>} 0 받지 않음 · 3 끝남 · 4 뒤에서 계속
  */
-async function autoPull(mode) {
+async function autoPull(mode, noWait) {
   const s = C.readConfig().sync || {};
   if (!s.method || s.method === 'none' || s.autoPush === false) {
     return 0;
@@ -676,7 +692,7 @@ async function autoPull(mode) {
   const fd = fs.openSync(outFile, 'w', 0o600);
   const child = spawn(NODE, [SELF, 'sync'], { detached: true, stdio: ['ignore', fd, fd], env: process.env });
   fs.closeSync(fd);
-  const wait = Number(process.env.KS_PULL_WAIT || 15);
+  const wait = noWait ? 0 : Number(process.env.KS_PULL_WAIT || 15);
   const done = await new Promise((resolve) => {
     const t = setTimeout(() => resolve(false), wait * 1000);
     child.on('exit', () => {
@@ -691,7 +707,7 @@ async function autoPull(mode) {
   err('== 자동 받기 ==');
   if (!done) {
     child.unref();
-    err(`${wait}초 안에 끝나지 않아 뒤에서 계속함 (결과는 다음 목록 때 알림)`);
+    err(noWait ? '뒤에서 받는 중 (결과는 다음 목록 때 알림)' : `${wait}초 안에 끝나지 않아 뒤에서 계속함 (결과는 다음 목록 때 알림)`);
     return 4;
   }
   let text = '';

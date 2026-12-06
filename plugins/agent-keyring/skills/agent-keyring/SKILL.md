@@ -73,13 +73,18 @@ Windows 의 PowerShell 스크립트는 `powershell.exe -NoProfile -ExecutionPoli
 ```bash
 osascript -l JavaScript $D/kc.js list        # macOS
 $PS $D/windows/kc.ps1 list                   # Windows
-osascript -l JavaScript $D/kc.js list --site jira.example.com --match jira   # 거르기(macOS)
-$PS $D/windows/kc.ps1 list -Site jira.example.com -Match jira                # 거르기(Windows)
+osascript -l JavaScript $D/kc.js list --site jira.example.com --match jira --any   # 한 번에 찾기(macOS)
+$PS $D/windows/kc.ps1 list -Site jira.example.com -Match jira -Any                # 한 번에 찾기(Windows)
+node $D/linux/keyring.js list --site jira.example.com --match jira --any          # 한 번에 찾기(리눅스)
 ```
-- 항목을 고를 때는 거른 목록부터 본다(작업과 무관한 항목 정보를 대화에 들이지 않기 위해). 맞는 항목이 없으면 종료 코드 1 이고 다음 단계로 간다
-  1. 대상 주소를 알면 `--site`(호스트 · 하위 도메인)
-  2. 서비스 이름(`jira` · `github` 등)으로 `--match`(이름 · 사용자 이름 · 웹사이트 · 메모에 든 글자). 웹사이트 칸이 빈 항목은 이것으로만 찾힌다
-  3. 그래도 없으면 전체 목록
+- 항목을 고를 때는 거른 목록부터 본다(작업과 무관한 항목 정보를 대화에 들이지 않기 위해)
+- **목록은 한 번만 부른다.** 대상 주소(`--site`, 호스트 · 하위 도메인)와 서비스 이름(`--match`, 이름 · 사용자 이름 · 웹사이트 · 메모에 든 글자)을
+  함께 주고 `--any`(Windows `-Any`)를 붙인다. 둘 중 하나만 맞아도 나온다. 웹사이트 칸이 빈 항목도 `--match` 로 찾힌다.
+  주소와 이름을 나눠 두 번 부르지 않는다(부를 때마다 셸 시작 · 자동 받기 비용이 듦). 하나만 알면 그것만 준다
+  - `--any` 없이 둘 다 주면 둘 다 맞아야 한다(좁혀 찾기)
+- 맞는 항목이 없으면 종료 코드 1. 로그인 등 작업에 그 항목이 필요하면 다시 목록을 부르지 말고 "필요할 때 저장" 으로 간다.
+  주소도 이름도 모를 때만 전체 목록을 본다
+- 찾는 항목이 이 PC 에 있으면 자동 받기를 기다리지 않는다(뒤에서 받고 `뒤에서 받는 중` 줄만 붙음). 없을 때만 받기를 기다린 뒤 한 번 더 찾는다
 - 끝에 `[agent-keyring 알림]` 줄이 붙으면 위 "그 밖의 작업" 절을 따른다(macOS 는 표준 오류로 나옴). 항목 줄이 아니다
 - 메모의 `만료: YYYY-MM-DD` 가 지났거나 7일 안이면 `[agent-keyring 알림] 만료 지남: NAME` · `만료 임박: NAME` 줄이 붙는다.
   하던 작업을 마친 뒤 알린다. 만료가 지난 항목을 쓰려는 작업이면 쓰기 전에 알리고, 새 값은 같은 제목으로 입력창을 띄워 받는다
@@ -110,6 +115,16 @@ $PS $D/windows/kc.ps1 list -Site jira.example.com -Match jira                # �
   - 웹사이트: 지금 페이지 · API 의 `scheme://host` (경로 · 쿼리 제외). DB 는 `mysql://host:port/db` 처럼, git 은 원격 주소의 `https://host`
   - 사용자 이름: 화면 · 설정 파일 · 명령에 보이는 로그인 ID. 모르면 비운다
   - 메모: 메모 절 형식의 초안 (용도 · 인증 방식 · 대상 환경)
+- **찾기와 저장 창을 명령 하나로 한다.** 작업에 항목이 필요하면 처음부터 목록과 저장을 묶어 부른다. 있으면 목록만 나오고, 없으면 바로 창이 뜬다
+  ```bash
+  # Windows: 같은 PowerShell 프로세스에서 창을 띄움(-Save 제목, -SaveUser · -SaveSite · -SaveMemo 는 제안값)
+  $PS $D/windows/kc.ps1 list -Site jira.example.com -Match jira -Any -Save keyring/JIRA -SaveUser "" -SaveSite https://jira.example.com -SaveMemo "Jira Cloud API. 인증: Basic"
+  # macOS · 리눅스: 한 번의 Bash 호출로 이어 실행 (종료 코드 1 = 없음일 때만 저장 창)
+  osascript -l JavaScript $D/kc.js list --site jira.example.com --match jira --any || $D/save.sh keyring/JIRA "" https://jira.example.com "Jira Cloud API. 인증: Basic"
+  node $D/linux/keyring.js list --site jira.example.com --match jira --any || node $D/linux/keyring.js save keyring/JIRA "" https://jira.example.com "Jira Cloud API. 인증: Basic"
+  ```
+  - 출력에 `== 찾는 항목이 없어 저장 창을 띄움 ==`(Windows) 또는 저장 결과(`제목:` 줄)가 있으면 창을 띄운 것이다. 사용자가 입력할 때까지 기다리므로 timeout 300000
+  - 목록 줄이 나오면(종료 코드 0) 창 없이 그 항목을 쓴다
 - 저장되면(종료 코드 0) 하던 작업을 이어서 한다. 취소하면(종료 코드 1) 그 작업을 멈추고 알린다. 같은 작업에서 창을 다시 띄우지 않는다
 
 키링 값으로 했는데 로그인되지 않으면(401, 로그인 화면에 머묾, "아이디 또는 암호가 틀림") 값이 바뀐 것으로 본다.
@@ -153,7 +168,7 @@ $PS $D/windows/kc.ps1 list -Site jira.example.com -Match jira                # �
 명령이 끝나면 변수는 사라진다. 다음 명령에서 또 필요하면 다시 넣는다.
 
 **순서**
-1. 목록(거른 목록 먼저, 위 목록 절)을 보고 쓸 항목을 고른다. 메모의 제약을 먼저 확인한다(아래 메모 절)
+1. 목록(위 목록 절, 주소 · 이름을 함께 준 한 번의 호출. 필요하면 저장 창까지 묶음)을 보고 쓸 항목을 고른다. 메모의 제약을 먼저 확인한다(아래 메모 절)
 2. 그 명령에 필요한 칸만 고른다. 지정 형식 `NAME[:칸+칸]`, 여러 항목은 쉼표로 잇는다
    | 지정 | 넣는 변수 | 쓰는 경우 |
    |---|---|---|
