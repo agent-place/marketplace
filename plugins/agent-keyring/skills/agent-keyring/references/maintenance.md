@@ -5,6 +5,7 @@
 ## 업데이트
 **자동 확인은 따로 실행하지 않는다.** SKILL.md 의 목록 출력 끝에 알릴 것이 있을 때만 `[agent-keyring 알림]` 으로 시작하는 줄이 붙는다.
 - 알림이 있으면 하던 작업을 마친 뒤 사용자에게 짧게 전한다. 없으면 아무것도 하지 않는다. 사용자 동의 없이 적용하지 않는다
+- 새 버전 알림이면 설치 방법을 안내하지 말고 변경 내역을 2~3줄로 요약해 "지금 이 세션에서 업데이트할까요?" 라고 묻는다. 긍정 답이 오면 아래 적용 명령(`$D/update.sh`, Windows `$PS $D/windows/update.ps1`)을 실행하고 결과를 알린다. 거절하면 이 세션에서는 다시 묻지 않는다(새 버전 알림은 일주일에 한 번 다시 나올 수 있다)
 - 알림 내용: 지난번 뒤 바뀐 버전의 변경 내역(한 번), 새 버전 · 그 변경 내역(확인한 주에 한 번), 예전 셸 로드 줄(일주일에 한 번)
 - `만료 지남` · `만료 임박` 알림은 항목 메모의 만료일에서 나온다. SKILL.md 의 목록 절을 따른다
 - `동기화 실패` · `새 PC 승인 대기` · `이 PC 는 승인 대기 중` 알림은 마지막 동기화 결과에서 나온다. `references/sync.md` 의 "동기화" 를 따른다
@@ -19,7 +20,7 @@ $D/update.sh                           # macOS: 새 버전 적용
 $PS $D/windows/update.ps1 -Check       # Windows: 비교만
 $PS $D/windows/update.ps1              # Windows: 새 버전 적용
 ```
-- 출력 첫 줄의 `status`: `up-to-date`(최신) · `update-available`(새 버전 있음) · `updated`(적용함) · `plugin`(플러그인 설치라 안내만) · `unknown`(확인 실패)
+- 출력 첫 줄의 `status`: `up-to-date`(최신) · `update-available`(새 버전 있음) · `updated`(적용함) · `plugin`(자동으로 올리지 못해 안내만) · `unknown`(확인 실패)
 - `unknown` 이면 버전 확인 실패는 알리지 않고 하던 작업을 계속한다(아래 "이번에 적용된 변경 내역" 은 그래도 알린다)
 - 변경 내역: 첫 줄 뒤에 스킬 폴더의 `CHANGELOG.md` 에서 해당 버전 절을 골라 보여 준다. 사용자에게 요약해 전한다
   - `== 이번에 적용된 변경 내역 (<이전> → <현재>) ==`: 지난번 확인 뒤 버전이 바뀌었다(플러그인 자동 업데이트 포함).
@@ -30,7 +31,9 @@ $PS $D/windows/update.ps1              # Windows: 새 버전 적용
 - 버전별 변경 내역 전체는 스킬 폴더의 `CHANGELOG.md`. 새 버전을 낼 때 이 파일 맨 위에 절을 더한다
 - 수동 설치(`~/.claude/skills/agent-keyring` 등)는 GitHub 최신본으로 스킬 폴더를 바꾼다. 이전 버전은 스킬 폴더 밖
   (macOS `~/.cache/agent-keyring/backup/<버전>`, Windows `%LOCALAPPDATA%\agent-keyring\backup\<버전>`)에 둔다
-- 플러그인 설치(Claude Code `/plugin` · Codex `/plugins` · Antigravity `agy plugin`)는 파일을 바꾸지 않고, 출력에 나온 그 에이전트의 업데이트 방법을 안내한다
+- Claude Code 플러그인 설치는 적용 명령이 `claude plugin marketplace update <마켓플레이스>` 와 `claude plugin update agent-keyring@<마켓플레이스>` 를 실행해 올린다(플러그인 캐시의 파일은 직접 바꾸지 않음). 출력 `status=updated` 와 함께 Claude Code 를 다시 시작해야 적용된다는 것(지금 세션은 이전 버전)을 알린다. 이때 Claude Code 가 명령 실행 허용을 물을 수 있다
+  - `claude` 명령이 없거나 실패하면 `status=plugin` 과 사유, `/plugin` 에서 올리는 방법이 나온다. 그 안내를 전한다
+- Codex `/plugins` · Antigravity `agy plugin` 설치는 파일을 바꾸지 않고, 출력에 나온 그 에이전트의 업데이트 방법을 안내한다
 - Claude Code 플러그인 캐시에서 실행하면 목록 · 업데이트 확인 때 이 버전보다 낮은 버전 폴더를 지운다. 그 버전을 쓰는 프로세스(`.in_use`)가 살아 있거나 설치 정보가 가리키는 폴더는 남기고 다음에 다시 본다
 - Gemini CLI 의 `gemini skills install` 로 설치한 곳(`~/.gemini/skills/agent-keyring`)은 업데이트 명령이 따로 없으므로 수동 설치와 같이 스킬 폴더를 최신본으로 바꾼다
 - 설정 파일과 저장된 항목은 바뀌지 않는다. 적용 뒤에는 새 셸부터 반영된다

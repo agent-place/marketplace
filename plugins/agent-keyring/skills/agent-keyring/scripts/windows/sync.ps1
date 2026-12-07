@@ -8,6 +8,7 @@
 #   승인된 PC(approved)의 공개 키로만 암호화한다. 승인 규칙은 trust.ps1 (macOS sync.js 와 같음)
 #   base 의 id 가 원격 id 또는 history 에 있으면 이어진 것으로 보고 3방향 병합, 아니면(클라우드 미반영 · 동시 쓰기 · 충돌 사본) 안전 병합
 #   base 가 있는데 원격 파일이 없으면 멈춘다(받지 않은 파일을 "전부 삭제됨"으로 읽어 모든 PC 의 항목을 지우지 않게)
+#   동기화는 양자 내성 키만 쓴다. X25519 로만 암호화된 예전 형식 원격 파일 · base · 충돌 사본은 버리고 다시 만든다
 #   시험용 환경 변수 KS_SYNC_FILTER: 정규식에 맞는 이름만 다룸
 # 사용: powershell -NoProfile -ExecutionPolicy Bypass -File sync.ps1 [-Approve <키|이름>] [-Remove <키|이름>]
 #   -Approve: recipients.txt 에서 승인을 기다리는 새 PC 를 승인 (공개 키 전체 · 앞부분(age1 포함 10자 이상) · 기기 이름)
@@ -53,6 +54,8 @@ $tombstoneDays = 90
 $formatVersion = 2
 $historyMax = 100
 $remoteName = 'secrets.json.age'
+# 양자 내성 키(age1pq1…)로 암호화한 파일 헤더의 수신자 종류. age 1.3 기준
+$pqStanza = 'mlkem768x25519'
 
 function Stop-Sync([string]$Message) {
     "실패: $Message"
@@ -141,6 +144,18 @@ function Read-Bundle([string]$Path, [string]$Identity, [switch]$Soft) {
     }
 }
 
+# 양자 내성 키로는 읽을 수 없는 예전 형식(X25519 로만 암호화) age 파일이면 $true. 헤더의 수신자 줄('-> <종류> …')만 읽는다
+# age 는 양자 내성 수신자와 X25519 수신자를 한 파일에 섞지 않으므로 종류 하나로 가른다
+function Test-OldFormat([string]$Path) {
+    if (-not (Test-Path -LiteralPath $Path)) { return $false }
+    $types = @()
+    foreach ($line in [Text.Encoding]::GetEncoding(28591).GetString([IO.File]::ReadAllBytes($Path)).Split("`n")) {
+        if ($line.StartsWith('---')) { break }
+        if ($line.StartsWith('-> ')) { $types += $line.Split(' ')[1] }
+    }
+    return [bool]($types.Count -and $types -notcontains $pqStanza)
+}
+
 function Write-Bundle([string]$Path, [string[]]$Recipients, [string]$Plain) {
     $ageArgs = @('-e', '-o', $Path)
     foreach ($r in $Recipients) { $ageArgs += @('-r', $r) }
@@ -200,6 +215,26 @@ function Invoke-Merge([string]$Dir, [string]$NewBase) {
             '동기화 폴더 · 저장소를 확인한 뒤 다시 실행. 이 PC 항목으로 처음부터 다시 올리려면 설정 폴더의 sync-base.age 를 지운 뒤 동기화')
     }
 
+    # 예전 형식(X25519 로만 암호화) 파일은 양자 내성 키를 쓰는 어느 PC 도 읽을 수 없으므로 버리고 다시 만든다.
+    # 원격을 버리면 base 도 함께 버린다. base 만 남기면 빈 원격을 "모두 삭제됨"으로 읽어 이 PC 항목을 지운다.
+    # 버린 파일의 항목은 그 파일을 쓴 PC 의 자격 증명에 남아 있어, 그 PC 가 양자 내성 키로 바꾸고 승인받으면 다시 합쳐진다
+    $discarded = New-Object Collections.Generic.List[string]
+    if (Test-OldFormat $remoteFile) {
+        Remove-Item -LiteralPath $remoteFile -Force
+        Remove-Item -LiteralPath $NewBase -Force -ErrorAction SilentlyContinue
+        $discarded.Add("예전 형식(X25519) 원격 파일 버림: $remoteName. 이 PC 항목으로 양자 내성 키 암호화 파일을 다시 만듦")
+    } elseif (Test-OldFormat $NewBase) {
+        Remove-Item -LiteralPath $NewBase -Force
+        $discarded.Add('예전 형식(X25519) base 버림: 원격과 처음 동기화하듯 병합')
+    }
+    $oldCopies = @(Get-ChildItem -LiteralPath $Dir -File |
+        Where-Object { $_.Name -ne $remoteName -and $_.Name -match '^secrets\.json.+\.age$' -and (Test-OldFormat $_.FullName) } |
+        Sort-Object Name)
+    foreach ($f in $oldCopies) {
+        Remove-Item -LiteralPath $f.FullName -Force
+        $discarded.Add("예전 형식(X25519) 충돌 사본 버림: $($f.Name)")
+    }
+
     $now = (Get-Date).ToUniversalTime().ToString("yyyy-MM-dd'T'HH:mm:ss'Z'")
     $device = Get-KsDeviceInfo
     $self = [ordered]@{ key = $pub; name = $device.name; os = $device.os; added = $now }
@@ -209,6 +244,7 @@ function Invoke-Merge([string]$Dir, [string]$NewBase) {
     $recipientsText = if (Test-Path $recipientsFile) { [IO.File]::ReadAllText($recipientsFile, $utf8) } else { '' }
     $entries = Get-KsRecipients $recipientsText
     $log = New-Object Collections.Generic.List[string]
+    foreach ($d in $discarded) { $log.Add($d) }
     $addedRecipient = $false
     if (-not @($entries | Where-Object { $_.key -ceq $pub }).Count) {
         $recipientsText = Add-KsRecipientEntry $recipientsText $self
@@ -227,11 +263,6 @@ function Invoke-Merge([string]$Dir, [string]$NewBase) {
         $log.Add("승인 대기(이 PC): $(Format-KsDevice $selfEntry)")
         $log.Add('원격 항목을 아직 읽을 수 없음. 이미 쓰고 있는 PC 에서 이 PC 를 승인해야 한다("키링 동기화 승인" → sync --approve).')
         $log.Add('그 PC 가 승인하고 동기화하면 이 PC 도 읽도록 다시 암호화되니, 그 뒤 이 PC 에서 다시 동기화')
-        $others = @($entries | Where-Object { $_.key -cne $pub })
-        if ($others.Count -and -not @($others | Where-Object { "$($_.key)".StartsWith('age1pq1') }).Count) {
-            $log.Add('원격 파일은 예전 형식(X25519) 키로만 암호화돼 있어 이 PC(양자 내성 키)가 읽을 수 없음. 그 PC 에서 셋업을 다시 저장해 양자 내성 키로 바꾼 뒤 이 PC 를 승인하거나,')
-            $log.Add('원격 데이터를 버리려면 동기화 위치의 secrets.json.age · recipients.txt 를 지운 뒤 다시 동기화')
-        }
         if ($approveSel.Count -or $removeSel.Count) { $log.Add('승인 · 승인 취소는 승인된 PC 에서만 할 수 있어 하지 않음') }
         return @{ Ok = $false; Log = $log }
     }

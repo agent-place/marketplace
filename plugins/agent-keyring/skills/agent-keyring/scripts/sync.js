@@ -12,6 +12,7 @@
 //   revoked: {공개 키: 승인 취소 시각}
 //   base 의 id 가 원격 id 또는 history 에 있으면 이어진 것으로 보고 3방향 병합, 아니면(클라우드 미반영 · 동시 쓰기 · 충돌 사본) 안전 병합
 //   base 가 있는데 원격 파일이 없으면 멈춘다(받지 않은 파일을 "전부 삭제됨"으로 읽어 모든 PC 의 항목을 지우지 않게)
+//   동기화는 양자 내성 키만 쓴다. X25519 로만 암호화된 예전 형식 원격 파일 · base · 충돌 사본은 버리고 다시 만든다
 // 출력: 항목별 처리 요약. 종료 코드: 0 성공, 1 실패
 ObjC.import('Foundation');
 ObjC.import('stdlib');
@@ -31,6 +32,8 @@ const LINE_MAX = 4000;
 const REMOTE_NAME = 'secrets.json.age';
 // 클라우드 충돌 사본: 구글 드라이브 "secrets.json (1).age", iCloud "secrets.json 2.age" 등
 const COPY_PATTERN = /^secrets\.json.+\.age$/;
+// 양자 내성 키(age1pq1…)로 암호화한 파일 헤더의 수신자 종류. age 1.3 기준
+const PQ_STANZA = 'mlkem768x25519';
 const KEYCHAIN = (() => {
   const v = $.NSProcessInfo.processInfo.environment.objectForKey('KS_KEYCHAIN');
   return v.isNil() ? null : v.js;
@@ -168,16 +171,18 @@ function readLocal(filter) {
   return items;
 }
 
-/** 원격을 읽지 못할 때: 다른 PC 키가 모두 예전 형식(X25519)이면 그 까닭과 할 일 */
-function oldOnlyHint(entries, pub) {
-  const others = entries.filter((e) => e.key !== pub);
-  if (!others.length || others.some((e) => e.key.startsWith('age1pq1'))) {
-    return [];
+/**
+ * 양자 내성 키로는 읽을 수 없는 예전 형식(X25519 로만 암호화) age 파일인지. 헤더의 수신자 줄(`-> <종류> …`)만 읽는다.
+ * age 는 양자 내성 수신자와 X25519 수신자를 한 파일에 섞지 않으므로 종류 하나로 가른다
+ * @param {string} path age 파일
+ * @return {boolean} 파일이 있고 수신자 줄 중 양자 내성 종류(PQ_STANZA)가 하나도 없으면 true
+ */
+function oldFormat(path) {
+  if (!fileExists(path)) {
+    return false;
   }
-  return [
-    '원격 파일은 예전 형식(X25519) 키로만 암호화돼 있어 이 PC(양자 내성 키)가 읽을 수 없음. 그 PC 에서 셋업을 다시 저장해 양자 내성 키로 바꾼 뒤 이 PC 를 승인하거나,',
-    '원격 데이터를 버리려면 동기화 위치의 secrets.json.age · recipients.txt 를 지운 뒤 다시 동기화',
-  ];
+  const types = exec(['awk', '/^---/ { exit } /^-> / { print $2 }', path]).out.split('\n').filter((t) => t);
+  return types.length > 0 && types.indexOf(PQ_STANZA) < 0;
 }
 
 /** age 로 복호화한 JSON. 파일이 없으면 빈 묶음. 복호화하지 못하면 soft 일 때 null, 아니면 실패로 끝냄 */
@@ -682,6 +687,23 @@ function run(argv) {
     }
   }
 
+  // 예전 형식(X25519 로만 암호화) 파일은 양자 내성 키를 쓰는 어느 PC 도 읽을 수 없으므로 버리고 다시 만든다.
+  // 원격을 버리면 base 도 함께 버린다. base 만 남기면 빈 원격을 "모두 삭제됨"으로 읽어 이 PC 항목을 지운다.
+  // 버린 파일의 항목은 그 파일을 쓴 PC 의 키체인에 남아 있어, 그 PC 가 양자 내성 키로 바꾸고 승인받으면 다시 합쳐진다
+  const discarded = [];
+  if (oldFormat(remoteFile)) {
+    removeFile(remoteFile);
+    removeFile(baseFile);
+    discarded.push(`예전 형식(X25519) 원격 파일 버림: ${REMOTE_NAME}. 이 PC 항목으로 양자 내성 키 암호화 파일을 다시 만듦`);
+  } else if (oldFormat(baseFile)) {
+    removeFile(baseFile);
+    discarded.push('예전 형식(X25519) base 버림: 원격과 처음 동기화하듯 병합');
+  }
+  listDir(dir).filter((f) => f !== REMOTE_NAME && COPY_PATTERN.test(f) && oldFormat(`${dir}/${f}`)).sort().forEach((f) => {
+    removeFile(`${dir}/${f}`);
+    discarded.push(`예전 형식(X25519) 충돌 사본 버림: ${f}`);
+  });
+
   const now = new Date().toISOString().replace(/\.\d+Z$/, 'Z');
   const device = deviceInfo();
   const self = { key: pub, name: device.name, os: device.os, added: now };
@@ -703,14 +725,14 @@ function run(argv) {
   const remote = decrypt(remoteFile, identity, true);
   if (!remote) {
     // 이 PC 가 승인되기 전에 암호화된 파일. 덮어쓰면 다른 PC 의 항목을 잃으므로 공개 키만 올리고 멈춤
-    return [
+    return discarded.concat([
       addedRecipient ? `이 PC 공개 키를 recipients.txt 에 추가 (${pub})` : '이 PC 공개 키는 이미 recipients.txt 에 있음',
       `승인 대기(이 PC): ${describe(selfEntry)}`,
       '원격 항목을 아직 읽을 수 없음. 이미 쓰고 있는 PC 에서 이 PC 를 승인해야 한다("키링 동기화 승인" → sync --approve).',
       '그 PC 가 승인하고 동기화하면 이 PC 도 읽도록 다시 암호화되니, 그 뒤 이 PC 에서 다시 동기화',
-    ].concat(oldOnlyHint(entries, pub)).concat(approveSel.length || removeSel.length ? ['승인 · 승인 취소는 승인된 PC 에서만 할 수 있어 하지 않음'] : []).join('\n');
+    ]).concat(approveSel.length || removeSel.length ? ['승인 · 승인 취소는 승인된 PC 에서만 할 수 있어 하지 않음'] : []).join('\n');
   }
-  const log = [];
+  const log = discarded.slice();
 
   // 클라우드 충돌 사본을 원격에 합침. 읽을 수 없는 사본은 남겨 둠
   const copies = [];

@@ -12,7 +12,7 @@
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { spawn } = require('child_process');
+const { spawn, spawnSync } = require('child_process');
 const C = require('./common');
 
 const SKILL = path.resolve(__dirname, '..', '..', '..');
@@ -234,7 +234,7 @@ async function runUpdate(args, say, sayErr, self) {
     const o = applied ? [applied] : [];
     // 새 버전: GitHub 을 확인한 뒤 처음 한 번만 알림 (확인이 일주일에 한 번이므로 알림도 일주일에 한 번)
     if (latest && newer(current, latest) && last > notified) {
-      o.push(`== 새 버전 ${latest} 있음 (현재 ${current}). 적용은 사용자에게 물은 뒤 keyring.js update ==`);
+      o.push(`== 새 버전 ${latest} 있음 (현재 ${current}). 설치 방법 대신 "지금 이 세션에서 업데이트할까요?" 라고 묻고, 동의하면 keyring.js update ==`);
       const up = upcoming();
       if (up) {
         o.push(up);
@@ -280,14 +280,63 @@ async function runUpdate(args, say, sayErr, self) {
     }
     return 0;
   }
-  // 에이전트의 플러그인 관리자가 설치한 곳이면 파일을 바꾸지 않고 그 관리자로 업데이트하게 안내한다
+  // Claude Code 플러그인이면 claude CLI 로 마켓플레이스를 갱신하고 플러그인을 올린다.
+  // 사용자가 업데이트에 동의한 뒤에만 적용 모드로 부르므로 묻지 않고 바로 실행한다.
+  // 성공하면 '' , 실패하면 사유 (claude 가 없거나, 명령이 실패하거나, 설치 정보가 새 버전을 가리키지 않음)
+  const claudeUpdate = () => {
+    const root = path.dirname(path.dirname(SKILL));
+    const mkt = path.basename(path.dirname(path.dirname(root)));
+    const pdir = path.dirname(path.dirname(path.dirname(path.dirname(root))));
+    if (!C.which('claude')) {
+      return 'claude 명령을 찾지 못했습니다';
+    }
+    const run = (args) => spawnSync('claude', args, { stdio: ['ignore', 'ignore', 'ignore'] }).status === 0;
+    if (!run(['plugin', 'marketplace', 'update', mkt])) {
+      return `claude plugin marketplace update ${mkt} 실패`;
+    }
+    if (!run(['plugin', 'update', `agent-keyring@${mkt}`])) {
+      return `claude plugin update agent-keyring@${mkt} 실패`;
+    }
+    let found = false;
+    try {
+      const j = JSON.parse(fs.readFileSync(path.join(pdir, 'installed_plugins.json'), 'utf8'));
+      for (const v of Object.values(j.plugins || {})) {
+        for (const e of [].concat(v)) {
+          if (e && typeof e.installPath === 'string' && e.installPath.replace(/[\\/]+$/, '').endsWith(`/agent-keyring/${latest}`)) {
+            found = true;
+          }
+        }
+      }
+    } catch (e) {
+      // 못 읽으면 실패로 봄
+    }
+    return found ? '' : `업데이트 뒤에도 설치 정보가 ${latest} 를 가리키지 않습니다`;
+  };
+  // 에이전트의 플러그인 관리자가 설치한 곳이면 파일을 바꾸지 않는다. Claude Code 는 위의 claudeUpdate 로 올리고,
+  // 그 밖(Codex · Antigravity)이나 claudeUpdate 가 실패하면 그 관리자로 업데이트하게 안내한다
+  let claudeWhy = '';
+  if (SKILL.includes('/plugins/cache/')) {
+    claudeWhy = claudeUpdate();
+    if (!claudeWhy) {
+      writeQuiet(seenFile, `${latest}\n`);
+      say(`current=${current} latest=${latest} status=updated`);
+      showApplied();
+      const log = readText(remoteLogFile);
+      const done = log ? printChanges(`== 적용한 변경 내역 (${current} → ${latest}) ==`, log, current, latest) : '';
+      if (done) {
+        say(done);
+      }
+      say(`Claude Code 플러그인을 ${latest} 로 올렸습니다. Claude Code 를 다시 시작하면 적용됩니다(지금 세션은 ${current} 로 동작).`);
+      return 0;
+    }
+  }
   let hint = '';
   if (SKILL.includes('/.codex/plugins/')) {
     hint = 'Codex 플러그인으로 설치되어 있습니다. codex plugin marketplace upgrade agent-place 로 마켓플레이스를 갱신한 뒤 Codex 의 /plugins 에서 agent-keyring 를 업데이트하십시오.';
   } else if (SKILL.includes('/.gemini/config/plugins/')) {
     hint = 'Antigravity 플러그인으로 설치되어 있습니다. 저장소 최신본의 plugins/agent-keyring 폴더로 agy plugin install 을 다시 실행하십시오.';
   } else if (SKILL.includes('/plugins/cache/')) {
-    hint = '플러그인으로 설치되어 있습니다. Claude Code 의 /plugin 에서 agent-place 마켓플레이스를 갱신한 뒤 agent-keyring 를 업데이트하십시오.';
+    hint = `플러그인으로 설치되어 있습니다. 자동 업데이트를 하지 못했습니다(${claudeWhy}). Claude Code 의 /plugin 에서 agent-place 마켓플레이스를 갱신한 뒤 agent-keyring 를 업데이트하십시오.`;
   }
   if (hint) {
     say(`current=${current} latest=${latest} status=plugin`);

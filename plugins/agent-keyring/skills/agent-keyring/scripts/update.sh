@@ -1,7 +1,8 @@
 #!/bin/zsh
 # agent-keyring 업데이트 (macOS). GitHub 의 최신 버전(VERSION)과 이 스킬의 버전을 비교하고,
 # 수동 설치(~/.claude/skills/agent-keyring 등)면 스킬 폴더를 최신본으로 바꾼다.
-# 플러그인으로 설치한 경우(경로에 /plugins/cache/ 포함)는 파일을 바꾸지 않고 플러그인 업데이트 방법을 안내한다.
+# 플러그인으로 설치한 경우는 파일을 바꾸지 않는다. Claude Code 플러그인(경로에 /plugins/cache/ 포함)은 claude CLI 로
+# 마켓플레이스를 갱신하고 플러그인을 올린다(재시작하면 적용). CLI 가 없거나 실패하면, 그리고 Codex · Antigravity 는 방법을 안내한다.
 # 스킬 폴더에는 설정 · 비밀이 없다(설정은 ~/.config/agent-keyring, 비밀은 키체인). 교체해도 항목은 그대로다.
 # 사용: update.sh            새 버전이 있으면 받아 적용 (사용자가 요청했을 때)
 #       update.sh --check    지금 GitHub 에서 확인하고 비교 결과 출력 (사용자가 요청했을 때)
@@ -160,7 +161,7 @@ if [[ $mode == --notice ]]; then
   out=$applied
   # 새 버전: GitHub 을 확인한 뒤 처음 한 번만 알림 (확인이 일주일에 한 번이므로 알림도 일주일에 한 번)
   if [[ -n $latest ]] && newer "$current" "$latest" && (( last > notified )); then
-    out+=${out:+$'\n'}"== 새 버전 $latest 있음 (현재 $current). 적용은 사용자에게 물은 뒤 update.sh =="
+    out+=${out:+$'\n'}"== 새 버전 $latest 있음 (현재 $current). 설치 방법 대신 "지금 이 세션에서 업데이트할까요?" 라고 묻고, 동의하면 update.sh =="
     up=$(show_upcoming)
     [[ -n $up ]] && out+=$'\n'$up
     print -r -- "$now" > "$notified_file" 2> /dev/null
@@ -199,13 +200,50 @@ if [[ $mode == --check ]]; then
   shell_hint
   exit 0
 fi
-# 에이전트의 플러그인 관리자가 설치한 곳이면 파일을 바꾸지 않고 그 관리자로 업데이트하게 안내한다
+# Claude Code 플러그인이면 claude CLI 로 마켓플레이스를 갱신하고 플러그인을 올린다.
+# 사용자가 업데이트에 동의한 뒤에만 이 스크립트(적용 모드)를 부르므로 묻지 않고 바로 실행한다.
+# 성공하면 0. claude 가 없거나, 명령이 실패하거나, 설치 정보가 새 버전을 가리키지 않으면 1 (사유는 $claude_why)
+claude_why=''
+claude_update() {
+  local root=${skill:h:h} mkt pdir
+  mkt=${root:h:h:t}
+  pdir=${root:h:h:h:h}
+  if ! command -v claude > /dev/null 2>&1; then
+    claude_why='claude 명령을 찾지 못했습니다'
+    return 1
+  fi
+  if ! claude plugin marketplace update "$mkt" < /dev/null > /dev/null 2>&1; then
+    claude_why="claude plugin marketplace update $mkt 실패"
+    return 1
+  fi
+  if ! claude plugin update "agent-keyring@$mkt" < /dev/null > /dev/null 2>&1; then
+    claude_why="claude plugin update agent-keyring@$mkt 실패"
+    return 1
+  fi
+  if ! grep -qF -- "/agent-keyring/$latest\"" "$pdir/installed_plugins.json" 2> /dev/null; then
+    claude_why="업데이트 뒤에도 설치 정보가 $latest 를 가리키지 않습니다"
+    return 1
+  fi
+  return 0
+}
+
+# 에이전트의 플러그인 관리자가 설치한 곳이면 파일을 바꾸지 않는다. Claude Code 는 위의 claude_update 로 올리고,
+# 그 밖(Codex · Antigravity)이나 claude_update 가 실패하면 그 관리자로 업데이트하게 안내한다
 # (Gemini CLI 의 gemini skills install · 수동 복사는 아래에서 스킬 폴더를 바꾼다)
+if [[ $skill == */plugins/cache/* ]] && claude_update; then
+  print -r -- "$latest" > "$seen_file" 2> /dev/null
+  print "current=$current latest=$latest status=updated"
+  show_applied
+  [[ -r $remote_log_file ]] && print_changes "== 적용한 변경 내역 ($current → $latest) ==" "$(cat -- "$remote_log_file")" "$current" "$latest"
+  print "Claude Code 플러그인을 $latest 로 올렸습니다. Claude Code 를 다시 시작하면 적용됩니다(지금 세션은 $current 로 동작)."
+  shell_hint
+  exit 0
+fi
 plugin_hint=''
 case $skill in
   */.codex/plugins/*) plugin_hint="Codex 플러그인으로 설치되어 있습니다. codex plugin marketplace upgrade agent-place 로 마켓플레이스를 갱신한 뒤 Codex 의 /plugins 에서 agent-keyring 를 업데이트하십시오." ;;
   */.gemini/config/plugins/*) plugin_hint="Antigravity 플러그인으로 설치되어 있습니다. 저장소 최신본의 plugins/agent-keyring 폴더로 agy plugin install 을 다시 실행하십시오." ;;
-  */plugins/cache/*) plugin_hint="플러그인으로 설치되어 있습니다. Claude Code 의 /plugin 에서 agent-place 마켓플레이스를 갱신한 뒤 agent-keyring 를 업데이트하십시오." ;;
+  */plugins/cache/*) plugin_hint="플러그인으로 설치되어 있습니다. 자동 업데이트를 하지 못했습니다($claude_why). Claude Code 의 /plugin 에서 agent-place 마켓플레이스를 갱신한 뒤 agent-keyring 를 업데이트하십시오." ;;
 esac
 if [[ -n $plugin_hint ]]; then
   print "current=$current latest=$latest status=plugin"

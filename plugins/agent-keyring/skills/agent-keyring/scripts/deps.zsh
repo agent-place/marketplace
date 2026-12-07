@@ -67,13 +67,14 @@ ks_ensure_age_key() {
   fi
   [[ -n $old_key ]] && replaced=true
   old_key=''
-  secret=$(age-keygen 2> /dev/null | grep '^AGE-SECRET-KEY-PQ-')
+  # age-keygen 은 -pq 없이는 X25519 키를 만든다(age 1.3 도 같음). -pq 를 모르는 1.2 이하는 빈 출력
+  secret=$(age-keygen -pq 2> /dev/null | grep '^AGE-SECRET-KEY-PQ-')
   if [[ -z $secret ]] && ks_find_brew; then
     # age 1.2 이하는 양자 내성 키를 만들지 못함. Homebrew 로 올린 뒤 다시 만듦
     print 'age 가 양자 내성 키를 지원하지 않아 Homebrew 로 업그레이드 (brew upgrade age)'
     HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_ENV_HINTS=1 "$REPLY" upgrade age > /dev/null 2>&1
     rehash
-    secret=$(age-keygen 2> /dev/null | grep '^AGE-SECRET-KEY-PQ-')
+    secret=$(age-keygen -pq 2> /dev/null | grep '^AGE-SECRET-KEY-PQ-')
   fi
   pub=$(print -r -- "$secret" | age-keygen -y 2> /dev/null)
   if [[ -z $secret || $pub != age1pq1* ]]; then

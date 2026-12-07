@@ -723,13 +723,14 @@ function Initialize-KsAgeKey {
     $oldKey = $null
     if ($oldPq) { return [pscustomobject]@{ Ok = $true; Created = $false; Pub = ''; Note = '이 PC 의 키 있음' } }
     # 공개 키는 생성 출력의 '# public key:' 줄에서 읽는다(PowerShell 5.1 파이프는 BOM 을 붙여 age-keygen -y 가 못 읽음)
-    $keyOut = @(& age-keygen 2>$null)
+    # age-keygen 은 -pq 없이는 X25519 키를 만든다(age 1.3 도 같음). -pq 를 모르는 1.2 이하는 빈 출력
+    $keyOut = @(& age-keygen -pq 2>$null)
     if (-not ($keyOut -like 'AGE-SECRET-KEY-PQ-*')) {
         # age 1.2 이하는 양자 내성 키를 만들지 못함. winget 으로 올린 뒤 다시 만듦
         Write-Host 'age 가 양자 내성 키를 지원하지 않아 winget 으로 업그레이드 (winget upgrade FiloSottile.age)'
         & winget upgrade --id FiloSottile.age --exact --silent --accept-source-agreements --accept-package-agreements --disable-interactivity *> $null
         [void](Test-KsAge)
-        $keyOut = @(& age-keygen 2>$null)
+        $keyOut = @(& age-keygen -pq 2>$null)
     }
     $secret = $keyOut | Where-Object { $_ -like 'AGE-SECRET-KEY-PQ-*' } | Select-Object -First 1
     $pub = "$(($keyOut | Where-Object { $_ -like '# public key: *' } | Select-Object -First 1) -replace '^# public key: ', '')"

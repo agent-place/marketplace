@@ -205,6 +205,8 @@ Invoke-WithKeyring JIRA { Invoke-RestMethod "$env:JIRA_URL/rest/api/3/myself" -H
 
 동기화를 활성화하면 셋업 창은 PC마다 암호화 키(age, 양자 내성 형식)를 생성해 OS 저장소에 보관한다. 키가 없거나 예전 형식이면 동기화할 때도 키를 생성하므로, 버전을 올린 뒤 셋업을 다시 열지 않아도 된다.
 
+동기화는 양자 내성 키만 사용한다. 예전 형식(X25519) 키로만 암호화된 동기화 파일은 동기화할 때 폐기하고, 동기화한 PC의 항목으로 다시 생성한다. 폐기한 파일의 항목은 그 파일을 기록한 PC의 저장소에 남으며, 그 PC를 승인한 뒤 다시 동기화하면 병합된다.
+
 필요한 도구(age, gh)가 설치되어 있지 않으면 셋업 창이 자동으로 설치한다.
 
 ### 6.2 동기화 실행
@@ -280,7 +282,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File <스킬 폴더>\scripts\wind
 
 | 설치 방법 | 업데이트 방법 |
 |---|---|
-| Claude Code | `/plugin` 메뉴의 Marketplaces에서 agent-place를 갱신한 뒤 agent-keyring을 업데이트 |
+| Claude Code | 새 버전 알림에 "업데이트할까요?" 질문이 오면 동의한다. 에이전트가 `claude plugin` 명령으로 올리고, Claude Code를 다시 시작하면 적용된다. 자동으로 올리지 못하면 `/plugin` 메뉴의 Marketplaces에서 agent-place를 갱신한 뒤 agent-keyring을 업데이트 |
 | Codex | `codex plugin marketplace upgrade agent-place`를 실행한 뒤 `/plugins`에서 업데이트 |
 | Antigravity | 복제한 저장소에서 `git pull`을 실행한 뒤 `agy plugin install`을 다시 실행 |
 | Gemini CLI, 수동 설치 | 에이전트에 "키링 스킬 업데이트해줘"라고 요청. 이전 버전은 스킬 폴더 밖에 백업된다 |
@@ -330,6 +332,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File <스킬 폴더>\scripts\wind
 
 | 버전 | 주요 변경 |
 |---|---|
+| 2.3.3 | 새 버전 알림에서 "지금 업데이트할까요?" 질문, 동의하면 Claude Code 플러그인을 `claude plugin` 명령으로 업데이트. 모든 OS에서 양자 내성 동기화 키 생성(`age-keygen -pq`), 예전 형식(X25519) 동기화 파일 폐기 후 재생성 |
 | 2.3.2 | 목록을 한 번에 찾기(`--any` · `-Any`), 찾는 항목이 있으면 자동 받기를 기다리지 않음, Windows 는 찾기와 저장 창을 한 프로세스로(`-Save`) |
 | 2.3.1 | Claude Code 플러그인 캐시의 이전 버전 폴더 자동 정리 |
 | 2.3.0 | 리눅스, Android Termux 지원(터미널 입력창, Secret Service 또는 암호화 파일 저장소). 리눅스에서도 평문 파일 옮기기, 업데이트 알림 사용. 목록 조회와 항목이 없을 때 자동 받기 |

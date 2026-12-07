@@ -64,7 +64,7 @@ Windows 의 PowerShell 스크립트는 `powershell.exe -NoProfile -ExecutionPoli
 | "업데이트 확인해줘" · "스킬 업데이트해줘", 셸 로드 줄 정리, 예전 이름 · 접두어(`aisecrets/` · `env/`) 항목 옮기기 | `references/maintenance.md` |
 | ".env 비밀 값 옮겨줘", "평문 비밀 정리해줘", 작업 중 `.env` · `.netrc` · `.pgpass` · `~/.aws/credentials` · `~/.git-credentials` 에 비밀 값이 평문으로 있는 것을 봄 | `references/import.md` |
 
-- 목록 출력 끝에 `[agent-keyring 알림]` 으로 시작하는 줄이 있으면 하던 작업을 마친 뒤 사용자에게 짧게 전한다. 업데이트는 사용자 동의 없이 적용하지 않는다(`references/maintenance.md`)
+- 목록 출력 끝에 `[agent-keyring 알림]` 으로 시작하는 줄이 있으면 하던 작업을 마친 뒤 사용자에게 짧게 전한다. 새 버전 알림이면 설치 방법 대신 "지금 이 세션에서 업데이트할까요?" 라고 묻고, 동의하면 적용 명령을 실행한다. 업데이트는 사용자 동의 없이 적용하지 않는다(`references/maintenance.md`)
 - 동기화 · 셋업 · 승인 출력의 "충돌", "받기 실패", "안전 병합", "실패:", "예전 형식(X25519)" 줄은 사용자에게 그대로 알린다. 새 PC 승인 · 원격 데이터 삭제는 AI 가 스스로 하지 않는다
 - 설정 파일(비밀 없음): macOS `~/.config/agent-keyring/config.json`, Windows `%APPDATA%\agent-keyring\config.json`. `KS_` 로 시작하는 이름은 스킬 내부용(동기화 · 명령 주입 대상 아님)이다
 

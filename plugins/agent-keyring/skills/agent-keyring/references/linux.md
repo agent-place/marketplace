@@ -22,7 +22,7 @@ SKILL.md 와 다른 문서의 macOS 명령은 아래 표로 바꿔 읽는다.
   - Termux: `pkg install nodejs age git`. 데비안 · 우분투: `apt install nodejs git`, age 는 배포판 패키지가 1.3 보다 낮으면 github.com/FiloSottile/age/releases 에서 받는다
   - Termux 는 동기화 · GitHub 로그인 때 age · gh 가 없으면 `pkg` 로 자동 설치한다(macOS 의 Homebrew 자동 설치와 같음)
   - 그 밖의 리눅스는 설치 명령을 사용자에게 안내한다. AI 가 sudo 로 설치하지 않는다
-- 업데이트 알림은 macOS 와 같이 목록의 표준 오류로 나온다. 플러그인 설치면 파일을 바꾸지 않고 안내만 한다
+- 업데이트 알림은 macOS 와 같이 목록의 표준 오류로 나온다. Claude Code 플러그인 설치면 동의한 뒤 `claude` CLI 로 올리고, 그 밖의 플러그인 설치는 파일을 바꾸지 않고 안내만 한다
 - 리눅스판은 처음부터 `keyring/` 접두어만 써서 `migrate` 는 늘 "옮길 예전 접두어 항목 없음" 이다
 
 ## 저장소

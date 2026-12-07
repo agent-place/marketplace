@@ -386,11 +386,8 @@ function ensureAgeKey(store) {
   if (old && old.pw.startsWith('AGE-SECRET-KEY-PQ-')) {
     return { ok: true, created: false, pub: '', note: '이 PC 의 키 있음' };
   }
-  const gen = (args) => (C.run('age-keygen', args).out.split('\n').find((l) => l.startsWith('AGE-SECRET-KEY-PQ-')) || '').trim();
-  let secret = gen([]);
-  if (!secret) {
-    secret = gen(['-pq']);
-  }
+  // age-keygen 은 -pq 없이는 X25519 키를 만든다(age 1.3 도 같음). -pq 를 모르는 1.2 이하는 빈 출력
+  const secret = (C.run('age-keygen', ['-pq']).out.split('\n').find((l) => l.startsWith('AGE-SECRET-KEY-PQ-')) || '').trim();
   const pub = secret ? C.run('age-keygen', ['-y'], `${secret}\n`).out.trim() : '';
   if (!secret || !pub.startsWith('age1pq1')) {
     return { ok: false, created: false, pub: '', note: 'age 1.3 이상이 필요함 (양자 내성 키)' };
