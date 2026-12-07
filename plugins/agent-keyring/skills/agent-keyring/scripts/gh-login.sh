@@ -19,7 +19,7 @@ case ${1:-} in
   --relogin) relogin=true; shift ;;
 esac
 host=${1:-github.com}
-[[ $host =~ '^[A-Za-z0-9.-]+(:[0-9]+)?$' ]] || { print "호스트 이름이 올바르지 않음: $host"; print 'gh=failed'; exit 1; }
+[[ $host =~ '^[A-Za-z0-9.-]+(:[0-9]+)?$' ]] || { print "호스트 이름이 올바르지 않습니다: $host"; print 'gh=failed'; exit 1; }
 
 token_name=KS_GH_TOKEN
 token_memo='agent-keyring GitHub 로그인 토큰 (셋업 창에서 로그인). 환경 변수 · 동기화 대상 아님'
@@ -67,7 +67,7 @@ import_login() {
   ks_pw_delete keyring/$token_name > /dev/null 2>&1
   if ! ks_pw_write keyring/$token_name "$login" "$site" "$token_memo" "$token"; then
     unset token
-    print '토큰을 키체인에 저장하지 못함'
+    print '토큰을 키체인에 저장하지 못했습니다.'
     return 1
   fi
   unset token
@@ -89,7 +89,7 @@ if $check; then
 fi
 
 if [[ -z $gh ]]; then
-  ks_ensure_gh && ks_gh || { print '실패: GitHub 로그인에 gh 가 필요함 (자동 설치 실패). brew install gh 로 설치하거나 셋업에서 토큰 입력을 고름'; print 'gh=missing'; exit 1; }
+  ks_ensure_gh && ks_gh || { print '실패: GitHub 로그인에 gh 가 필요합니다 (자동 설치 실패). brew install gh 로 설치하거나 셋업에서 토큰 입력을 고르십시오.'; print 'gh=missing'; exit 1; }
   gh=$REPLY
 fi
 
@@ -98,7 +98,7 @@ fi
 #   gh 경로 · 폴더는 작은따옴표로 감싸므로 작은따옴표가 든 경로는 쓰지 않음. 로그인하면 셸을 끝냄
 manual="GH_CONFIG_DIR='$gh_dir' gh auth login --hostname $host --git-protocol ssh --skip-ssh-key --web"
 if [[ $gh == *\'* || $gh_dir == *\'* ]]; then
-  print "gh · 설정 폴더 경로에 ' 가 있어 터미널 창을 열지 못함. 터미널에서 직접 실행: $manual"
+  print "gh · 설정 폴더 경로에 ' 가 있어 터미널 창을 열지 못했습니다. 터미널에서 직접 실행하십시오: $manual"
   print 'gh=failed'
   exit 1
 fi
@@ -106,11 +106,11 @@ rm -rf "$gh_dir"
 mkdir -p "$gh_dir"
 cmd="GH_CONFIG_DIR='$gh_dir' '$gh' auth login --hostname $host --git-protocol ssh --skip-ssh-key --web --insecure-storage && exit"
 if ! osascript -e 'on run argv' -e 'tell application "Terminal"' -e 'activate' -e 'do script (item 1 of argv)' -e 'end tell' -e 'end run' "$cmd" > /dev/null 2>&1; then
-  print "터미널 창을 열지 못함. 터미널에서 직접 실행: $manual"
+  print "터미널 창을 열지 못했습니다. 터미널에서 직접 실행하십시오: $manual"
   print 'gh=failed'
   exit 1
 fi
-print "터미널 창에서 GitHub 로그인을 진행: Enter 로 브라우저를 열고, 창에 나온 일회용 코드를 입력해 승인한다"
+print "터미널 창에서 GitHub 로그인을 진행합니다. Enter 로 브라우저를 열고, 창에 나온 일회용 코드를 입력해 승인하십시오."
 timeout=${KS_GH_LOGIN_TIMEOUT:-300}
 for (( waited = 0; waited < timeout; waited += 3 )); do
   sleep 3
@@ -119,6 +119,6 @@ for (( waited = 0; waited < timeout; waited += 3 )); do
     exit 0
   fi
 done
-print "로그인을 ${timeout}초 안에 마치지 못함. 로그인을 마친 뒤 다시 실행"
+print "로그인을 ${timeout}초 안에 마치지 못했습니다. 로그인을 마친 뒤 다시 실행하십시오."
 print 'gh=timeout'
 exit 1

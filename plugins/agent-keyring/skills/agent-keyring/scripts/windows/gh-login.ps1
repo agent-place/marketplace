@@ -16,7 +16,7 @@ $timeout = $TimeoutSeconds
 . (Join-Path $PSScriptRoot 'kc.ps1')
 [Console]::OutputEncoding = [Text.Encoding]::UTF8
 
-if ($hostName -notmatch '^[A-Za-z0-9.-]+(:[0-9]+)?$') { "호스트 이름이 올바르지 않음: $hostName"; 'gh=failed'; exit 1 }
+if ($hostName -notmatch '^[A-Za-z0-9.-]+(:[0-9]+)?$') { "호스트 이름이 올바르지 않습니다: $hostName"; 'gh=failed'; exit 1 }
 
 $tokenName = 'KS_GH_TOKEN'
 $tokenMemo = 'agent-keyring GitHub 로그인 토큰 (셋업 창에서 로그인). 환경 변수 · 동기화 대상 아님'
@@ -63,7 +63,7 @@ function Import-GhLogin {
         if (-not $login -or -not $token) { return $null }
         Save-KsItem $tokenName $login $token $site $tokenMemo
     } catch {
-        Write-Host "토큰 저장 실패: $($_.Exception.Message)"
+        Write-Host "토큰을 자격 증명 관리자에 저장하지 못했습니다: $($_.Exception.Message)"
         return $null
     } finally {
         $token = $null
@@ -83,7 +83,7 @@ if ($checkOnly) {
 }
 
 if (-not $gh) {
-    if (-not (Install-KsGh)) { '실패: GitHub 로그인에 gh 가 필요함 (자동 설치 실패). winget install GitHub.cli 로 설치하거나 셋업에서 토큰 입력을 고름'; 'gh=missing'; exit 1 }
+    if (-not (Install-KsGh)) { '실패: GitHub 로그인에 gh 가 필요합니다 (자동 설치 실패). winget install GitHub.cli 로 설치하거나 셋업에서 토큰 입력을 고르십시오.'; 'gh=missing'; exit 1 }
     $gh = Get-KsGh
 }
 
@@ -95,21 +95,21 @@ Remove-GhDir
 New-Item -ItemType Directory -Force -Path $ghDir | Out-Null
 $manual = "gh auth login --hostname $hostName --git-protocol ssh --skip-ssh-key --web"
 $cmd = "& '$($gh.Replace("'", "''"))' auth login --hostname $hostName --git-protocol ssh --skip-ssh-key --web --insecure-storage; " +
-    "if (`$LASTEXITCODE -ne 0) { Read-Host 'GitHub 로그인 실패. Enter 로 창 닫기' }"
+    "if (`$LASTEXITCODE -ne 0) { Read-Host 'GitHub 로그인에 실패했습니다. Enter 를 누르면 창을 닫습니다' }"
 $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($cmd))
 try {
     Start-Process -FilePath 'powershell.exe' -ArgumentList "-NoProfile -EncodedCommand $encoded" -ErrorAction Stop | Out-Null
 } catch {
-    "PowerShell 창을 열지 못함. 터미널에서 GH_CONFIG_DIR=$ghDir 로 직접 실행: $manual"
+    "PowerShell 창을 열지 못했습니다. 터미널에서 GH_CONFIG_DIR=$ghDir 로 직접 실행하십시오: $manual"
     'gh=failed'
     exit 1
 }
-'새 PowerShell 창에서 GitHub 로그인을 진행: Enter 로 브라우저를 열고, 창에 나온 일회용 코드를 입력해 승인한다'
+'새 PowerShell 창에서 GitHub 로그인을 진행합니다. Enter 로 브라우저를 열고, 창에 나온 일회용 코드를 입력해 승인하십시오.'
 for ($waited = 0; $waited -lt $timeout; $waited += 3) {
     Start-Sleep -Seconds 3
     $login = Import-GhLogin
     if ($login) { "gh=ok user=$login"; exit 0 }
 }
-"로그인을 ${timeout}초 안에 마치지 못함. 로그인을 마친 뒤 다시 실행"
+"로그인을 ${timeout}초 안에 마치지 못했습니다. 로그인을 마친 뒤 다시 실행하십시오."
 'gh=timeout'
 exit 1

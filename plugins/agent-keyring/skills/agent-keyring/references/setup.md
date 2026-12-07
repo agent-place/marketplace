@@ -22,7 +22,7 @@ $PS $D/windows/settings.ps1          # Windows
           PC 마다 한 번 넣는다. 그 저장소 하나에 읽기 · 쓰기만 주는 토큰(GitHub fine-grained token · GitLab project access token)을 권한다
         - 예전 설정의 "keyring/ 항목의 토큰" · "이 PC 의 git 설정" 은 창에서 "토큰 입력" 으로 보이고, 토큰을 새로 넣지 않으면 그대로 동작한다
 - 창의 버튼: 왼쪽부터 동기화 · 저장 · 취소. 동기화를 켠 채 저장해도 "동기화" 와 같이 저장한 뒤 바로 동기화하고 그 결과까지 출력한다
-  (`references/sync.md` 의 "동기화"의 출력 규칙을 따른다. 새 PC 면 "승인 대기" 로 끝남). timeout 을 넉넉히(400000) 준다
+  (`references/sync.md` 의 "동기화"의 출력 규칙을 따른다. 새 PC 면 `동기화 승인 대기` 끝 안내로 끝남). timeout 을 넉넉히(400000) 준다
     - 폴더 동기화: 구글 드라이브 · iCloud Drive 데스크톱 앱이 만든 로컬 폴더. 감지한 폴더가 목록에 나오고 직접 입력도 된다. 예전 설정 값 `gdrive` · `icloud` 는 폴더 동기화로 읽는다
 - 자동 동기화: 저장 · 이름 변경 · 삭제할 때 자동으로 올릴지 (동기화를 켰을 때만 보인다)
 - age(동기화) · gh(GitHub 로그인)는 필요할 때 자동으로 설치한다: macOS `brew install age` · `brew install gh`(Homebrew 필요),

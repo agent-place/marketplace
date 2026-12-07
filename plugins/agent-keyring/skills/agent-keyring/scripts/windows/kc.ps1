@@ -8,7 +8,7 @@
 #   . kc.ps1; Invoke-WithKeyring JIRA { ... } 고른 항목 · 칸만(NAME[:칸+칸]) 환경 변수로 넣고 스크립트 블록을 실행한 뒤 바로 지움 (PowerShell 도구용)
 #   powershell -File kc.ps1 list             이름 · 사용자 이름 · 웹사이트 · 메모를 탭으로 구분해 출력 (암호 제외)
 #                                            알릴 것(업데이트 · 변경 내역)이 있으면 update.ps1 -Notice 의 출력을 덧붙인다 (KS_NOTICE=0 이면 하지 않음)
-#                                            동기화 결과(실패 · 승인 대기) 알림은 Invoke-KsSyncNotice
+#                                            동기화 결과(실패 · 승인 대기 · 승인 요청) 알림은 Invoke-KsSyncNotice
 #                                            자동 받기: 목록 전에 Invoke-KsAutoPull list (마지막 동기화가 하루보다 오래됐으면 받고 15초까지 기다림).
 #                                            거른 목록은 이 PC 에서 먼저 찾아, 있으면 받기를 기다리지 않고 뒤에서 돌리고(-NoWait),
 #                                            없으면 list(하루) · miss(1시간) 주기로 받기를 기다려 한 번 더 거른다. 결과는 "== 자동 받기 ==" 아래
@@ -547,7 +547,7 @@ function Test-KsCommands([string[]]$Names) {
 function Install-KsWinget([string]$Id, [string[]]$Names, [string]$Label) {
     if (Test-KsCommands $Names) { return $true }
     if (-not (Get-Command winget -ErrorAction SilentlyContinue)) { return $false }
-    Write-Host "$Label 가 없어 winget 으로 설치 (winget install $Id)"
+    Write-Host "$Label 가 없어 winget 으로 설치합니다 (winget install $Id)."
     & winget install --id $Id --exact --silent --accept-source-agreements --accept-package-agreements --disable-interactivity *> $null
     return (Test-KsCommands $Names)
 }
@@ -606,7 +606,7 @@ function Set-KsSyncRepoConfig([string]$Repo, [string]$Helper) {
 }
 
 # 셋업에서 자동 동기화를 켰으면 sync.ps1 을 실행하고 끝날 때까지 기다린다. save.ps1 · kc.ps1(rename · delete · migrate) · import.ps1 이 부른다
-#   출력은 "== 자동 동기화 ==" 아래에 동기화 결과(승인 대기 · 실패 줄 포함)를 그대로 낸다. 에이전트는 references/sync.md 의 출력 규칙을 따른다
+#   출력은 "== 자동 동기화 ==" 아래에 동기화 결과(실패 줄 · 끝 안내의 승인 대기 · 승인 요청 포함)를 그대로 낸다. 에이전트는 references/sync.md 의 출력 규칙을 따른다
 #   결과는 sync.ps1 이 last-sync.log 에도 남긴다. 동기화가 실패해도 부른 스크립트의 종료 코드는 바꾸지 않는다
 function Invoke-KsAutoSync {
     $confFile = Join-Path (Get-KsConfDir) 'config.json'
@@ -668,9 +668,9 @@ function Invoke-KsAutoPull([string]$Mode = 'list', [switch]$ToError, [switch]$No
         Remove-Item -LiteralPath $out, $done -Force -ErrorAction SilentlyContinue
         $code = 3
     } elseif ($NoWait) {
-        $lines.Add('뒤에서 받는 중 (결과는 다음 목록 때 알림)')
+        $lines.Add('뒤에서 받고 있습니다 (결과는 다음 목록 때 알립니다).')
     } else {
-        $lines.Add("${wait}초 안에 끝나지 않아 뒤에서 계속함 (결과는 다음 목록 때 알림)")
+        $lines.Add("${wait}초 안에 끝나지 않아 뒤에서 계속합니다 (결과는 다음 목록 때 알립니다).")
     }
     $w = if ($ToError) { [Console]::Error } else { [Console]::Out }
     foreach ($l in $lines) { $w.WriteLine($l) }
@@ -680,7 +680,9 @@ function Invoke-KsAutoPull([string]$Mode = 'list', [switch]$ToError, [switch]$No
 
 # 목록(list)이 부른다. macOS sync.sh --notice 와 같은 규칙. 동기화는 시작하지 않는다
 #   마지막 동기화 결과(last-sync.log 끝의 "== 결과: 종료 코드 N · <UTC 시각> ==")에서 알릴 것을 [agent-keyring 알림] 줄로 낸다:
-#   실패(종료 코드가 0 이 아님. "실패:" 줄, 없으면 마지막 줄) · 이 PC 승인 대기 · 다른 새 PC 승인 대기
+#   실패(종료 코드가 0 이 아님. "실패:" 줄, 없으면 마지막 줄) · 이 PC 의 승인 대기 · 다른 PC 의 승인 요청
+#   승인 대기 · 승인 요청은 끝 안내의 제목 줄("동기화 승인 대기 N건" · "동기화 승인 요청 N건") 다음에 오는 들여쓴 기기 줄을 낸다
+#   (번호 · 주의 줄 제외. 들여쓰지 않은 줄이 나오면 끝남). 2.3.x 이하가 남긴 기록 형식(승인 대기(이 PC): · 승인 대기:)도 읽음
 function Invoke-KsSyncNotice {
     $confDir = Get-KsConfDir
     $confFile = Join-Path $confDir 'config.json'
@@ -695,39 +697,59 @@ function Invoke-KsSyncNotice {
             $when = $Matches[2]
             $body = @($lines | Select-Object -First ($lines.Count - 1))
             $reason = ''
+            $waitNote = '[agent-keyring 알림] 동기화 승인 대기 중입니다. 승인된 PC 에서 승인한 뒤 다시 동기화하면 항목을 받습니다'
+            $reqNote = '[agent-keyring 알림] 동기화 승인 요청이 있습니다. "키링 동기화해줘" 로 확인하십시오'
+            $mode = ''
             foreach ($l in $body) {
-                if ($l.StartsWith('승인 대기(이 PC): ')) {
-                    "[agent-keyring 알림] 이 PC 는 승인 대기 중. 이미 동기화하는 PC 에서 승인해야 항목을 받음 ($($l.Substring($l.IndexOf(': ') + 2)))"
+                if ($l -cmatch '^동기화 승인 대기 .*건$') {
+                    $mode = 'wait'
+                } elseif ($l -cmatch '^동기화 승인 요청 .*건$') {
+                    $mode = 'req'
+                } elseif ($l.StartsWith('  ')) {
+                    $d = $l.TrimStart() -creplace '^[0-9]+\. ', ''
+                    if ($d.StartsWith('주의:')) { continue }
+                    if ($mode -eq 'wait') { "$waitNote ($d)" }
+                    elseif ($mode -eq 'req') { "$reqNote ($d)" }
+                } elseif ($l.StartsWith('승인 대기(이 PC): ')) {
+                    "$waitNote ($($l.Substring($l.IndexOf(': ') + 2)))"
                 } elseif ($l.StartsWith('승인 대기: ')) {
-                    "[agent-keyring 알림] 새 PC 승인 대기: $($l.Substring($l.IndexOf(': ') + 2))"
+                    "$reqNote ($($l.Substring($l.IndexOf(': ') + 2)))"
                 } elseif ($l.StartsWith('실패: ')) {
+                    $mode = ''
                     $reason = $l.Substring(4)
+                } else {
+                    $mode = ''
                 }
             }
             if ($code -ne 0) {
                 if (-not $reason) { $reason = @($body | Where-Object { "$_".Trim() }) | Select-Object -Last 1 }
-                "[agent-keyring 알림] 동기화 실패 ($when): $reason"
+                "[agent-keyring 알림] 동기화하지 못했습니다 ($when): $reason"
             }
         }
     }
 }
 
+# 이 PC 의 기기 이름. 동기화 엔진이 recipients.txt 에 쓰는 이름(trust.ps1 Get-KsDeviceInfo)과 같은 값. 메시지에서 "이 PC" 대신 씀
+#   (Windows 컴퓨터 이름에는 | # 공백이 들어가지 않아 정보 칸 정리를 거치지 않아도 같음)
+function Get-KsDeviceName { return $env:COMPUTERNAME }
+
 # 이 PC 의 동기화 age 키(양자 내성)를 준비한다. settings.ps1 · sync.ps1 이 부른다(age 가 있을 때). macOS deps.zsh 의 ks_ensure_age_key 와 같은 규칙
 #   키가 있으면 그대로, 없으면 만들고, 예전 형식(X25519) 키면 새 키로 바꾼다(예전 키로 암호화된 sync-base.age 도 지움)
 #   age 는 양자 내성 키와 예전 X25519 키를 한 파일에 섞어 암호화하지 않으므로 동기화는 양자 내성 키만 쓴다
-#   반환: Ok(준비됨) · Created(만들거나 바꿈) · Pub(새 공개 키) · Note(알릴 내용). 비밀 키는 출력하지 않는다
+#   반환: Ok(준비됨) · Created(만들거나 바꿈) · Pub(새 공개 키) · Note(알릴 내용, 합니다체). 비밀 키는 출력하지 않는다
 function Initialize-KsAgeKey {
+    $device = Get-KsDeviceName
     $oldKey = Get-KsItem 'KS_AGE_KEY' -WithPassword
     $oldPq = [bool]($oldKey -and "$($oldKey.Password)".Trim() -like 'AGE-SECRET-KEY-PQ-*')
     $replaced = [bool]($oldKey -and -not $oldPq)
     $oldKey = $null
-    if ($oldPq) { return [pscustomobject]@{ Ok = $true; Created = $false; Pub = ''; Note = '이 PC 의 키 있음' } }
+    if ($oldPq) { return [pscustomobject]@{ Ok = $true; Created = $false; Pub = ''; Note = "$device 의 동기화 키가 있습니다." } }
     # 공개 키는 생성 출력의 '# public key:' 줄에서 읽는다(PowerShell 5.1 파이프는 BOM 을 붙여 age-keygen -y 가 못 읽음)
     # age-keygen 은 -pq 없이는 X25519 키를 만든다(age 1.3 도 같음). -pq 를 모르는 1.2 이하는 빈 출력
     $keyOut = @(& age-keygen -pq 2>$null)
     if (-not ($keyOut -like 'AGE-SECRET-KEY-PQ-*')) {
         # age 1.2 이하는 양자 내성 키를 만들지 못함. winget 으로 올린 뒤 다시 만듦
-        Write-Host 'age 가 양자 내성 키를 지원하지 않아 winget 으로 업그레이드 (winget upgrade FiloSottile.age)'
+        Write-Host 'age 가 양자 내성 키를 지원하지 않아 winget 으로 업그레이드합니다 (winget upgrade FiloSottile.age).'
         & winget upgrade --id FiloSottile.age --exact --silent --accept-source-agreements --accept-package-agreements --disable-interactivity *> $null
         [void](Test-KsAge)
         $keyOut = @(& age-keygen -pq 2>$null)
@@ -736,17 +758,23 @@ function Initialize-KsAgeKey {
     $pub = "$(($keyOut | Where-Object { $_ -like '# public key: *' } | Select-Object -First 1) -replace '^# public key: ', '')"
     $keyOut = $null
     if (-not $secret -or -not $pub.StartsWith('age1pq1')) {
-        return [pscustomobject]@{ Ok = $false; Created = $false; Pub = ''; Note = 'age 1.3 이상이 필요함 (양자 내성 키). winget upgrade FiloSottile.age 로 올린 뒤 다시 실행' }
+        $note = 'age 1.3 이상이 필요합니다 (양자 내성 키). winget upgrade FiloSottile.age 로 올린 뒤 다시 실행하십시오.'
+        return [pscustomobject]@{ Ok = $false; Created = $false; Pub = ''; Note = $note }
     }
     Save-KsItem 'KS_AGE_KEY' $env:COMPUTERNAME $secret '' 'agent-keyring 동기화용 age 비밀 키(양자 내성). 환경 변수 · 동기화 대상 아님'
     $saved = (Get-KsItem 'KS_AGE_KEY' -WithPassword).Password -ceq $secret
     $secret = $null
-    if (-not $saved) { return [pscustomobject]@{ Ok = $false; Created = $false; Pub = ''; Note = '키 저장 실패' } }
+    if (-not $saved) { return [pscustomobject]@{ Ok = $false; Created = $false; Pub = ''; Note = '키를 자격 증명 관리자에 저장하지 못했습니다.' } }
     if ($replaced) {
         # 마지막 동기화본(sync-base.age)은 예전 키로 암호화돼 더 읽을 수 없으므로 지움
         Remove-Item -LiteralPath (Join-Path (Get-KsConfDir) 'sync-base.age') -Force -ErrorAction SilentlyContinue
     }
-    $note = "이 PC 의 양자 내성 키$(if ($replaced) { '로 바꿈 (예전 형식 키 버림)' } else { ' 생성' }) ($($pub.Substring(0, 16))…)"
+    $short = $pub.Substring(0, 16)
+    $note = if ($replaced) {
+        "$device 의 동기화 키를 양자 내성 키로 바꿨습니다. 예전 형식 키는 버렸습니다 (${short}…)."
+    } else {
+        "$device 의 양자 내성 동기화 키를 만들었습니다 (${short}…)."
+    }
     return [pscustomobject]@{ Ok = $true; Created = $true; Pub = $pub; Note = $note }
 }
 

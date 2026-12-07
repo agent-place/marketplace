@@ -29,7 +29,7 @@ const path = require('path');
 const { spawn, spawnSync } = require('child_process');
 const C = require('./lib/common');
 const { openStore, describeStore } = require('./lib/store');
-const { syncFolder, SyncFail } = require('./lib/sync');
+const { syncFolder, SyncFail, deviceInfo } = require('./lib/sync');
 const { makeJob, cleanup, runVisible } = require('./lib/launch');
 
 const SELF = __filename;
@@ -307,7 +307,7 @@ function syncLogFile() {
   return path.join(C.confDir(), 'last-sync.log');
 }
 
-/** 마지막 동기화 결과에서 알릴 것(실패 · 승인 대기). sync.sh --notice 와 같은 규칙 */
+/** 마지막 동기화 결과에서 알릴 것(실패 · 승인 대기 · 승인 요청). sync.sh --notice 와 같은 규칙 */
 function syncNotice() {
   const c = C.readConfig();
   const method = c.sync && c.sync.method;
@@ -327,20 +327,41 @@ function syncNotice() {
   const res = [];
   const body = lines.slice(0, -1);
   let reason = '';
+  const waitNote = (d) => `[agent-keyring 알림] 동기화 승인 대기 중입니다. 승인된 PC 에서 승인한 뒤 다시 동기화하면 항목을 받습니다 (${d})`;
+  const reqNote = (d) => `[agent-keyring 알림] 동기화 승인 요청이 있습니다. "키링 동기화해줘" 로 확인하십시오 (${d})`;
+  // 끝 안내의 제목 줄 다음에 오는 들여쓴 기기 줄을 알림으로 냄(번호 · 주의 줄 제외). 2.3.x 이하가 남긴 기록 형식도 읽음
+  let mode = '';
   body.forEach((l) => {
-    if (l.startsWith('승인 대기(이 PC): ')) {
-      res.push(`[agent-keyring 알림] 이 PC 는 승인 대기 중. 이미 동기화하는 PC 에서 승인해야 항목을 받음 (${l.slice(l.indexOf(': ') + 2)})`);
+    if (/^동기화 승인 대기 .*건$/.test(l)) {
+      mode = 'wait';
+    } else if (/^동기화 승인 요청 .*건$/.test(l)) {
+      mode = 'req';
+    } else if (l.startsWith('  ')) {
+      const d = l.trimStart().replace(/^[0-9]+\. /, '');
+      if (d.startsWith('주의:')) {
+        return;
+      }
+      if (mode === 'wait') {
+        res.push(waitNote(d));
+      } else if (mode === 'req') {
+        res.push(reqNote(d));
+      }
+    } else if (l.startsWith('승인 대기(이 PC): ')) {
+      res.push(waitNote(l.slice(l.indexOf(': ') + 2)));
     } else if (l.startsWith('승인 대기: ')) {
-      res.push(`[agent-keyring 알림] 새 PC 승인 대기: ${l.slice('승인 대기: '.length)}`);
+      res.push(reqNote(l.slice('승인 대기: '.length)));
     } else if (l.startsWith('실패: ')) {
+      mode = '';
       reason = l.slice('실패: '.length);
+    } else {
+      mode = '';
     }
   });
   if (Number(m[1]) !== 0) {
     if (!reason) {
       reason = body.slice().reverse().find((l) => l.trim()) || '';
     }
-    res.push(`[agent-keyring 알림] 동기화 실패 (${m[2]}): ${reason}`);
+    res.push(`[agent-keyring 알림] 동기화하지 못했습니다 (${m[2]}): ${reason}`);
   }
   return res;
 }
@@ -374,7 +395,8 @@ function ageMissing(install = true) {
   if (install ? ensurePkg('age', ['age', 'age-keygen']) : C.which('age') && C.which('age-keygen')) {
     return '';
   }
-  return '동기화에 age 1.3 이상이 필요함 (양자 내성 키). Termux: pkg install age, 그 밖: https://github.com/FiloSottile/age/releases 의 linux 파일을 받아 PATH 에 둠';
+  return '동기화에 age 1.3 이상이 필요합니다 (양자 내성 키). Termux 는 pkg install age 로 설치하고, '
+    + '그 밖의 리눅스는 https://github.com/FiloSottile/age/releases 의 linux 파일을 받아 PATH 에 두십시오.';
 }
 
 /**
@@ -382,25 +404,29 @@ function ageMissing(install = true) {
  * @return {{ok: boolean, created: boolean, pub: string, note: string}}
  */
 function ensureAgeKey(store) {
+  const name = deviceInfo().name;
   const old = store.get('KS_AGE_KEY', true);
   if (old && old.pw.startsWith('AGE-SECRET-KEY-PQ-')) {
-    return { ok: true, created: false, pub: '', note: '이 PC 의 키 있음' };
+    return { ok: true, created: false, pub: '', note: `${name} 의 동기화 키가 있습니다.` };
   }
   // age-keygen 은 -pq 없이는 X25519 키를 만든다(age 1.3 도 같음). -pq 를 모르는 1.2 이하는 빈 출력
   const secret = (C.run('age-keygen', ['-pq']).out.split('\n').find((l) => l.startsWith('AGE-SECRET-KEY-PQ-')) || '').trim();
   const pub = secret ? C.run('age-keygen', ['-y'], `${secret}\n`).out.trim() : '';
   if (!secret || !pub.startsWith('age1pq1')) {
-    return { ok: false, created: false, pub: '', note: 'age 1.3 이상이 필요함 (양자 내성 키)' };
+    return { ok: false, created: false, pub: '', note: 'age 1.3 이상이 필요합니다 (양자 내성 키). age 를 올린 뒤 다시 실행하십시오.' };
   }
   try {
     store.save('KS_AGE_KEY', { user: os.hostname().split('.')[0] || 'linux', pw: secret, site: '', memo: 'agent-keyring 동기화용 age 비밀 키(양자 내성). 환경 변수, 동기화 대상 아님' });
   } catch (e) {
-    return { ok: false, created: false, pub: '', note: `키 저장 실패: ${e.message}` };
+    return { ok: false, created: false, pub: '', note: `키를 저장소에 저장하지 못했습니다 (${e.message}).` };
   }
   if (old) {
     fs.rmSync(path.join(C.confDir(), 'sync-base.age'), { force: true });
   }
-  return { ok: true, created: true, pub, note: `이 PC 의 양자 내성 키${old ? '로 바꿈 (예전 형식 키 버림)' : ' 생성'} (${pub.slice(0, 16)}…)` };
+  const note = old
+    ? `${name} 의 동기화 키를 양자 내성 키로 바꿨습니다. 예전 형식 키는 버렸습니다 (${pub.slice(0, 16)}…).`
+    : `${name} 의 양자 내성 동기화 키를 만들었습니다 (${pub.slice(0, 16)}…).`;
+  return { ok: true, created: true, pub, note };
 }
 
 /** GitHub 저장소가 공개 저장소면 '<계정>/<저장소>', 아니면 '' (로그인 없이 GitHub API 로 확인) */
@@ -435,13 +461,13 @@ async function syncBody(args, say) {
   for (let i = 0; i < args.length; i++) {
     const m = args[i].match(/^--(approve|remove)(?:=(.*))?$/);
     if (!m) {
-      say(`모르는 인자: ${args[i]}`);
+      say(`모르는 인자입니다: ${args[i]}`);
       return 2;
     }
     let val = m[2];
     if (val === undefined) {
       if (i + 1 >= args.length) {
-        say('사용: keyring.js sync [--approve <키|이름>] [--remove <키|이름>]');
+        say('사용법: keyring.js sync [--approve <키|이름>] [--remove <키|이름>]');
         return 2;
       }
       val = args[++i];
@@ -450,14 +476,14 @@ async function syncBody(args, say) {
   }
   const confFile = path.join(C.confDir(), 'config.json');
   if (!fs.existsSync(confFile)) {
-    say('설정 파일 없음. 셋업을 먼저 실행');
+    say('설정 파일이 없습니다. 셋업을 먼저 실행하십시오.');
     return 1;
   }
   const c = C.readConfig();
   const s = c.sync || {};
   const method = s.method || '';
   if (!method || method === 'none') {
-    say('동기화 꺼짐. 셋업에서 방식을 고름');
+    say('동기화가 꺼져 있습니다. 셋업에서 방식을 고르십시오.');
     return 0;
   }
   const missing = ageMissing();
@@ -468,7 +494,7 @@ async function syncBody(args, say) {
   const store = openStore();
   const key = ensureAgeKey(store);
   if (!key.ok) {
-    say(`실패: 이 PC 의 동기화 키를 준비하지 못함. ${key.note}`);
+    say(`실패: ${deviceInfo().name} 의 동기화 키를 준비하지 못했습니다. ${key.note}`);
     return 1;
   }
   if (key.created) {
@@ -476,14 +502,21 @@ async function syncBody(args, say) {
   }
   const identity = store.get('KS_AGE_KEY', true).pw;
   const base = path.join(C.confDir(), 'sync-base.age');
+  // 끝 안내(승인 대기 · 승인 요청)는 받아 두었다가 올리기에 성공한 뒤 맨 끝에 출력한다(마지막 줄이 질문이 되게)
+  let tail = '';
   const merge = (dir) => {
+    tail = '';
     fs.rmSync(`${base}.new`, { force: true });
     if (fs.existsSync(base)) {
       fs.copyFileSync(base, `${base}.new`);
     }
     const filter = process.env.KS_SYNC_FILTER ? new RegExp(process.env.KS_SYNC_FILTER) : null;
     try {
-      say(syncFolder({ dir, baseFile: `${base}.new`, approve, remove, store, identity, filter }));
+      const r = syncFolder({ dir, baseFile: `${base}.new`, approve, remove, store, identity, filter });
+      if (r.log.trim()) {
+        say(r.log);
+      }
+      tail = r.tail;
       return true;
     } catch (e) {
       say(e instanceof SyncFail ? `실패: ${e.message}` : `실패: ${e.message}`);
@@ -495,11 +528,24 @@ async function syncBody(args, say) {
       fs.renameSync(`${base}.new`, base);
     }
   };
+  // 승인 대기면 끝 안내만, 아니면 완료 줄 뒤에 끝 안내(승인 요청 · 승인한 PC 안내)를 붙임. 마지막 줄은 질문
+  const finish = () => {
+    if (tail.startsWith('동기화 승인 대기 ')) {
+      say(tail);
+      return 0;
+    }
+    say('동기화를 마쳤습니다.');
+    if (tail) {
+      say('');
+      say(tail);
+    }
+    return 0;
+  };
 
   if (method === 'folder' || method === 'gdrive' || method === 'icloud') {
     const folder = s.folder || '';
     if (!folder) {
-      say('동기화 폴더가 비어 있음. 셋업에서 고름');
+      say('동기화 폴더가 비어 있습니다. 셋업에서 고르십시오.');
       return 1;
     }
     fs.mkdirSync(folder, { recursive: true });
@@ -507,11 +553,10 @@ async function syncBody(args, say) {
       return 1;
     }
     commitBase();
-    say('동기화 완료');
-    return 0;
+    return finish();
   }
   if (method !== 'git') {
-    say(`알 수 없는 동기화 방식: ${method}`);
+    say(`알 수 없는 동기화 방식입니다: ${method}`);
     return 1;
   }
   const g = s.git || {};
@@ -519,12 +564,13 @@ async function syncBody(args, say) {
   const branch = g.branch || 'main';
   let auth = g.auth || (g.credential ? 'keyring' : 'system');
   if (!url) {
-    say('git 저장소 주소가 비어 있음. 셋업에서 고름');
+    say('git 저장소 주소가 비어 있습니다. 셋업에서 고르십시오.');
     return 1;
   }
   const pubRepo = await githubPublic(url);
   if (pubRepo) {
-    say(`실패: 동기화 저장소 ${pubRepo} 가 공개 저장소임. 비공개로 바꾼 뒤 동기화 (GitHub 저장소 Settings → General → Danger Zone → Change visibility)`);
+    say(`실패: 동기화 저장소 ${pubRepo} 가 공개 저장소입니다. 비공개로 바꾼 뒤 동기화하십시오 `
+      + '(GitHub 저장소 Settings → General → Danger Zone → Change visibility).');
     return 1;
   }
   const repo = path.join(C.confDir(), 'sync-repo');
@@ -534,44 +580,44 @@ async function syncBody(args, say) {
     if (auth === 'token') {
       cred = 'KS_GIT_TOKEN';
       if (!store.get(cred, false)) {
-        say('git 토큰 없음. 셋업에서 토큰을 입력');
+        say('git 토큰이 없습니다. 셋업에서 토큰을 입력하십시오.');
         return 1;
       }
     } else if (auth === 'gh') {
       const host = httpsHost(url);
       if (!host) {
-        say(`GitHub 로그인(gh) 방식은 https 주소만 씀 (예: https://github.com/<계정>/<저장소>.git): ${url}`);
+        say(`GitHub 로그인(gh) 방식은 https 주소만 씁니다 (예: https://github.com/<계정>/<저장소>.git): ${url}`);
         return 1;
       }
       cred = 'KS_GH_TOKEN';
       const t = store.get(cred, false);
       if (!t || t.site !== `https://${host}`) {
-        say(`GitHub 로그인 필요 (${host}). 셋업에서 로그인`);
+        say(`GitHub 로그인 필요 (${host}). 셋업에서 로그인하십시오.`);
         return 1;
       }
     }
     if (!C.NAME_RE.test(cred)) {
-      say(`인증 항목 이름이 규칙에 맞지 않음: ${cred}`);
+      say(`인증 항목 이름이 규칙에 맞지 않습니다: ${cred}`);
       return 1;
     }
     if (!store.get(cred, false)) {
-      say(`인증 항목 없음: keyring/${cred}`);
+      say(`인증 항목이 없습니다: keyring/${cred}`);
       return 1;
     }
     if ([NODE, SELF].some((p) => p.includes("'"))) {
-      say(`node · 스킬 경로에 ' 가 있어 git 인증 도우미를 등록하지 못함: ${SELF}`);
+      say(`node · 스킬 경로에 ' 가 있어 git 인증 도우미를 등록하지 못했습니다: ${SELF}`);
       return 1;
     }
     // 토큰은 git 이 요청할 때 git-cred 가 저장소에서 읽어 줌. 다른 자격 증명 도우미는 쓰지 않음
     gitArgs.push('-c', 'credential.helper=', '-c', `credential.helper=!${C.shq(NODE)} ${C.shq(SELF)} git-cred ${cred}`);
   } else if (auth !== 'system') {
-    say(`알 수 없는 git 인증 방식: ${auth}`);
+    say(`알 수 없는 git 인증 방식입니다: ${auth}`);
     return 1;
   }
   const genv = Object.assign({}, process.env, { GIT_TERMINAL_PROMPT: '0' });
   const git = (a, input) => C.run('git', gitArgs.concat(a), input, { env: genv });
   if (!C.which('git')) {
-    say('실패: git 이 없음');
+    say('실패: git 이 없습니다. git 을 설치한 뒤 다시 동기화하십시오.');
     return 1;
   }
   if (!fs.existsSync(path.join(repo, '.git'))) {
@@ -591,7 +637,7 @@ async function syncBody(args, say) {
   for (let attempt = 1; attempt <= 2; attempt++) {
     if (git(['ls-remote', '--exit-code', '--heads', 'origin', branch]).code === 0) {
       if (git(['fetch', '-q', 'origin', branch]).code !== 0) {
-        say('git 받기 실패');
+        say('git 저장소에서 받지 못했습니다. 권한 · 네트워크를 확인한 뒤 다시 동기화하십시오.');
         return 1;
       }
       git(['checkout', '-q', '-B', branch, 'FETCH_HEAD']);
@@ -614,12 +660,11 @@ async function syncBody(args, say) {
     }
     fs.rmSync(`${base}.new`, { force: true });
     if (attempt === 2) {
-      say('git 올리기 실패. 권한 · 네트워크 확인 후 다시 동기화');
+      say('git 저장소에 올리지 못했습니다. 권한 · 네트워크를 확인한 뒤 다시 동기화하십시오.');
       return 1;
     }
   }
-  say('동기화 완료');
-  return 0;
+  return finish();
 }
 
 /**
@@ -639,7 +684,7 @@ async function cmdSync(args) {
   const dir = C.ensureDir(C.confDir());
   const lockDir = path.join(dir, 'sync.lock');
   if (!C.lock(lockDir, Number(process.env.KS_SYNC_LOCK_WAIT || 60))) {
-    say(`다른 동기화가 진행 중 (${lockDir}). 끝난 뒤 다시 실행`);
+    say(`다른 동기화가 진행 중입니다 (${lockDir}). 끝난 뒤 다시 실행하십시오.`);
     return 1;
   }
   let code;
@@ -704,7 +749,9 @@ async function autoPull(mode, noWait) {
   err('== 자동 받기 ==');
   if (!done) {
     child.unref();
-    err(noWait ? '뒤에서 받는 중 (결과는 다음 목록 때 알림)' : `${wait}초 안에 끝나지 않아 뒤에서 계속함 (결과는 다음 목록 때 알림)`);
+    err(noWait
+      ? '뒤에서 받고 있습니다 (결과는 다음 목록 때 알립니다).'
+      : `${wait}초 안에 끝나지 않아 뒤에서 계속합니다 (결과는 다음 목록 때 알립니다).`);
     return 4;
   }
   let text = '';
@@ -847,7 +894,11 @@ async function ghLogin(host, o) {
     return gh ? { line: 'gh=login-needed', note: '로그인 필요' } : { line: 'gh=missing', note: 'gh 없음' };
   }
   if (!gh) {
-    return { line: 'gh=missing', note: 'GitHub 로그인에 gh 가 필요함. 설치(Termux: pkg install gh, Debian/Ubuntu: apt install gh)하거나 셋업에서 토큰 입력을 고름' };
+    return {
+      line: 'gh=missing',
+      note: 'GitHub 로그인에 gh 가 필요합니다. 설치하거나(Termux: pkg install gh, Debian/Ubuntu: apt install gh) '
+        + '셋업에서 토큰 입력을 고르십시오.',
+    };
   }
   fs.rmSync(ghDir, { recursive: true, force: true });
   C.ensureDir(ghDir);
@@ -863,21 +914,21 @@ async function ghLogin(host, o) {
     if (!r.result) {
       const manual = `GH_CONFIG_DIR=${C.shq(ghDir)} gh auth login --hostname ${host} --git-protocol ssh --skip-ssh-key --web --insecure-storage`;
       return r.how === 'timeout'
-        ? { line: 'gh=timeout', note: '로그인을 마치지 못함. 마친 뒤 셋업을 다시 실행' }
-        : { line: 'gh=failed', note: `로그인 터미널을 띄우지 못함. 사용자가 자기 터미널에서 실행한 뒤 셋업을 다시 실행: ${manual}` };
+        ? { line: 'gh=timeout', note: '로그인을 마치지 못했습니다. 로그인을 마친 뒤 셋업을 다시 실행하십시오.' }
+        : { line: 'gh=failed', note: `로그인 터미널을 띄우지 못했습니다. 터미널에서 직접 실행한 뒤 셋업을 다시 실행하십시오: ${manual}` };
     }
   } finally {
     cleanup(job);
   }
   login = importLogin();
-  return login ? { line: `gh=ok user=${login}`, note: `로그인됨 (${login})` } : { line: 'gh=failed', note: '로그인하지 못함' };
+  return login ? { line: `gh=ok user=${login}`, note: `로그인됨 (${login})` } : { line: 'gh=failed', note: '로그인하지 못했습니다.' };
 }
 
 async function cmdGhLogin(args) {
   const o = { check: args[0] === '--check', relogin: args[0] === '--relogin' };
   const host = (o.check || o.relogin ? args[1] : args[0]) || 'github.com';
   if (!/^[A-Za-z0-9.-]+(:[0-9]+)?$/.test(host)) {
-    out(`호스트 이름이 올바르지 않음: ${host}`);
+    out(`호스트 이름이 올바르지 않습니다: ${host}`);
     out('gh=failed');
     return 1;
   }

@@ -11,7 +11,7 @@
       "displayName": "Agent Keyring",
       "source": "./plugins/agent-keyring",
       "description": "에이전트 키링. AI 가 로그인 자동화(터미널 · 브라우저 · 앱)에서 아이디 · 암호를 대화에 드러내지 않고 꺼내 쓰는 스킬. 값은 macOS 키체인 · Windows 자격 증명 관리자에만 둔다 (동기화 · 업데이트 포함)",
-      "version": "2.3.3",
+      "version": "2.4.0",
       "author": {
         "name": "agent-place"
       },

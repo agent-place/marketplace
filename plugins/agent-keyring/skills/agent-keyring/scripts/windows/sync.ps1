@@ -14,7 +14,8 @@
 #   -Approve: recipients.txt 에서 승인을 기다리는 새 PC 를 승인 (공개 키 전체 · 앞부분(age1 포함 10자 이상) · 기기 이름)
 #   -Remove: PC 승인 취소(recipients.txt 에서도 지움). 둘 다 쉼표로 여럿. 사용자가 PC 정보를 보고 확인한 뒤에만 쓴다
 # 동기화할 때 이 PC 의 age 키가 없거나 예전 형식이면 새로 만든다(kc.ps1 Initialize-KsAgeKey). 새 PC 면 공개 키를 올려 승인 대기로 끝난다
-# 출력: 항목별 처리 요약. 값은 출력하지 않는다. 같은 내용을 last-sync.log 에 남긴다. 종료 코드: 0 성공, 1 실패
+# 출력: 항목별 처리 요약(합니다체) 뒤에 끝 안내(trust.ps1 의 승인 대기 · 승인 요청, 마지막 줄은 질문)를 둔다.
+#   값은 출력하지 않는다. 같은 내용을 last-sync.log 에 남긴다. 종료 코드: 0 성공(승인 대기 포함), 1 실패
 param([string[]]$Approve = @(), [string[]]$Remove = @())
 # -File 로 부르면 배열 인자가 "a,b" 한 문자열로 오므로 쉼표로 나눔
 $approveSel = @($Approve | ForEach-Object { "$_".Split(',') } | ForEach-Object { $_.Trim() } | Where-Object { $_ })
@@ -62,19 +63,19 @@ function Stop-Sync([string]$Message) {
     exit 1
 }
 
-if (-not (Test-Path $confFile)) { Stop-Sync '설정 파일 없음. 셋업을 먼저 실행' }
+if (-not (Test-Path $confFile)) { Stop-Sync '설정 파일이 없습니다. 셋업을 먼저 실행하십시오.' }
 $config = Get-Content $confFile -Raw -Encoding UTF8 | ConvertFrom-Json
 $method = if ($config.sync) { $config.sync.method } else { 'none' }
 if (-not $method -or $method -eq 'none') {
-    '동기화 꺼짐. 셋업에서 방식을 고름'
+    '동기화가 꺼져 있습니다. 셋업에서 방식을 고르십시오.'
     exit 0
 }
 if (-not (Test-KsAge)) {
-    if (-not (Install-KsAge)) { Stop-Sync '동기화에 age 가 필요함 (자동 설치 실패). winget install FiloSottile.age 로 설치한 뒤 다시 동기화' }
+    if (-not (Install-KsAge)) { Stop-Sync '동기화에 age 가 필요합니다 (자동 설치 실패). winget install FiloSottile.age 로 설치한 뒤 다시 동기화하십시오.' }
 }
 # 이 PC 의 키가 없거나 예전 형식이면 새로 만듦(셋업을 다시 열지 않아도 됨). 새 PC 면 이 동기화에서 공개 키가 올라가 승인 대기가 됨
 $ageKey = Initialize-KsAgeKey
-if (-not $ageKey.Ok) { Stop-Sync "이 PC 의 동기화 키를 준비하지 못함. $($ageKey.Note)" }
+if (-not $ageKey.Ok) { Stop-Sync "$(Get-KsDeviceName) 의 동기화 키를 준비하지 못했습니다. $($ageKey.Note)" }
 if ($ageKey.Created) { $ageKey.Note }
 $filter =if ($env:KS_SYNC_FILTER) { $env:KS_SYNC_FILTER } else { $null }
 
@@ -124,7 +125,7 @@ function Read-Bundle([string]$Path, [string]$Identity, [switch]$Soft) {
     $r = Invoke-Native 'age' @('-d', '-i', '-', $Path) ($Identity + "`n")
     if ($r.Code -ne 0) {
         if ($Soft) { return $null }
-        Stop-Sync "$Path 복호화 실패: $($r.Err.Trim())"
+        Stop-Sync "복호화하지 못했습니다 ($Path): $($r.Err.Trim())"
     }
     $data = $r.Out | ConvertFrom-Json
     $items = @{}
@@ -160,7 +161,7 @@ function Write-Bundle([string]$Path, [string[]]$Recipients, [string]$Plain) {
     $ageArgs = @('-e', '-o', $Path)
     foreach ($r in $Recipients) { $ageArgs += @('-r', $r) }
     $r = Invoke-Native 'age' $ageArgs $Plain
-    if ($r.Code -ne 0) { Stop-Sync "$Path 암호화 실패: $($r.Err.Trim())" }
+    if ($r.Code -ne 0) { Stop-Sync "암호화하지 못했습니다 ($Path): $($r.Err.Trim())" }
 }
 
 function Test-Same($A, $B) {
@@ -195,24 +196,29 @@ function Merge-Bundle($Target, $Other) {
 }
 
 # 동기화 위치(폴더) 하나에 대한 병합. 새 base 는 $NewBase 에 씀
-# 반환: @{ Ok = 병합해 base 를 갱신했는지; Log = 처리 요약 줄 }. 함수 출력이 반환값에 섞이지 않게 다른 출력은 내지 않음
+# 반환: @{ Ok = 병합해 base 를 갱신했는지; Log = 처리 요약 줄; Tail = 끝 안내 줄(승인 대기 · 승인 요청. 맨 끝에 출력) }.
+#   함수 출력이 반환값에 섞이지 않게 다른 출력은 내지 않음
 function Invoke-Merge([string]$Dir, [string]$NewBase) {
+    $device = Get-KsDeviceInfo
     $key = Get-KsItem 'KS_AGE_KEY' -WithPassword
-    if (-not $key) { Stop-Sync '이 PC 의 age 키(keyring/KS_AGE_KEY)가 없음. 셋업에서 동기화를 켜면 만들어짐' }
+    if (-not $key) { Stop-Sync "$($device.name) 의 age 키(keyring/KS_AGE_KEY)가 없습니다. 셋업에서 동기화를 켜면 만들어집니다." }
     $identity = $key.Password.Trim()
     $key.Password = $null
     $pub = (Invoke-Native 'age-keygen' @('-y') ($identity + "`n")).Out.Trim()
-    if (-not $pub.StartsWith('age1')) { Stop-Sync 'age 공개 키를 만들지 못함' }
+    if (-not $pub.StartsWith('age1')) { Stop-Sync 'age 공개 키를 만들지 못했습니다.' }
     # 동기화는 양자 내성 키만 쓴다(age 는 예전 X25519 키와 섞어 암호화하지 않음)
-    if (-not $pub.StartsWith('age1pq1')) { Stop-Sync '이 PC 의 age 키가 예전 형식(X25519)임. 동기화는 양자 내성 키만 씀. 셋업 창을 열어 저장하면 새 키로 바뀜' }
+    if (-not $pub.StartsWith('age1pq1')) {
+        Stop-Sync "$($device.name) 의 age 키가 예전 형식(X25519)입니다. 동기화는 양자 내성 키만 씁니다. 셋업 창을 열어 저장하면 새 키로 바뀝니다."
+    }
 
     # base 가 있는데 원격 파일이 없으면 멈춤. 받지 않은(또는 지워진) 파일을 "모두 삭제됨"으로 읽어
     # 이 PC 와 다른 PC 의 항목을 전부 지우지 않게 하기 위함
     $remoteFile = Join-Path $Dir $remoteName
     $baseExists = Test-Path -LiteralPath $NewBase
     if ($baseExists -and -not (Test-Path -LiteralPath $remoteFile)) {
-        Stop-Sync ("원격 파일($remoteName)이 없음. 클라우드 앱이 아직 받지 않았거나 지워진 것일 수 있음. " +
-            '동기화 폴더 · 저장소를 확인한 뒤 다시 실행. 이 PC 항목으로 처음부터 다시 올리려면 설정 폴더의 sync-base.age 를 지운 뒤 동기화')
+        Stop-Sync ("원격 파일($remoteName)이 없습니다. 클라우드 앱이 아직 받지 않았거나 지워졌을 수 있습니다. " +
+            '동기화 폴더 · 저장소를 확인한 뒤 다시 실행하십시오. ' +
+            "$($device.name) 의 항목으로 처음부터 다시 올리려면 설정 폴더의 sync-base.age 를 지운 뒤 동기화하십시오.")
     }
 
     # 예전 형식(X25519 로만 암호화) 파일은 양자 내성 키를 쓰는 어느 PC 도 읽을 수 없으므로 버리고 다시 만든다.
@@ -222,21 +228,21 @@ function Invoke-Merge([string]$Dir, [string]$NewBase) {
     if (Test-OldFormat $remoteFile) {
         Remove-Item -LiteralPath $remoteFile -Force
         Remove-Item -LiteralPath $NewBase -Force -ErrorAction SilentlyContinue
-        $discarded.Add("예전 형식(X25519) 원격 파일 버림: $remoteName. 이 PC 항목으로 양자 내성 키 암호화 파일을 다시 만듦")
+        $discarded.Add("예전 형식(X25519) 원격 파일을 버렸습니다: $remoteName. " +
+            "$($device.name) 의 항목으로 양자 내성 키 암호화 파일을 다시 만듭니다.")
     } elseif (Test-OldFormat $NewBase) {
         Remove-Item -LiteralPath $NewBase -Force
-        $discarded.Add('예전 형식(X25519) base 버림: 원격과 처음 동기화하듯 병합')
+        $discarded.Add('예전 형식(X25519) base 를 버렸습니다. 원격과 처음 동기화하듯 병합합니다.')
     }
     $oldCopies = @(Get-ChildItem -LiteralPath $Dir -File |
         Where-Object { $_.Name -ne $remoteName -and $_.Name -match '^secrets\.json.+\.age$' -and (Test-OldFormat $_.FullName) } |
         Sort-Object Name)
     foreach ($f in $oldCopies) {
         Remove-Item -LiteralPath $f.FullName -Force
-        $discarded.Add("예전 형식(X25519) 충돌 사본 버림: $($f.Name)")
+        $discarded.Add("예전 형식(X25519) 충돌 사본을 버렸습니다: $($f.Name)")
     }
 
     $now = (Get-Date).ToUniversalTime().ToString("yyyy-MM-dd'T'HH:mm:ss'Z'")
-    $device = Get-KsDeviceInfo
     $self = [ordered]@{ key = $pub; name = $device.name; os = $device.os; added = $now }
 
     # 공개 키 목록: recipients.txt 에 이 PC 공개 키가 없으면 기기 이름 · OS · 추가 일시와 함께 추가
@@ -251,7 +257,6 @@ function Invoke-Merge([string]$Dir, [string]$NewBase) {
         [IO.File]::WriteAllText($recipientsFile, $recipientsText, $utf8)
         $entries = Get-KsRecipients $recipientsText
         $addedRecipient = $true
-        $log.Add("이 PC 공개 키를 recipients.txt 에 추가 ($pub)")
     }
     $selfEntry = $entries | Where-Object { $_.key -ceq $pub } | Select-Object -First 1
 
@@ -259,19 +264,18 @@ function Invoke-Merge([string]$Dir, [string]$NewBase) {
     $remote = Read-Bundle $remoteFile $identity -Soft
     if (-not $remote) {
         # 이 PC 가 승인되기 전에 암호화된 파일. 덮어쓰면 다른 PC 의 항목을 잃으므로 공개 키만 올리고 멈춤
-        if (-not $addedRecipient) { $log.Add('이 PC 공개 키는 이미 recipients.txt 에 있음') }
-        $log.Add("승인 대기(이 PC): $(Format-KsDevice $selfEntry)")
-        $log.Add('원격 항목을 아직 읽을 수 없음. 이미 쓰고 있는 PC 에서 이 PC 를 승인해야 한다("키링 동기화 승인" → sync --approve).')
-        $log.Add('그 PC 가 승인하고 동기화하면 이 PC 도 읽도록 다시 암호화되니, 그 뒤 이 PC 에서 다시 동기화')
-        if ($approveSel.Count -or $removeSel.Count) { $log.Add('승인 · 승인 취소는 승인된 PC 에서만 할 수 있어 하지 않음') }
-        return @{ Ok = $false; Log = $log }
+        # 승인 · 거절은 원격 파일을 읽을 수 있는 승인된 PC 에서만 한다
+        if ($approveSel.Count -or $removeSel.Count) {
+            $log.Add("$(Get-KsWithTopic $device.name) 아직 승인되지 않아 승인 · 거절을 할 수 없습니다. 승인된 PC 에서 하십시오.")
+        }
+        return @{ Ok = $false; Log = $log; Tail = (Get-KsWaitingTail $selfEntry) }
     }
 
     # 클라우드 충돌 사본(구글 드라이브 "secrets.json (1).age", iCloud "secrets.json 2.age" 등)을 원격에 합침. 읽을 수 없는 사본은 남겨 둠
     $copies = New-Object Collections.Generic.List[string]
     foreach ($f in @(Get-ChildItem -LiteralPath $Dir -File | Where-Object { $_.Name -ne $remoteName -and $_.Name -match '^secrets\.json.+\.age$' } | Sort-Object Name)) {
         $copy = Read-Bundle $f.FullName $identity -Soft
-        if (-not $copy) { $log.Add("충돌 사본 읽기 실패 $($f.Name) (남겨 둠)"); continue }
+        if (-not $copy) { $log.Add("충돌 사본을 읽지 못해 남겨 둡니다: $($f.Name)"); continue }
         Merge-Bundle $remote $copy
         Merge-KsTrust $remote $copy
         $copies.Add($f.FullName)
@@ -284,10 +288,10 @@ function Invoke-Merge([string]$Dir, [string]$NewBase) {
     }
     if ($trust.Errors.Count) {
         $lines = @($trust.Errors)
-        foreach ($e in $trust.Pending) { $lines += "승인 대기: $(Format-KsDevice $e)" }
+        foreach ($e in $trust.Pending) { $lines += "  승인 요청: $(Format-KsDevice $e)" }
         foreach ($k in (Get-KsSortedKeys $trust.Approved)) {
             $a = $trust.Approved[$k]
-            $lines += "승인됨: $(Format-KsDevice @{ key = $k; name = $a.name; os = $a.os; added = $a.added })"
+            $lines += "  승인된 PC: $(Format-KsDevice @{ key = $k; name = $a.name; os = $a.os; added = $a.added })"
         }
         Stop-Sync ($lines -join "`n")
     }
@@ -297,7 +301,8 @@ function Invoke-Merge([string]$Dir, [string]$NewBase) {
     foreach ($k in $oldKeys) {
         $info = if ($trust.Approved.ContainsKey($k)) { $trust.Approved[$k] } else { $trust.Pending | Where-Object { $_.key -ceq $k } | Select-Object -First 1 }
         [void]$trust.Approved.Remove($k)
-        $log.Add("예전 형식(X25519) 키라 뺌: $(Format-KsDevice @{ key = $k; name = $info.name; os = $info.os; added = $info.added }). 그 PC 에서 셋업을 다시 저장하면 양자 내성 키로 다시 올라옴")
+        $log.Add("예전 형식(X25519) 키라 승인 목록에서 뺐습니다: $(Format-KsDevice @{ key = $k; name = $info.name; os = $info.os; added = $info.added }). " +
+            '그 PC 에서 다시 동기화하면 양자 내성 키로 승인을 다시 요청합니다.')
     }
     $trust.Pending = @($trust.Pending | Where-Object { "$($_.key)".StartsWith('age1pq1') })
     $dropKeys = @($trust.RemovedKeys) + $oldKeys
@@ -309,8 +314,9 @@ function Invoke-Merge([string]$Dir, [string]$NewBase) {
     $linked = (-not $base.id) -or ($remote.id -eq $base.id) -or ($remote.history -contains $base.id)
     $safe = ($copies.Count -gt 0) -or ((Test-Path -LiteralPath $remoteFile) -and -not $linked)
     if ($safe) {
-        $log.Add('안전 병합: 원격 파일이 이 PC 가 마지막으로 본 것과 이어지지 않음(클라우드 미반영 · 동시 쓰기 · 충돌 사본). ' +
-            '양쪽 항목을 모두 남기고, 같은 이름은 최근 수정 값, 삭제는 그 뒤에 수정되지 않은 항목에만 반영')
+        $log.Add("안전 병합: 원격 파일이 $(Get-KsWithSubj $device.name) 마지막으로 본 것과 이어지지 않습니다" +
+            '(클라우드 미반영 · 동시 쓰기 · 충돌 사본). ' +
+            '양쪽 항목을 모두 남기고, 같은 이름은 최근 수정 값을 쓰며, 삭제는 그 뒤에 수정되지 않은 항목에만 반영합니다.')
     }
 
     $local = @{}
@@ -341,7 +347,7 @@ function Invoke-Merge([string]$Dir, [string]$NewBase) {
             $tomb = $remote.deleted[$n]
             if ($L -and $R) {
                 $take = if ((Test-Same $L $R) -or [string]$L.mtime -ge [string]$R.mtime) { 'local' } else { 'remote' }
-                if (-not (Test-Same $L $R)) { $log.Add("충돌 ${n}: $(if ($take -eq 'local') { '이 PC' } else { '원격' }) 값 사용 (최근 수정 우선)") }
+                if (-not (Test-Same $L $R)) { $log.Add("충돌 ${n}: $(if ($take -eq 'local') { "$($device.name) 의" } else { '원격' }) 값을 씁니다 (최근 수정 우선).") }
             } elseif ($L) {
                 $take = if ($tomb -and [string]$tomb -gt [string]$L.mtime) { 'delete' } else { 'local' }
             } elseif ($R) {
@@ -358,7 +364,7 @@ function Invoke-Merge([string]$Dir, [string]$NewBase) {
                 elseif (-not $R) { $take = 'local' }
                 elseif ([string]$L.mtime -ge [string]$R.mtime) { $take = 'local' }
                 else { $take = 'remote' }
-                $log.Add("충돌 ${n}: $(if ($take -eq 'local') { '이 PC' } else { '원격' }) 값 사용 (최근 수정 · 삭제보다 남은 값 우선)")
+                $log.Add("충돌 ${n}: $(if ($take -eq 'local') { "$($device.name) 의" } else { '원격' }) 값을 씁니다 (최근 수정 · 삭제보다 남은 값 우선).")
             } elseif (-not $localChanged -and $remoteChanged) {
                 $take = 'remote'
             }
@@ -370,26 +376,26 @@ function Invoke-Merge([string]$Dir, [string]$NewBase) {
             'local' {
                 $result[$n] = $L
                 $deleted.Remove($n)
-                if (-not (Test-Same $L $R)) { $log.Add("올림 $n"); $dirty = $true }
+                if (-not (Test-Same $L $R)) { $log.Add("올렸습니다: $n"); $dirty = $true }
             }
             'delete-up' {
                 $deleted[$n] = $now
-                if ($R) { $log.Add("삭제 올림 $n"); $dirty = $true }
+                if ($R) { $log.Add("삭제를 올렸습니다: $n"); $dirty = $true }
             }
             'remote' {
                 try {
                     Save-KsItem $n $R.user $R.pw $R.site $R.memo
                     $result[$n] = $R
                     $deleted.Remove($n)
-                    $log.Add("받음 $n")
+                    $log.Add("받았습니다: $n")
                 } catch {
                     $result[$n] = if ($L) { $L } else { $R }
-                    $log.Add("받기 실패 $n ($($_.Exception.Message))")
+                    $log.Add("받지 못했습니다: $n ($($_.Exception.Message))")
                 }
             }
             'delete' {
                 [void](Remove-KsItem $n)
-                $log.Add("삭제 받음 $n")
+                $log.Add("삭제를 받았습니다: $n")
                 $deleted[$n] = if ($remote.deleted.ContainsKey($n)) { $remote.deleted[$n] } else { $now }
             }
             default {
@@ -441,17 +447,16 @@ function Invoke-Merge([string]$Dir, [string]$NewBase) {
         # 합친 충돌 사본은 원격에 반영됐으므로 지움
         foreach ($f in $copies) {
             Remove-Item -LiteralPath $f
-            $log.Add("충돌 사본 합침 $(Split-Path $f -Leaf)")
+            $log.Add("충돌 사본을 합쳤습니다: $(Split-Path $f -Leaf)")
         }
     }
     Write-Bundle $NewBase @($pub) $bundle
     $bundle = $null
-    # 승인을 기다리는 PC. 사용자에게 보여 주고 승인 여부를 묻는다(스스로 승인하지 않음)
-    foreach ($e in $trust.Pending) { $log.Add("승인 대기: $(Format-KsDevice $e)$(if ($e.revoked) { ' (전에 승인을 취소한 키)' })") }
-    if (@($trust.Pending).Count) { $log.Add('승인하려면 사용자 확인 뒤 sync --approve <공개 키 앞부분 또는 기기 이름>. 모르는 PC 면 --remove 로 recipients.txt 에서 지움') }
-    $log.Add("승인된 PC: $((@($sortedRecipients | ForEach-Object { if ($approved[$_].name) { $approved[$_].name } else { $_.Substring(0, [Math]::Min(16, $_.Length)) } })) -join ', ')")
-    $log.Add("항목 $($result.Count)개, 받는 PC $($sortedRecipients.Count)대, rev $rev")
-    return @{ Ok = $true; Log = $log }
+    if ($addedRecipient) { $log.Insert(0, "$($device.name) 의 공개 키를 recipients.txt 에 올렸습니다 ($(Get-KsShortKey $pub)).") }
+    $log.Add("승인된 PC: $((@($sortedRecipients | ForEach-Object { Get-KsLabel @{ key = $_; name = $approved[$_].name } })) -join ', ')")
+    $log.Add("항목 $($result.Count)개 · 받는 PC $($sortedRecipients.Count)대 · rev $rev")
+    # 승인을 기다리는 PC 는 끝 안내로 보여 주고 승인 여부를 묻는다(스스로 승인하지 않음)
+    return @{ Ok = $true; Log = $log; Tail = (Get-KsRequestTail $trust.Pending $trust.ApprovedNow) }
 }
 
 # 같은 PC 에서 동기화가 겹치지 않게 잠금. 60초 기다려도 안 풀리면 멈춤
@@ -460,19 +465,22 @@ $lock = $null
 for ($i = 0; $i -lt 60 -and -not $lock; $i++) {
     try { $lock = [IO.File]::Open((Join-Path $confDir 'sync.lock'), 'OpenOrCreate', 'ReadWrite', 'None') } catch { Start-Sleep -Seconds 1 }
 }
-if (-not $lock) { Stop-Sync '다른 동기화가 진행 중. 끝난 뒤 다시 실행' }
+if (-not $lock) { Stop-Sync '다른 동기화가 진행 중입니다. 끝난 뒤 다시 실행하십시오.' }
 
 try {
     $newBase = "$baseFile.new"
+    # 끝 안내(승인 대기 · 승인 요청). 올리기에 성공한 뒤 맨 끝에 출력한다(마지막 줄이 질문이 되게)
+    $tail = @()
     switch ($method) {
         { $_ -in 'folder', 'gdrive', 'icloud' } {
             $folder = $config.sync.folder
-            if (-not $folder) { Stop-Sync '동기화 폴더가 비어 있음. 셋업에서 고름' }
+            if (-not $folder) { Stop-Sync '동기화 폴더가 비어 있습니다. 셋업에서 고르십시오.' }
             New-Item -ItemType Directory -Path $folder -Force | Out-Null
             Remove-Item $newBase -ErrorAction SilentlyContinue
             if (Test-Path $baseFile) { Copy-Item $baseFile $newBase }
             $m = Invoke-Merge $folder $newBase
             $m.Log
+            $tail = @($m.Tail | Where-Object { $null -ne $_ })
             if ($m.Ok) { Move-Item $newBase $baseFile -Force }
         }
         'git' {
@@ -483,35 +491,38 @@ try {
             #   예전 설정: keyring(사용자가 고른 keyring/ 항목) · system(이 PC 의 git 설정). auth 가 없으면 인증 항목이 있을 때 keyring
             $auth = $config.sync.git.auth
             if (-not $auth) { $auth = if ($cred) { 'keyring' } else { 'system' } }
-            if (-not $url) { Stop-Sync 'git 저장소 주소가 비어 있음. 셋업에서 고름' }
+            if (-not $url) { Stop-Sync 'git 저장소 주소가 비어 있습니다. 셋업에서 고르십시오.' }
             # 공개 저장소면 올리지 않음. 암호문이어도 누구나 받아 가 두고두고 풀어 볼 수 있고, 지워도 기록 · 포크에 남는다
             $publicRepo = Test-KsGitHubPublic $url
-            if ($publicRepo) { Stop-Sync "동기화 저장소 $publicRepo 가 공개 저장소임. 비공개로 바꾼 뒤 동기화 (GitHub 저장소 Settings → General → Danger Zone → Change visibility)" }
+            if ($publicRepo) {
+                Stop-Sync ("동기화 저장소 $publicRepo 가 공개 저장소입니다. 비공개로 바꾼 뒤 동기화하십시오 " +
+                    '(GitHub 저장소 Settings → General → Danger Zone → Change visibility).')
+            }
             # 도우미 명령은 git 이 셸로 실행하는 문자열에 들어가므로 이름 · 경로가 규칙에 맞는지 먼저 확인
             $helperCmd = ''
             switch ($auth) {
                 { $_ -in 'token', 'keyring', 'gh' } {
                     if ($auth -eq 'token') {
                         $cred = 'KS_GIT_TOKEN'
-                        if (-not (Get-KsItem $cred)) { Stop-Sync 'git 토큰 없음. 셋업에서 토큰을 입력' }
+                        if (-not (Get-KsItem $cred)) { Stop-Sync 'git 토큰이 없습니다. 셋업에서 토큰을 입력하십시오.' }
                     } elseif ($auth -eq 'gh') {
                         # 셋업 창에서 로그인한 계정의 토큰(keyring/KS_GH_TOKEN)만 쓴다. 이 PC 의 gh 로그인은 쓰지 않음.
                         # 동기화(자동 동기화 포함)에서는 로그인 창을 띄우지 않음. 로그인은 셋업 창 · gh-login.ps1 에서
                         $ghHost = Get-KsGitHttpsHost $url
-                        if (-not $ghHost) { Stop-Sync "GitHub 로그인(gh) 방식은 https 주소만 씀 (예: https://github.com/<계정>/<저장소>.git): $url" }
+                        if (-not $ghHost) { Stop-Sync "GitHub 로그인(gh) 방식은 https 주소만 씁니다 (예: https://github.com/<계정>/<저장소>.git): $url" }
                         $cred = 'KS_GH_TOKEN'
                         $ghItem = Get-KsItem $cred
-                        if (-not $ghItem -or $ghItem.Site -ne "https://$ghHost") { Stop-Sync "GitHub 로그인 필요 ($ghHost). 셋업 창에서 로그인" }
+                        if (-not $ghItem -or $ghItem.Site -ne "https://$ghHost") { Stop-Sync "GitHub 로그인 필요 ($ghHost). 셋업 창에서 로그인하십시오." }
                     }
-                    if (-not $cred) { Stop-Sync 'git 인증 항목이 비어 있음. 셋업에서 고름' }
-                    if (-not (Test-KsName $cred)) { Stop-Sync "인증 항목 이름이 규칙에 맞지 않음: $cred" }
-                    if (-not (Get-KsItem $cred)) { Stop-Sync "인증 항목 없음: keyring/$cred" }
-                    if ($PSScriptRoot.Contains("'")) { Stop-Sync "스킬 경로에 ' 가 있어 git 인증 도우미를 등록하지 못함: $PSScriptRoot" }
+                    if (-not $cred) { Stop-Sync 'git 인증 항목이 비어 있습니다. 셋업에서 고르십시오.' }
+                    if (-not (Test-KsName $cred)) { Stop-Sync "인증 항목 이름이 규칙에 맞지 않습니다: $cred" }
+                    if (-not (Get-KsItem $cred)) { Stop-Sync "인증 항목이 없습니다: keyring/$cred" }
+                    if ($PSScriptRoot.Contains("'")) { Stop-Sync "스킬 경로에 ' 가 있어 git 인증 도우미를 등록하지 못했습니다: $PSScriptRoot" }
                     $helper = (Join-Path $PSScriptRoot 'git-cred.ps1') -replace '\\', '/'
                     $helperCmd = "powershell.exe -NoProfile -ExecutionPolicy Bypass -File '$helper' $cred"
                 }
                 'system' { }
-                default { Stop-Sync "알 수 없는 git 인증 방식: $auth" }
+                default { Stop-Sync "알 수 없는 git 인증 방식입니다: $auth" }
             }
             $repo = Join-Path $confDir 'sync-repo'
             if (-not (Test-Path (Join-Path $repo '.git'))) {
@@ -531,7 +542,7 @@ try {
                 & git -C $repo ls-remote --exit-code --heads origin $branch *> $null
                 if ($LASTEXITCODE -eq 0) {
                     & git -C $repo fetch -q origin $branch
-                    if ($LASTEXITCODE -ne 0) { Stop-Sync 'git 받기 실패' }
+                    if ($LASTEXITCODE -ne 0) { Stop-Sync 'git 저장소에서 받지 못했습니다. 권한 · 네트워크를 확인한 뒤 다시 동기화하십시오.' }
                     & git -C $repo checkout -q -B $branch FETCH_HEAD
                     & git -C $repo reset -q --hard FETCH_HEAD
                 } else {
@@ -542,6 +553,7 @@ try {
                 if (Test-Path $baseFile) { Copy-Item $baseFile $newBase }
                 $m = Invoke-Merge $repo $newBase
                 $m.Log
+                $tail = @($m.Tail | Where-Object { $null -ne $_ })
                 if (-not $m.Ok) {
                     # 아직 읽을 수 없는 원격: 공개 키(recipients.txt)만 올리고 base 는 두지 않음
                     Remove-Item $newBase -ErrorAction SilentlyContinue
@@ -559,13 +571,22 @@ try {
                     if (Test-Path $newBase) { Move-Item $newBase $baseFile -Force }
                     $done = $true
                 } elseif ($attempt -eq 2) {
-                    Stop-Sync 'git 올리기 실패. 권한 · 네트워크 확인 후 다시 동기화'
+                    Stop-Sync 'git 저장소에 올리지 못했습니다. 권한 · 네트워크를 확인한 뒤 다시 동기화하십시오.'
                 }
             }
         }
-        default { Stop-Sync "알 수 없는 동기화 방식: $method" }
+        default { Stop-Sync "알 수 없는 동기화 방식입니다: $method" }
     }
-    '동기화 완료'
+    # 승인 대기면 끝 안내만, 아니면 완료 줄 뒤에 끝 안내(승인 요청 · 승인한 PC 안내)를 붙임. 마지막 줄은 질문
+    if ($tail.Count -and "$($tail[0])".StartsWith('동기화 승인 대기 ')) {
+        $tail
+    } else {
+        '동기화를 마쳤습니다.'
+        if ($tail.Count) {
+            ''
+            $tail
+        }
+    }
 } finally {
     $lock.Close()
 }

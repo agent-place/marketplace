@@ -69,19 +69,98 @@ function Remove-KsRecipientEntries([string]$Text, [string[]]$Keys) {
     return ''
 }
 
-# 사람이 읽는 PC 설명
+# 출력에 쓰는 공개 키 앞부분(16자). -Approve · -Remove 에 그대로 넣어 고를 수 있다(… 제외)
+function Get-KsShortKey([string]$Key) {
+    return $Key.Substring(0, [Math]::Min(16, $Key.Length)) + '…'
+}
+
+# 끝 글자에 받침이 있는지(조사 을/를 · 이/가 고르기). 한글은 정확하고, 숫자는 읽는 소리로, 영문은 l · m · n · ng 로 끝나면 받침으로 본다
+function Test-KsFinal([string]$Word) {
+    if (-not ($Word -cmatch '([\uAC00-\uD7A3A-Za-z0-9]+)[^\uAC00-\uD7A3A-Za-z0-9]*$')) { return $false }
+    $w = $Matches[1]
+    $c = [int][char]$w[$w.Length - 1]
+    if ($c -ge 0xAC00 -and $c -le 0xD7A3) { return (($c - 0xAC00) % 28) -ne 0 }
+    if ($w -cmatch '[0-9]$') { return '013678'.IndexOf($w[$w.Length - 1]) -ge 0 }
+    return $w -match '(l|m|n|ng)$'
+}
+
+# 단어 뒤에 한 칸 띄우고 목적격 조사(을/를)를 붙임. 예: "ROG 를"
+function Get-KsWithObj([string]$Word) { return "$Word $(if (Test-KsFinal $Word) { '을' } else { '를' })" }
+
+# 단어 뒤에 한 칸 띄우고 주격 조사(이/가)를 붙임
+function Get-KsWithSubj([string]$Word) { return "$Word $(if (Test-KsFinal $Word) { '이' } else { '가' })" }
+
+# 단어 뒤에 한 칸 띄우고 보조사(은/는)를 붙임
+function Get-KsWithTopic([string]$Word) { return "$Word $(if (Test-KsFinal $Word) { '은' } else { '는' })" }
+
+# UTC ISO 시각을 이 PC 의 현지 시각 "YYYY-MM-DD HH:MM UTC±HH:MM" 으로. 읽을 수 없으면 원래 값
+#   Windows 는 시간대 약칭(KST 등)을 주지 않아 UTC 와의 시차로 적는다(sync.js 는 약칭)
+function Get-KsLocalTime([string]$Iso) {
+    $d = [DateTimeOffset]::MinValue
+    $inv = [Globalization.CultureInfo]::InvariantCulture
+    if (-not $Iso -or -not [DateTimeOffset]::TryParse($Iso, $inv, [Globalization.DateTimeStyles]::AssumeUniversal, [ref]$d)) {
+        if ($Iso) { return $Iso }
+        return '모름'
+    }
+    $l = $d.ToLocalTime()
+    $sign = if ($l.Offset -lt [TimeSpan]::Zero) { '-' } else { '+' }
+    return $l.ToString('yyyy-MM-dd HH:mm', $inv) + " UTC$sign" + $l.Offset.Duration().ToString('hh\:mm')
+}
+
+# 사람이 읽는 PC 설명 한 줄: 기기 이름 · OS · 요청 시각 · 키 앞부분
 function Format-KsDevice($Entry) {
     $n = if ($Entry.name) { $Entry.name } else { '(이름 없음)' }
     $o = if ($Entry.os) { $Entry.os } else { 'OS 모름' }
-    $a = if ($Entry.added) { $Entry.added } else { '모름' }
-    return "$n · $o · 추가 $a · 키 $($Entry.key)"
+    return "$n · $o · 요청 $(Get-KsLocalTime $Entry.added) · 키 $(Get-KsShortKey $Entry.key)"
+}
+
+# 문장에 쓰는 PC 이름. 이름이 없으면 키 앞부분
+function Get-KsLabel($Entry) {
+    if ($Entry.name) { return [string]$Entry.name }
+    return Get-KsShortKey $Entry.key
+}
+
+# 이 PC 가 승인을 기다릴 때의 끝 안내 줄. 마지막 줄은 에이전트가 사용자에게 물을 질문이다
+#   $Self: recipients.txt 의 이 PC 항목. "동기화 승인 대기 1건" 제목 · 기기 줄 · 빈 줄 · 질문
+function Get-KsWaitingTail($Self) {
+    return , @('동기화 승인 대기 1건', "  $(Format-KsDevice $Self)", '', "$(Get-KsLabel $Self) 에서 다시 동기화하시겠습니까?")
+}
+
+# 승인된 PC 의 끝 안내 줄. 이번에 승인한 PC 가 할 일, 그 뒤 승인 요청 목록과 질문(요청이 있을 때). 없으면 빈 배열
+#   $Pending: 승인을 기다리는 PC(@{key; name; os; added; revoked}), $ApprovedNow: 이번에 승인한 PC
+#   요청이 1건이면 승인 여부를, 2건 이상이면 번호를 묻는다
+function Get-KsRequestTail([object[]]$Pending, [object[]]$ApprovedNow) {
+    $out = New-Object Collections.Generic.List[string]
+    $p = @($Pending | Where-Object { $_ })
+    $done = @($ApprovedNow | Where-Object { $_ })
+    if ($done.Count) {
+        $out.Add((@($done | ForEach-Object { Get-KsLabel $_ }) -join ', ') + ' 에서 다시 "키링 동기화해줘" 하면 항목을 받습니다.')
+    }
+    if (-not $p.Count) { return , $out.ToArray() }
+    if ($out.Count) { $out.Add('') }
+    $many = $p.Count -gt 1
+    $out.Add("동기화 승인 요청 $($p.Count)건")
+    for ($i = 0; $i -lt $p.Count; $i++) {
+        $num = if ($many) { "$($i + 1). " } else { '' }
+        $out.Add("  $num$(Format-KsDevice $p[$i])")
+        if ($p[$i].revoked) { $out.Add($(if ($many) { '     ' } else { '  ' }) + '주의: 전에 승인을 취소한 PC 입니다.') }
+    }
+    $out.Add('')
+    $out.Add('승인하면 요청하는 PC 에 키링을 동기화합니다.')
+    if ($many) {
+        $out.Add('승인할 번호를 고르십시오 (예: 1 · 1,2 · 전체). 거절하려면 번호 뒤에 "거절" 을 붙입니다 (예: 2 거절).')
+        $out.Add('고르지 않은 요청은 대기 상태로 남습니다.')
+    } else {
+        $out.Add("$(Get-KsWithObj (Get-KsLabel $p[0])) 승인하시겠습니까? (승인 / 거절 / 나중에)")
+    }
+    return , $out.ToArray()
 }
 
 # 후보에서 고른 것 하나. 공개 키 전체, 공개 키 앞부분(age1 포함 10자 이상), 기기 이름(대소문자 무시) 중 하나로 고른다
 # 반환: @{ Entry = 고른 후보 } 또는 @{ Error = 이유 }
 function Select-KsDevice([object[]]$Candidates, [string]$Selector) {
     $s = ([string]$Selector).Trim()
-    if (-not $s) { return @{ Error = '빈 값' } }
+    if (-not $s) { return @{ Error = '고르는 값이 비어 있습니다.' } }
     $hits = @($Candidates | Where-Object { $_.key -ceq $s })
     if (-not $hits.Count -and $s.StartsWith('age1') -and $s.Length -ge 10) {
         $hits = @($Candidates | Where-Object { $_.key.StartsWith($s, [StringComparison]::Ordinal) })
@@ -90,10 +169,10 @@ function Select-KsDevice([object[]]$Candidates, [string]$Selector) {
         $low = $s.ToLowerInvariant()
         $hits = @($Candidates | Where-Object { $_.name -and $_.name.ToLowerInvariant() -ceq $low })
     }
-    if (-not $hits.Count) { return @{ Error = '맞는 PC 없음' } }
+    if (-not $hits.Count) { return @{ Error = '맞는 PC 가 없습니다.' } }
     if ($hits.Count -gt 1) {
         $short = ($hits | ForEach-Object { $_.key.Substring(0, [Math]::Min(16, $_.key.Length)) }) -join ', '
-        return @{ Error = "여러 PC 가 맞음 ($short). 공개 키 앞부분을 더 길게" }
+        return @{ Error = "여러 PC 가 맞습니다 ($short). 공개 키 앞부분을 더 길게 주십시오." }
     }
     return @{ Entry = $hits[0] }
 }
@@ -113,7 +192,7 @@ function New-KsApproval($Info, [string]$At, [string]$By) {
 # 승인 목록을 정한다 (파일을 읽고 쓰지 않음)
 # $O: Remote(읽은 원격 묶음. approved · revoked · recipients), RemoteExists, Entries(Get-KsRecipients 결과),
 #     Self(@{key; name; os; added}), Approve · Remove(고르는 값 목록), Now(UTC 시각), Writer(이 PC 이름)
-# 반환: @{ Approved; Revoked; Pending; RemovedKeys; Errors; Log }
+# 반환: @{ Approved; Revoked; Pending; RemovedKeys; ApprovedNow; Errors; Log }. ApprovedNow: 이번에 승인한 PC(끝 안내에 씀)
 function Resolve-KsTrust($O) {
     $approved = @{}
     $revoked = @{}
@@ -135,21 +214,23 @@ function Resolve-KsTrust($O) {
         # 승인 목록이 없는 이전 형식(2.1.x 이하가 쓴 파일): 그때 받는 사람이던 PC 를 승인된 것으로 봄
         $keys = @($remote.recipients | Where-Object { "$_" -cmatch '^age1' })
         foreach ($k in $keys) { $approved[$k] = New-KsApproval (& $infoOf $k) $O.Now '이전 버전 파일' }
-        if ($keys.Count) { $log.Add("승인 목록이 없는 이전 형식 파일: 지금 받는 PC $($keys.Count)대를 승인된 것으로 봄") }
+        if ($keys.Count) { $log.Add("승인 목록이 없는 이전 형식 파일입니다. 지금 받는 PC $($keys.Count)대를 승인된 것으로 봅니다.") }
     }
     # 이 PC 는 원격 파일을 읽을 수 있으므로(또는 첫 PC) 승인된 것으로 둠
     if (-not $approved.ContainsKey($O.Self.key)) {
         $approved[$O.Self.key] = New-KsApproval (& $infoOf $O.Self.key) $O.Now $O.Writer
         $revoked.Remove($O.Self.key)
-        if ($O.RemoteExists -and $remote -and $null -ne $remote.approved) { $log.Add('이 PC 를 승인 목록에 넣음 (원격 파일을 읽을 수 있음)') }
+        if ($O.RemoteExists -and $remote -and $null -ne $remote.approved) { $log.Add("$(Get-KsWithObj $O.Writer) 승인 목록에 넣었습니다 (원격 파일을 읽을 수 있음).") }
     }
+    $approvedNow = New-Object Collections.Generic.List[object]
     foreach ($sel in @($O.Approve)) {
         $pending = @($entries | Where-Object { -not $approved.ContainsKey($_.key) })
         $m = Select-KsDevice $pending $sel
-        if ($m.Error) { $errors.Add("승인 ${sel}: $($m.Error)"); continue }
+        if ($m.Error) { $errors.Add("승인하지 못했습니다 (${sel}): $($m.Error)"); continue }
         $approved[$m.Entry.key] = New-KsApproval (& $infoOf $m.Entry.key) $O.Now $O.Writer
         $revoked.Remove($m.Entry.key)
-        $log.Add("승인함: $(Format-KsDevice $m.Entry)")
+        $approvedNow.Add($m.Entry)
+        $log.Add("$(Get-KsWithObj (Get-KsLabel $m.Entry)) 승인했습니다.")
     }
     $removedKeys = New-Object Collections.Generic.List[string]
     foreach ($sel in @($O.Remove)) {
@@ -158,19 +239,25 @@ function Resolve-KsTrust($O) {
                 @{ key = $_; name = [string]$a.name; os = [string]$a.os; added = [string]$a.added }
             }) + @($entries | Where-Object { -not $approved.ContainsKey($_.key) -and -not $removedKeys.Contains($_.key) })
         $m = Select-KsDevice $cands $sel
-        if ($m.Error) { $errors.Add("승인 취소 ${sel}: $($m.Error)"); continue }
-        if ($m.Entry.key -ceq $O.Self.key) { $errors.Add("승인 취소 ${sel}: 이 PC 는 뺄 수 없음. 다른 PC 에서 뺀다"); continue }
+        if ($m.Error) { $errors.Add("거절하거나 승인을 취소하지 못했습니다 (${sel}): $($m.Error)"); continue }
+        if ($m.Entry.key -ceq $O.Self.key) {
+            $errors.Add("거절하거나 승인을 취소하지 못했습니다 (${sel}): $(Get-KsWithTopic $O.Writer) 자기 자신을 뺄 수 없습니다. 다른 PC 에서 빼십시오.")
+            continue
+        }
+        # 승인 대기 중이던 PC 면 거절, 승인된 PC 면 승인 취소
+        $wasApproved = $approved.ContainsKey($m.Entry.key)
         $approved.Remove($m.Entry.key)
         $revoked[$m.Entry.key] = $O.Now
         $removedKeys.Add($m.Entry.key)
         $i = & $infoOf $m.Entry.key
-        $d = @{ key = $m.Entry.key; name = $(if ($m.Entry.name) { $m.Entry.name } else { $i.name }); os = $(if ($m.Entry.os) { $m.Entry.os } else { $i.os }); added = $(if ($m.Entry.added) { $m.Entry.added } else { $i.added }) }
-        $log.Add("승인 취소: $(Format-KsDevice $d)")
+        $name = Get-KsLabel @{ key = $m.Entry.key; name = $(if ($m.Entry.name) { $m.Entry.name } else { $i.name }) }
+        if ($wasApproved) { $log.Add("$name 의 승인을 취소했습니다. 다음 동기화부터 항목을 받지 못합니다.") }
+        else { $log.Add("$name 의 승인 요청을 거절하고 요청 목록에서 지웠습니다.") }
     }
     $pendingOut = @($entries | Where-Object { -not $approved.ContainsKey($_.key) -and -not $removedKeys.Contains($_.key) } | ForEach-Object {
             [ordered]@{ key = $_.key; name = $_.name; os = $_.os; added = $_.added; revoked = $revoked.ContainsKey($_.key) }
         })
-    return @{ Approved = $approved; Revoked = $revoked; Pending = $pendingOut; RemovedKeys = @($removedKeys); Errors = @($errors); Log = @($log) }
+    return @{ Approved = $approved; Revoked = $revoked; Pending = $pendingOut; RemovedKeys = @($removedKeys); ApprovedNow = @($approvedNow); Errors = @($errors); Log = @($log) }
 }
 
 # 두 묶음의 승인 목록을 합침(충돌 사본). 같은 키는 승인 · 취소 중 최근 것
