@@ -1,0 +1,830 @@
+// Bitwarden 저장소(config.json 의 store 가 "bitwarden")의 항목을 읽는다. macOS 기본 JXA 와 CommonCrypto · curl 만 쓴다(노드 · bw CLI 불필요).
+// 금고의 keyring 폴더 항목만 다룬다. 서버가 준 암호문을 설정 폴더의 bitwarden/vault.json 에 그대로 두고(평문 저장 없음), 읽을 때 필요한 칸만 복호화한다.
+// 키체인에는 개인 API 키(keyring/KS_BW_API, 계정 = client_id, 암호 = client_secret)와 복호화한 사용자 키(keyring/KS_BW_KEY)만 둔다. 마스터 암호는 저장하지 않는다.
+// 사용:
+//   osascript -l JavaScript bw.js unlock          표준 입력의 마스터 암호로 사용자 키를 풀어 키체인에 두고 금고를 받는다
+//   osascript -l JavaScript bw.js pull            금고를 받아 로컬 사본을 바꾼다. 오프라인이면 종료 코드 2, 잠금 해제가 필요하면 4
+//   osascript -l JavaScript bw.js list [--site 주소] [--match 단어] [--any]
+//                                                 이름 · 사용자 이름 · 웹사이트 · 메모를 탭으로 구분해 출력(kc.js list 와 같은 형식 · 거르기 규칙). 암호는 복호화하지 않는다
+//   osascript -l JavaScript bw.js get NAME user|site|memo
+//   osascript -l JavaScript bw.js with NAME[:칸+칸][,NAME...] 명령 [인자...]
+//                                                 with-keyring.sh 와 같은 규칙으로 고른 칸만 환경 변수로 넣고 명령을 실행한다. 종료 코드는 명령의 종료 코드
+//   osascript -l JavaScript bw.js status          서버 · 계정 · 항목 수 · 마지막으로 받은 시각
+// 종료 코드: 0 성공, 1 실패, 2 네트워크(오프라인), 4 잠금 해제 필요, 44 항목 없음 · 이름 규칙 위반
+// 시험용 환경 변수: KS_CONF_DIR(설정 폴더), KS_KEYCHAIN(키체인 파일), KS_BW_CACERT(자체 서명 서버의 인증서)
+ObjC.import('Foundation');
+ObjC.import('stdlib');
+
+ObjC.bindFunction('CCKeyDerivationPBKDF', ['int', ['unsigned int', 'void *', 'unsigned long', 'void *', 'unsigned long', 'unsigned int', 'unsigned int', 'void *', 'unsigned long']]);
+ObjC.bindFunction('CCHmac', ['void', ['unsigned int', 'void *', 'unsigned long', 'void *', 'unsigned long', 'void *']]);
+ObjC.bindFunction('CCCrypt', ['int', ['unsigned int', 'unsigned int', 'unsigned int', 'void *', 'unsigned long', 'void *', 'void *', 'unsigned long', 'void *', 'unsigned long', 'void *']]);
+ObjC.bindFunction('CCRandomGenerateBytes', ['int', ['void *', 'unsigned long']]);
+
+const PREFIX = 'keyring/';
+const NAME_RE = /^[A-Z0-9_]+$/;
+const KEY_ITEM = 'KS_BW_KEY';
+const API_ITEM = 'KS_BW_API';
+// Bitwarden DeviceType.MacOsCLI
+const DEVICE_TYPE = '24';
+const CLIENT_VERSION = '2026.11.1';
+
+/** 종료 코드를 담은 오류 */
+class KsError extends Error {
+  constructor(message, code) {
+    super(message);
+    this.code = code;
+  }
+}
+
+/**
+ * 프로세스 환경 변수. 없으면 null ($.getenv 는 없는 변수에서 예외를 냄)
+ * @param {string} k
+ * @return {?string}
+ */
+function env(k) {
+  const v = $.NSProcessInfo.processInfo.environment.objectForKey(k);
+  return v.isNil() ? null : v.js;
+}
+
+const KEYCHAIN = env('KS_KEYCHAIN');
+const CONF_DIR = env('KS_CONF_DIR') || `${env('XDG_CONFIG_HOME') || env('HOME') + '/.config'}/agent-keyring`;
+const VAULT = `${CONF_DIR}/bitwarden/vault.json`;
+
+// ── 바이트 ───────────────────────────────────────────────────
+
+/** @return {NSData} UTF-8 바이트 */
+const utf8 = (s) => $(s).dataUsingEncoding($.NSUTF8StringEncoding);
+
+/** @return {string} base64 */
+const toB64 = (d) => d.base64EncodedStringWithOptions(0).js;
+
+/**
+ * base64 를 바이트로. 형식이 틀리면 예외
+ * @param {string} s
+ * @return {NSData}
+ */
+function fromB64(s) {
+  const d = $.NSData.alloc.initWithBase64EncodedStringOptions($(String(s)), 0);
+  if (d.isNil()) {
+    throw new KsError('base64 형식이 아닙니다', 1);
+  }
+  return d;
+}
+
+/**
+ * UTF-8 바이트를 문자열로. 올바른 UTF-8 이 아니면 예외
+ * @param {NSData} d
+ * @return {string}
+ */
+function str(d) {
+  const s = $.NSString.alloc.initWithDataEncoding(d, $.NSUTF8StringEncoding);
+  if (s.isNil()) {
+    throw new KsError('복호화한 값이 UTF-8 이 아닙니다', 1);
+  }
+  return s.js;
+}
+
+/** 바이트 배열(0~255). 작은 값(크기 · 키 hex)에만 쓴다 */
+function bytes(d) {
+  const t = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+  const out = [];
+  let buf = 0;
+  let bits = 0;
+  for (const ch of toB64(d).replace(/=+$/, '')) {
+    buf = ((buf << 6) | t.indexOf(ch)) & 0xffffff;
+    bits += 6;
+    if (bits >= 8) {
+      bits -= 8;
+      out.push((buf >> bits) & 255);
+    }
+  }
+  return out;
+}
+
+const hex = (d) => bytes(d).map((b) => (b < 16 ? '0' : '') + b.toString(16)).join('');
+// NSData.length 는 JXA 에서 문자열로 돌아오므로 숫자로 바꿔 쓴다
+const len = (d) => Number(d.length);
+const sub = (d, off, len) => d.subdataWithRange($.NSMakeRange(off, len));
+
+/** 바이트 잇기 */
+function cat(...ds) {
+  const m = $.NSMutableData.data;
+  ds.forEach((d) => m.appendData(d));
+  return m;
+}
+
+function random(n) {
+  const out = $.NSMutableData.dataWithLength(n);
+  if ($.CCRandomGenerateBytes(out.mutableBytes, n) !== 0) {
+    throw new KsError('난수를 만들지 못했습니다', 1);
+  }
+  return out;
+}
+
+// ── 암호 (CommonCrypto) ─────────────────────────────────────
+
+/**
+ * PBKDF2-HMAC-SHA256
+ * @param {NSData} pass
+ * @param {NSData} salt
+ * @param {number} iter
+ * @return {NSData} 32바이트
+ */
+function pbkdf2(pass, salt, iter) {
+  const out = $.NSMutableData.dataWithLength(32);
+  // kCCPBKDF2 = 2, kCCPRFHmacAlgSHA256 = 3
+  if ($.CCKeyDerivationPBKDF(2, pass.bytes, len(pass), salt.bytes, len(salt), 3, iter, out.mutableBytes, 32) !== 0) {
+    throw new KsError('PBKDF2 실패', 1);
+  }
+  return out;
+}
+
+/** HMAC-SHA256 */
+function hmac(key, data) {
+  const out = $.NSMutableData.dataWithLength(32);
+  // kCCHmacAlgSHA256 = 2
+  $.CCHmac(2, key.bytes, len(key), data.bytes, len(data), out.mutableBytes);
+  return out;
+}
+
+/** HKDF-Expand(SHA256) 32바이트. Bitwarden 은 마스터 키를 extract 없이 늘린다 */
+const hkdfExpand = (prk, info) => hmac(prk, cat(utf8(info), fromB64('AQ==')));
+
+/**
+ * 같은 바이트인지 상수 시간으로 비교한다(무작위 키로 한 번 더 HMAC 한 값을 비교)
+ * @return {boolean}
+ */
+function same(a, b) {
+  const k = random(32);
+  return hmac(k, a).isEqualToData(hmac(k, b));
+}
+
+/**
+ * AES-256-CBC (PKCS7)
+ * @param {number} op 0 암호화, 1 복호화
+ * @return {NSData}
+ */
+function aesCbc(op, key, iv, input) {
+  const out = $.NSMutableData.dataWithLength(len(input) + 16);
+  const moved = $.NSMutableData.dataWithLength(8);
+  // kCCAlgorithmAES = 0, kCCOptionPKCS7Padding = 1
+  const rc = $.CCCrypt(op, 0, 1, key.bytes, len(key), iv.bytes, input.bytes, len(input), out.mutableBytes, len(out), moved.mutableBytes);
+  if (rc !== 0) {
+    throw new KsError(`AES ${op ? '복호화' : '암호화'} 실패 (${rc})`, 1);
+  }
+  const n = bytes(moved).reduce((acc, b, i) => acc + b * 2 ** (8 * i), 0);
+  return sub(out, 0, n);
+}
+
+/**
+ * 64바이트 키(암호화 32 + MAC 32)
+ * @param {NSData} d
+ * @return {{enc: NSData, mac: NSData}}
+ */
+function symKey(d) {
+  if (len(d) !== 64) {
+    throw new KsError(`키 길이가 맞지 않습니다 (${len(d)})`, 1);
+  }
+  return { enc: sub(d, 0, 32), mac: sub(d, 32, 32) };
+}
+
+/** 마스터 키를 HKDF 로 늘린 키(사용자 키 암호문을 풀 때 쓴다) */
+const stretch = (mk) => ({ enc: hkdfExpand(mk, 'enc'), mac: hkdfExpand(mk, 'mac') });
+
+/**
+ * EncString 복호화. 형식 2(AES-256-CBC + HMAC-SHA256)만 받는다. MAC 을 먼저 확인하고, 다르면 값을 쓰지 않고 예외
+ * @param {string} enc "2.iv|ct|mac"
+ * @param {{enc: NSData, mac: NSData}} key
+ * @return {NSData}
+ */
+function decrypt(enc, key) {
+  const m = /^(\d+)\.([^|]+)\|([^|]+)\|([^|]+)$/.exec(String(enc));
+  if (!m) {
+    const t = /^(\d+)\./.exec(String(enc));
+    throw new KsError(t ? `지원하지 않는 암호문 형식입니다 (형식 ${t[1]})` : '암호문 형식이 아닙니다', 1);
+  }
+  if (m[1] !== '2') {
+    throw new KsError(`지원하지 않는 암호문 형식입니다 (형식 ${m[1]})`, 1);
+  }
+  const iv = fromB64(m[2]);
+  const ct = fromB64(m[3]);
+  const mac = fromB64(m[4]);
+  if (len(iv) !== 16 || len(mac) !== 32 || !same(hmac(key.mac, cat(iv, ct)), mac)) {
+    throw new KsError('암호문 검증(MAC)에 실패했습니다', 1);
+  }
+  return aesCbc(1, key.enc, iv, ct);
+}
+
+/** EncString 을 문자열로. 값이 없으면 빈 문자열 */
+const decStr = (enc, key) => (enc ? str(decrypt(enc, key)) : '');
+
+/**
+ * EncString 암호화(형식 2)
+ * @param {NSData} plain
+ * @param {{enc: NSData, mac: NSData}} key
+ * @return {string}
+ */
+function encrypt(plain, key) {
+  const iv = random(16);
+  const ct = aesCbc(0, key.enc, iv, plain);
+  return `2.${toB64(iv)}|${toB64(ct)}|${toB64(hmac(key.mac, cat(iv, ct)))}`;
+}
+
+// ── 명령 실행 ───────────────────────────────────────────────
+
+/**
+ * 명령을 실행한다. input 이 있으면 표준 입력으로 넘긴다(비밀 값을 인자에 드러내지 않기 위해)
+ * @param {string[]} args 실행 파일(절대 경로)과 인자
+ * @param {string} [input]
+ * @return {{out: string, err: string, code: number}}
+ */
+function exec(args, input) {
+  const task = $.NSTask.alloc.init;
+  task.launchPath = args[0];
+  task.arguments = args.slice(1);
+  const o = $.NSPipe.pipe;
+  const e = $.NSPipe.pipe;
+  const i = $.NSPipe.pipe;
+  task.standardOutput = o;
+  task.standardError = e;
+  task.standardInput = input === undefined ? $.NSFileHandle.fileHandleWithNullDevice : i;
+  task.launch;
+  if (input !== undefined) {
+    i.fileHandleForWriting.writeData(utf8(input));
+    i.fileHandleForWriting.closeFile;
+  }
+  // 출력이 파이프 버퍼보다 클 수 있어 끝까지 읽은 뒤 기다림
+  const out = o.fileHandleForReading.readDataToEndOfFile;
+  const err = e.fileHandleForReading.readDataToEndOfFile;
+  task.waitUntilExit;
+  const s = (d) => {
+    const v = $.NSString.alloc.initWithDataEncoding(d, $.NSUTF8StringEncoding);
+    return v.isNil() ? '' : v.js;
+  };
+  return { out: s(out), err: s(err), code: task.terminationStatus };
+}
+
+/** 표준 오류로 한 줄 */
+function warn(line) {
+  $.NSFileHandle.fileHandleWithStandardError.writeData(utf8(line + '\n'));
+}
+
+/** 표준 입력 전체 */
+function stdin() {
+  const d = $.NSFileHandle.fileHandleWithStandardInput.readDataToEndOfFile;
+  return str(d);
+}
+
+// ── 키체인 ──────────────────────────────────────────────────
+
+const sec = (args) => ['/usr/bin/security'].concat(args, KEYCHAIN ? [KEYCHAIN] : []);
+
+/** security -i 명령 줄의 큰따옴표 값 */
+const secQ = (s) => `"${String(s).replace(/[\\"]/g, '\\$&')}"`;
+
+/**
+ * 키체인 keyring/NAME 항목의 계정과 암호. 없으면 null
+ * @param {string} name
+ * @return {?{user: string, pw: string}}
+ */
+function kcRead(name) {
+  const r = exec(sec(['find-generic-password', '-s', PREFIX + name, '-g']));
+  if (r.code !== 0) {
+    return null;
+  }
+  // -g 는 암호를 표준 오류로, 속성을 표준 출력으로 낸다. KS_ 항목 값은 ASCII(base64 · client_secret)라 평문 형식만 받는다
+  const pw = /^password: "(.*)"$/m.exec(r.err);
+  const acct = /"acct"<blob>="(.*)"/.exec(r.out);
+  if (!pw) {
+    throw new KsError(`키체인 값을 읽지 못했습니다: ${PREFIX}${name}`, 1);
+  }
+  return { user: acct ? acct[1] : '', pw: pw[1] };
+}
+
+/**
+ * 키체인 keyring/NAME 항목 저장. 값은 security -i 의 표준 입력(-X hex)으로 넘겨 인자에 드러나지 않는다
+ * @param {string} name
+ * @param {string} user
+ * @param {string} value
+ */
+function kcWrite(name, user, value) {
+  const line = `add-generic-password -U -a ${secQ(user)} -s ${secQ(PREFIX + name)} -l ${secQ(PREFIX + name)} -X "${hex(utf8(value))}"${KEYCHAIN ? ' ' + secQ(KEYCHAIN) : ''}\n`;
+  exec(['/usr/bin/security', '-i'], line);
+  const back = kcRead(name);
+  if (!back || back.pw !== value) {
+    throw new KsError(`키체인에 저장하지 못했습니다: ${PREFIX}${name}`, 1);
+  }
+}
+
+// ── 설정 · 로컬 사본 ────────────────────────────────────────
+
+function readJson(path, fallback) {
+  const s = $.NSString.stringWithContentsOfFileEncodingError(path, $.NSUTF8StringEncoding, null);
+  return s.isNil() ? fallback : JSON.parse(s.js);
+}
+
+/** 소유자만 읽고 쓰는 파일로 원자적으로 쓴다 */
+function writePrivate(path, text) {
+  const fm = $.NSFileManager.defaultManager;
+  const dir = path.replace(/\/[^/]+$/, '');
+  fm.createDirectoryAtPathWithIntermediateDirectoriesAttributesError(dir, true, $({ NSFilePosixPermissions: 0o700 }), null);
+  const tmp = `${path}.tmp`;
+  if (!$(text).writeToFileAtomicallyEncodingError(tmp, false, $.NSUTF8StringEncoding, null)) {
+    throw new KsError(`파일을 쓰지 못했습니다: ${path}`, 1);
+  }
+  fm.setAttributesOfItemAtPathError($({ NSFilePosixPermissions: 0o600 }), tmp, null);
+  fm.removeItemAtPathError(path, null);
+  if (!fm.moveItemAtPathToPathError(tmp, path, null)) {
+    throw new KsError(`파일을 쓰지 못했습니다: ${path}`, 1);
+  }
+}
+
+/**
+ * config.json 의 bitwarden 설정. 기기 ID 가 없으면 만들어 저장한다
+ * @return {{server: string, folder: string, deviceId: string}}
+ */
+function config() {
+  const path = `${CONF_DIR}/config.json`;
+  const conf = readJson(path, {});
+  const bw = conf.bitwarden || {};
+  if (!bw.server) {
+    throw new KsError('Bitwarden 서버 주소가 설정되지 않았습니다. 셋업에서 설정하십시오.', 1);
+  }
+  if (!bw.deviceId) {
+    bw.deviceId = $.NSUUID.UUID.UUIDString.js.toLowerCase();
+    conf.bitwarden = bw;
+    writePrivate(path, JSON.stringify(conf, null, 2) + '\n');
+  }
+  return { server: bw.server, folder: bw.folder || 'keyring', deviceId: bw.deviceId };
+}
+
+/**
+ * 서버 주소에서 API · identity 주소. bitwarden.com · bitwarden.eu 는 따로 둔 주소를, 자체 서버는 /api · /identity 를 쓴다
+ * @param {string} server
+ * @return {{api: string, identity: string}}
+ */
+function urls(server) {
+  const s = String(server).trim().replace(/\/+$/, '');
+  if (!/^https:\/\/[^/\s]+/.test(s)) {
+    throw new KsError(`Bitwarden 서버 주소는 https:// 로 시작해야 합니다: ${s}`, 1);
+  }
+  const cloud = /^https:\/\/(?:vault\.)?bitwarden\.(com|eu)$/.exec(s);
+  if (cloud) {
+    return { api: `https://api.bitwarden.${cloud[1]}`, identity: `https://identity.bitwarden.${cloud[1]}` };
+  }
+  return { api: `${s}/api`, identity: `${s}/identity` };
+}
+
+// ── HTTP (curl) ─────────────────────────────────────────────
+
+/** curl 설정 파일의 큰따옴표 값 */
+const curlQ = (s) => `"${String(s).replace(/[\\"]/g, '\\$&').replace(/\n/g, '\\n').replace(/\r/g, '\\r').replace(/\t/g, '\\t')}"`;
+
+/**
+ * HTTPS 요청. 주소 · 헤더 · 본문은 curl 설정(-K -)으로 표준 입력에 넘겨 프로세스 인자에 드러나지 않는다
+ * @param {string} method
+ * @param {string} url
+ * @param {{form?: Object<string,string>, json?: Object, token?: string}} [opt]
+ * @return {{status: number, body: *}} JSON 응답이면 파싱한 값
+ */
+function http(method, url, opt) {
+  const o = opt || {};
+  const lines = [
+    `url = ${curlQ(url)}`, `request = ${curlQ(method)}`, 'silent', 'show-error', 'http1.1', 'max-time = 20', 'proto = "=https"',
+    'write-out = "\\n%{http_code}"',
+    `header = ${curlQ('Accept: application/json')}`,
+    `header = ${curlQ('Device-Type: ' + DEVICE_TYPE)}`,
+    `header = ${curlQ('Bitwarden-Client-Name: cli')}`,
+    `header = ${curlQ('Bitwarden-Client-Version: ' + CLIENT_VERSION)}`,
+  ];
+  const ca = env('KS_BW_CACERT');
+  if (ca) {
+    lines.push(`cacert = ${curlQ(ca)}`);
+  }
+  if (o.token) {
+    lines.push(`header = ${curlQ('Authorization: Bearer ' + o.token)}`);
+  }
+  if (o.form) {
+    lines.push(`header = ${curlQ('Content-Type: application/x-www-form-urlencoded; charset=utf-8')}`);
+    lines.push(`data-raw = ${curlQ(Object.keys(o.form).map((k) => `${encodeURIComponent(k)}=${encodeURIComponent(o.form[k])}`).join('&'))}`);
+  } else if (o.json) {
+    lines.push(`header = ${curlQ('Content-Type: application/json; charset=utf-8')}`);
+    lines.push(`data-raw = ${curlQ(JSON.stringify(o.json))}`);
+  }
+  const r = exec(['/usr/bin/curl', '-K', '-'], lines.join('\n') + '\n');
+  const cut = r.out.lastIndexOf('\n');
+  const status = Number(r.out.slice(cut + 1)) || 0;
+  if (r.code !== 0 || status === 0) {
+    throw new KsError(`Bitwarden 서버에 연결하지 못했습니다 (${(r.err.trim().split('\n').pop() || 'curl ' + r.code)})`, 2);
+  }
+  const text = r.out.slice(0, cut);
+  let body = text;
+  try {
+    body = text ? JSON.parse(text) : null;
+  } catch (e) {
+    // JSON 이 아니면 문자열 그대로
+  }
+  return { status, body };
+}
+
+/** 응답 필드. 서버에 따라 camelCase · PascalCase 가 섞여 둘 다 본다 */
+function f(o, k) {
+  if (!o) {
+    return undefined;
+  }
+  return o[k] !== undefined ? o[k] : o[k[0].toUpperCase() + k.slice(1)];
+}
+
+/** 응답 오류 문구 */
+function errText(res) {
+  const b = res.body || {};
+  const m = f(b, 'message') || f(b, 'error_description') || f(b, 'errorModel') && f(f(b, 'errorModel'), 'message') || f(b, 'error');
+  return `${res.status}${m ? ' ' + (typeof m === 'string' ? m : JSON.stringify(m)) : ''}`;
+}
+
+/**
+ * API 키로 접근 토큰을 받는다. 토큰은 저장하지 않는다
+ * @return {string}
+ */
+function token(conf, u) {
+  const api = kcRead(API_ITEM);
+  if (!api || !api.user || !api.pw) {
+    throw new KsError(`Bitwarden API 키가 없습니다(${PREFIX}${API_ITEM}). 셋업에서 입력하십시오.`, 4);
+  }
+  const res = http('POST', `${u.identity}/connect/token`, {
+    form: {
+      grant_type: 'client_credentials', scope: 'api', client_id: api.user, client_secret: api.pw,
+      deviceType: DEVICE_TYPE, deviceIdentifier: conf.deviceId, deviceName: 'agent-keyring',
+    },
+  });
+  const t = f(res.body, 'access_token');
+  if (res.status !== 200 || !t) {
+    throw new KsError(`Bitwarden 로그인에 실패했습니다 (${errText(res)}). API 키를 확인하십시오.`, 1);
+  }
+  return t;
+}
+
+/**
+ * 금고를 받아 keyring 폴더 항목만 로컬 사본 형식으로 줄인다(암호문 그대로)
+ * @return {Object} 로컬 사본
+ */
+function fetchVault(conf, u, tok) {
+  const res = http('GET', `${u.api}/sync?excludeDomains=true`, { token: tok });
+  if (res.status !== 200 || !res.body) {
+    throw new KsError(`금고를 받지 못했습니다 (${errText(res)})`, 1);
+  }
+  const profile = f(res.body, 'profile') || {};
+  return {
+    version: 1,
+    server: conf.server,
+    email: f(profile, 'email'),
+    userKey: f(profile, 'key'),
+    folders: (f(res.body, 'folders') || []).map((x) => ({ id: f(x, 'id'), name: f(x, 'name') })),
+    ciphers: (f(res.body, 'ciphers') || [])
+      .filter((c) => f(c, 'type') === 1 && !f(c, 'deletedDate') && !f(c, 'organizationId') && f(c, 'folderId'))
+      .map((c) => {
+        const l = f(c, 'login') || {};
+        const uris = f(l, 'uris') || [];
+        return {
+          id: f(c, 'id'), folderId: f(c, 'folderId'), key: f(c, 'key') || null, name: f(c, 'name'), notes: f(c, 'notes') || null,
+          username: f(l, 'username') || null, password: f(l, 'password') || null, uri: uris.length ? f(uris[0], 'uri') : null,
+          revisionDate: f(c, 'revisionDate'),
+        };
+      }),
+    fetched: new Date().toISOString(),
+  };
+}
+
+/** 저장된 사용자 키. 없으면 종료 코드 4 */
+function userKey() {
+  const k = kcRead(KEY_ITEM);
+  if (!k) {
+    throw new KsError('Bitwarden 잠금 해제가 필요합니다. 셋업에서 마스터 암호를 입력하십시오.', 4);
+  }
+  return symKey(fromB64(k.pw));
+}
+
+/**
+ * 로컬 사본에서 keyring 폴더의 항목들. 이름을 복호화해 규칙에 맞는 것만, 같은 이름이 여럿이면 뺀다
+ * @return {{items: Object<string, Object>, skipped: number, dup: string[]}}
+ */
+function vaultItems(vault, key, folderName) {
+  const folder = (vault.folders || []).find((x) => {
+    try {
+      return decStr(x.name, key) === folderName;
+    } catch (e) {
+      return false;
+    }
+  });
+  const items = {};
+  const dup = new Set();
+  let skipped = 0;
+  if (!folder) {
+    return { items, skipped, dup: [] };
+  }
+  for (const c of vault.ciphers || []) {
+    if (c.folderId !== folder.id) {
+      continue;
+    }
+    // 항목 키가 있으면 사용자 키로 풀어 그 항목의 칸을 연다
+    const k = c.key ? symKey(decrypt(c.key, key)) : key;
+    const title = decStr(c.name, k);
+    const name = title.startsWith(PREFIX) ? title.slice(PREFIX.length) : title;
+    if (!NAME_RE.test(name) || name.startsWith('KS_')) {
+      skipped++;
+      continue;
+    }
+    if (items[name]) {
+      dup.add(name);
+      continue;
+    }
+    items[name] = { cipher: c, key: k };
+  }
+  dup.forEach((n) => delete items[n]);
+  return { items, skipped, dup: Array.from(dup).sort() };
+}
+
+function loadVault() {
+  const v = readJson(VAULT, null);
+  if (!v) {
+    throw new KsError('Bitwarden 금고를 아직 받지 않았습니다. 셋업에서 잠금 해제하십시오.', 4);
+  }
+  return v;
+}
+
+// ── 목록 거르기(kc.js 와 같은 규칙) ─────────────────────────
+
+/** kc.js siteHost 와 같은 규칙 */
+function siteHost(site) {
+  let s = String(site || '').trim().toLowerCase();
+  const i = s.indexOf('://');
+  if (i >= 0) {
+    s = s.slice(i + 3);
+  }
+  s = s.split(/[/?#]/)[0];
+  s = s.slice(s.lastIndexOf('@') + 1);
+  return s.replace(/:\d*$/, '').replace(/^\[|\]$/g, '').replace(/\.$/, '');
+}
+
+/** kc.js listMatches 와 같은 규칙 */
+function listMatches(it, site, match, any) {
+  if (any && site && match) {
+    return listMatches(it, site, '') || listMatches(it, '', match);
+  }
+  if (site) {
+    const q = siteHost(site);
+    const h = siteHost(it.site);
+    if (!q || !h) {
+      return false;
+    }
+    const subd = (a, b) => a.endsWith('.' + b) && b.includes('.');
+    if (!(q === h || subd(q, h) || subd(h, q))) {
+      return false;
+    }
+  }
+  if (match) {
+    const w = match.toLowerCase();
+    if (![it.name, it.user, it.site, it.memo].some((x) => String(x || '').toLowerCase().includes(w))) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/** 목록 줄의 칸에서 탭 · 줄바꿈을 공백으로 */
+const cell = (s) => String(s || '').replace(/[\t\r\n]+/g, ' ');
+
+// ── 명령 ────────────────────────────────────────────────────
+
+/** 표준 입력의 마스터 암호로 잠금을 풀고 금고를 받는다 */
+function cmdUnlock() {
+  const pw = stdin().replace(/\r?\n$/, '');
+  if (!pw) {
+    throw new KsError('마스터 암호가 비어 있습니다', 1);
+  }
+  const conf = config();
+  const u = urls(conf.server);
+  const vault = fetchVault(conf, u, token(conf, u));
+  if (!vault.email || !vault.userKey) {
+    throw new KsError('금고 응답에 계정 정보가 없습니다', 1);
+  }
+  const pre = http('POST', `${u.identity}/accounts/prelogin`, { json: { email: vault.email } });
+  if (pre.status !== 200) {
+    throw new KsError(`KDF 설정을 받지 못했습니다 (${errText(pre)})`, 1);
+  }
+  const kdf = f(pre.body, 'kdf');
+  const iter = f(pre.body, 'kdfIterations');
+  if (kdf !== 0) {
+    throw new KsError('이 계정의 KDF 는 Argon2id 입니다. 아직 PBKDF2 계정만 지원합니다. Bitwarden 웹 금고의 보안 > 키에서 KDF 를 PBKDF2-SHA256 으로 바꾸십시오.', 1);
+  }
+  const mk = pbkdf2(utf8(pw), utf8(vault.email.trim().toLowerCase()), iter);
+  let uk;
+  try {
+    uk = decrypt(vault.userKey, stretch(mk));
+  } catch (e) {
+    // 키가 틀리면 MAC 검증에서 걸린다. 그 밖의 오류(형식 등)는 그대로 알린다
+    throw /MAC/.test(e.message) ? new KsError('마스터 암호가 맞지 않습니다', 5) : e;
+  }
+  symKey(uk);
+  kcWrite(KEY_ITEM, vault.email, toB64(uk));
+  writePrivate(VAULT, JSON.stringify(vault));
+  const { items } = vaultItems(vault, symKey(uk), conf.folder);
+  return `잠금 해제했습니다: ${vault.email} (${conf.folder} 폴더 항목 ${Object.keys(items).length}개)`;
+}
+
+/** 금고를 받아 로컬 사본을 바꾼다 */
+function cmdPull() {
+  const conf = config();
+  const u = urls(conf.server);
+  const key = userKey();
+  const vault = fetchVault(conf, u, token(conf, u));
+  // 서버의 사용자 키 암호문이 바뀌어도(마스터 암호 변경) 사용자 키는 같다. 항목을 저장된 사용자 키로 풀 수 없으면(키 교체) 잠금 해제를 다시 받는다
+  const check = vault.ciphers[0];
+  if (check) {
+    try {
+      decrypt(check.key || check.name, key);
+    } catch (e) {
+      throw new KsError('저장된 사용자 키로 금고를 풀지 못했습니다(키 교체). 셋업에서 다시 잠금 해제하십시오.', 4);
+    }
+  }
+  writePrivate(VAULT, JSON.stringify(vault));
+  const { items, skipped, dup } = vaultItems(vault, key, conf.folder);
+  const out = [`받았습니다: ${conf.folder} 폴더 항목 ${Object.keys(items).length}개`];
+  if (skipped) {
+    out.push(`이름 규칙에 맞지 않아 뺀 항목 ${skipped}개`);
+  }
+  if (dup.length) {
+    out.push(`같은 이름이 여럿이라 뺀 항목: ${dup.join(', ')}`);
+  }
+  return out.join('\n');
+}
+
+/** 이름 · 사용자 이름 · 웹사이트 · 메모(암호는 복호화하지 않음) */
+function fields(it) {
+  const c = it.cipher;
+  return { user: decStr(c.username, it.key), site: decStr(c.uri, it.key), memo: decStr(c.notes, it.key) };
+}
+
+function cmdList(argv) {
+  let site = '';
+  let match = '';
+  let any = false;
+  for (let i = 0; i < argv.length; i++) {
+    if (argv[i] === '--any') {
+      any = true;
+    } else if (argv[i] === '--site' && i + 1 < argv.length) {
+      site = argv[++i];
+    } else if (argv[i] === '--match' && i + 1 < argv.length) {
+      match = argv[++i];
+    } else if (!argv[i].startsWith('-') && !match) {
+      match = argv[i];
+    } else {
+      throw new KsError('사용: bw.js list [--site 주소] [--match 단어] [--any]', 2);
+    }
+  }
+  const conf = config();
+  const { items, skipped, dup } = vaultItems(loadVault(), userKey(), conf.folder);
+  const rows = Object.keys(items).sort().map((n) => Object.assign({ name: n }, fields(items[n])))
+    .filter((r) => listMatches(r, site, match, any));
+  if (skipped) {
+    warn(`[agent-keyring 알림] Bitwarden ${conf.folder} 폴더에 이름 규칙(영문 대문자 · 숫자 · _)에 맞지 않는 항목 ${skipped}개가 있어 뺐습니다`);
+  }
+  if (dup.length) {
+    warn(`[agent-keyring 알림] Bitwarden ${conf.folder} 폴더에 같은 이름이 여럿이라 뺀 항목: ${dup.join(', ')}`);
+  }
+  if ((site || match) && !rows.length) {
+    throw new KsError('', 1);
+  }
+  return rows.map((r) => [r.name, r.user, r.site, r.memo].map(cell).join('\t')).join('\n');
+}
+
+function cmdGet(argv) {
+  if (argv.length !== 2 || !['user', 'site', 'memo'].includes(argv[1])) {
+    throw new KsError('사용: bw.js get NAME user|site|memo', 2);
+  }
+  const conf = config();
+  const it = vaultItems(loadVault(), userKey(), conf.folder).items[argv[0]];
+  if (!it) {
+    throw new KsError('', 44);
+  }
+  return fields(it)[argv[1]];
+}
+
+/**
+ * 고른 칸만 환경 변수로 넣고 명령을 실행한다. 명령은 이 프로세스의 표준 입출력을 그대로 쓴다
+ * @return {number} 명령의 종료 코드
+ */
+function cmdWith(argv) {
+  if (argv.length < 2) {
+    throw new KsError('사용: bw.js with NAME[:칸+칸][,NAME...] 명령 [인자...]', 2);
+  }
+  const specs = argv[0].split(',').filter(Boolean);
+  if (!specs.length) {
+    throw new KsError('항목 이름이 필요함 (예: JIRA, GITHUB:PW, JIRA,DB:USER+PW)', 44);
+  }
+  const conf = config();
+  const { items } = vaultItems(loadVault(), userKey(), conf.folder);
+  const add = {};
+  for (const spec of specs) {
+    const [name, fl] = spec.split(':');
+    const want = fl === undefined ? ['USER', 'PW', 'URL'] : fl.toUpperCase().split('+').filter(Boolean);
+    if (!NAME_RE.test(name) || name.startsWith('KS_')) {
+      throw new KsError(`쓸 수 없는 이름: ${name}`, 44);
+    }
+    if (!want.length) {
+      throw new KsError(`칸이 비어 있음: ${spec}`, 44);
+    }
+    const bad = want.find((x) => !['USER', 'PW', 'URL', 'MEMO'].includes(x));
+    if (bad) {
+      throw new KsError(`모르는 칸: ${bad} (USER · PW · URL · MEMO)`, 44);
+    }
+    const it = items[name];
+    if (!it) {
+      throw new KsError(`없음: ${PREFIX}${name}`, 44);
+    }
+    const c = it.cipher;
+    for (const w of want) {
+      // 고른 칸만 복호화한다. 웹사이트 · 메모는 값이 있을 때만 넣는다(with-keyring.sh 와 같음)
+      const v = decStr({ USER: c.username, PW: c.password, URL: c.uri, MEMO: c.notes }[w], it.key);
+      if (w === 'USER' || w === 'PW' || v) {
+        add[`${name}_${w}`] = v;
+      }
+    }
+  }
+  const envDict = $.NSMutableDictionary.dictionaryWithDictionary($.NSProcessInfo.processInfo.environment);
+  Object.keys(add).forEach((k) => envDict.setObjectForKey($(add[k]), $(k)));
+  const task = $.NSTask.alloc.init;
+  task.launchPath = '/usr/bin/env';
+  task.arguments = argv.slice(1);
+  task.environment = envDict;
+  task.launch;
+  task.waitUntilExit;
+  return task.terminationStatus;
+}
+
+function cmdStatus() {
+  const conf = config();
+  const v = readJson(VAULT, null);
+  const unlocked = Boolean(kcRead(KEY_ITEM));
+  let count = '-';
+  if (v && unlocked) {
+    count = String(Object.keys(vaultItems(v, userKey(), conf.folder).items).length);
+  }
+  return [`서버: ${conf.server}`, `계정: ${v ? v.email : '-'}`, `잠금 해제: ${unlocked ? '됨' : '안 됨'}`,
+    `${conf.folder} 폴더 항목: ${count}`, `마지막으로 받은 시각: ${v ? v.fetched : '-'}`].join('\n');
+}
+
+/**
+ * @param {string[]} argv
+ * @return {string|number} 출력할 문자열, 또는 with 의 종료 코드
+ */
+function main(argv) {
+  const cmd = argv[0];
+  const rest = argv.slice(1);
+  if (cmd === 'unlock') {
+    return cmdUnlock();
+  }
+  if (cmd === 'pull') {
+    return cmdPull();
+  }
+  if (cmd === 'list') {
+    return cmdList(rest);
+  }
+  if (cmd === 'get') {
+    return cmdGet(rest);
+  }
+  if (cmd === 'with') {
+    return cmdWith(rest);
+  }
+  if (cmd === 'status') {
+    return cmdStatus();
+  }
+  throw new KsError('사용: bw.js unlock | pull | list [--site 주소] [--match 단어] [--any] | get NAME user|site|memo | with NAME[:칸+칸] 명령 ... | status', 2);
+}
+
+/**
+ * osascript 진입점. 문자열은 출력하고, with 는 명령의 종료 코드로 끝낸다
+ * @param {string[]} argv
+ */
+function run(argv) {
+  let res;
+  try {
+    res = main(argv);
+  } catch (e) {
+    if (e instanceof KsError) {
+      if (e.message) {
+        warn(e.message);
+      }
+      $.exit(e.code);
+    }
+    warn(`오류: ${e.message}`);
+    $.exit(1);
+  }
+  if (typeof res === 'number') {
+    $.exit(res);
+  }
+  if (res) {
+    $.NSFileHandle.fileHandleWithStandardOutput.writeData(utf8(res + '\n'));
+  }
+  $.exit(0);
+}
