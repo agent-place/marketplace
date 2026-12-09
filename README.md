@@ -5,16 +5,6 @@ AI 에이전트(Claude Code · Codex · Gemini CLI · Antigravity)용 범용 스
 
 ## 설치
 
-에이전트마다 설치 단위가 다르다.
-
-| 에이전트 | 설치 단위 | 방법 |
-|---|---|---|
-| Claude Code | 플러그인(마켓플레이스) | 아래 명령 |
-| Codex | 플러그인(마켓플레이스) | 아래 명령 |
-| Gemini CLI | 스킬 | 각 스킬 README 의 설치 절 |
-| Antigravity | 플러그인(저장소 복제 후 경로 지정) | 각 스킬 README 의 설치 절 |
-| 그 밖의 에이전트 | 스킬 폴더 복사 | 각 스킬 README 의 설치 절 |
-
 ### Claude Code
 
 마켓플레이스를 한 번 추가한 뒤, 원하는 스킬의 플러그인을 설치한다.
