@@ -141,6 +141,54 @@ function noticeOff() {
   return !v.isNil() && v.js === '0';
 }
 
+/**
+ * config.json 의 store 가 "bitwarden" 이면 bw.js 경로, 아니면 ''. 설정 폴더는 bw.js 와 같은 규칙(시험용 KS_CONF_DIR)
+ * @return {string}
+ */
+function bitwardenScript() {
+  const env = $.NSProcessInfo.processInfo.environment;
+  const get = (k) => (env.objectForKey(k).isNil() ? null : env.objectForKey(k).js);
+  const dir = get('KS_CONF_DIR') || `${get('XDG_CONFIG_HOME') || get('HOME') + '/.config'}/agent-keyring`;
+  const s = $.NSString.stringWithContentsOfFileEncodingError(`${dir}/config.json`, $.NSUTF8StringEncoding, null);
+  try {
+    if (s.isNil() || JSON.parse(s.js).store !== 'bitwarden') {
+      return '';
+    }
+  } catch (e) {
+    return '';
+  }
+  return selfPath().replace(/kc\.js$/, 'bw.js');
+}
+
+/**
+ * bw.js 를 실행한다. 표준 오류(알림 · 잠금 해제 안내)는 그대로 표준 오류로 낸다
+ * @return {{out: string, code: number}}
+ */
+function runBw(bw, args) {
+  const task = $.NSTask.alloc.init;
+  task.launchPath = '/usr/bin/osascript';
+  task.arguments = ['-l', 'JavaScript', bw].concat(args);
+  const o = $.NSPipe.pipe;
+  const e = $.NSPipe.pipe;
+  task.standardOutput = o;
+  task.standardError = e;
+  task.launch;
+  const out = o.fileHandleForReading.readDataToEndOfFile;
+  const err = e.fileHandleForReading.readDataToEndOfFile;
+  task.waitUntilExit;
+  const s = (d) => {
+    const v = $.NSString.alloc.initWithDataEncoding(d, $.NSUTF8StringEncoding);
+    return v.isNil() ? '' : v.js;
+  };
+  const code = task.terminationStatus;
+  const msg = s(err).trim();
+  if (msg) {
+    // 잠금 해제가 필요하면(종료 코드 4) 알림 줄로 바꿔 에이전트가 사용자에게 전하게 한다
+    console.log(code === 4 ? `[agent-keyring 알림] ${msg}` : msg);
+  }
+  return { out: s(out).replace(/\n$/, ''), code };
+}
+
 /** 이 스크립트(kc.js)의 경로. 못 찾으면 '' */
 function selfPath() {
   return ObjC.deepUnwrap($.NSProcessInfo.processInfo.arguments).find((a) => /(^|\/)kc\.js$/.test(a)) || '';
@@ -235,6 +283,16 @@ function parse(text) {
  */
 function readRows() {
   const rows = {};
+  const bw = bitwardenScript();
+  if (bw) {
+    // Bitwarden 저장소: bw.js 가 keyring 폴더 항목을 같은 형식(이름 · 사용자 이름 · 웹사이트 · 메모, 탭 구분)으로 낸다
+    const res = runBw(bw, ['list']);
+    res.out.split('\n').filter(Boolean).forEach((line) => {
+      const [name, user, site, memo] = line.split('\t');
+      rows[name] = { prefix: PREFIX, user: user || '', site: site || '', memo: memo || '', line };
+    });
+    return rows;
+  }
   parse(exec(['/usr/bin/security', 'dump-keychain']).out).forEach((it) => {
     const svc = it.svce || '';
     const prefix = PREFIXES.find((p) => svc.startsWith(p));
@@ -315,6 +373,20 @@ function main(argv) {
       $.exit(1);
     }
     return names.map((n) => rows[n].line).join('\n');
+  }
+  const bw = argv[0] === 'svc' || argv[0] === 'get' ? bitwardenScript() : '';
+  if (bw && argv[0] === 'svc' && argv.length === 2) {
+    if (runBw(bw, ['has', argv[1]]).code !== 0) {
+      $.exit(44);
+    }
+    return PREFIX + argv[1];
+  }
+  if (bw && argv[0] === 'get' && argv.length === 3 && FIELDS[argv[2]]) {
+    const res = runBw(bw, ['get', argv[1], argv[2]]);
+    if (res.code !== 0) {
+      $.exit(res.code);
+    }
+    return res.out;
   }
   if (argv[0] === 'svc' && argv.length === 2) {
     const prefix = PREFIXES.find((p) => exec(['/usr/bin/security', 'find-generic-password', '-s', p + argv[1]]).code === 0);

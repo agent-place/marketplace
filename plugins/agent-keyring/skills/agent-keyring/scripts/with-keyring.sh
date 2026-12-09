@@ -17,8 +17,19 @@ if (( $# < 2 )); then
   exit 2
 fi
 specs=(${(s:,:)1})
-shift
 (( ${#specs} )) || { print -u2 '항목 이름이 필요함 (예: JIRA, GITHUB:PW, JIRA,DB:USER+PW)'; exit 44; }
+# Bitwarden 저장소(config.json 의 store 가 bitwarden): 같은 규칙으로 bw.js 가 고른 칸만 넣고 명령을 실행한다.
+# 없는 항목이면 자동 받기 뒤 한 번 더 찾는다. 잠금 해제가 필요하면 종료 코드 4
+conf_file=${KS_CONF_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/agent-keyring}/config.json
+if [[ -r $conf_file ]] && grep -qE '"store"[[:space:]]*:[[:space:]]*"bitwarden"' "$conf_file"; then
+  names=(${specs%%:*})
+  if ! osascript -l JavaScript "$dir/bw.js" has $names 2> /dev/null; then
+    zsh "$dir/sync.sh" --pull miss >&2
+    osascript -l JavaScript "$dir/bw.js" has $names || exit $?
+  fi
+  exec osascript -l JavaScript "$dir/bw.js" with "$@"
+fi
+shift
 source "$dir/pw.zsh"
 for spec in $specs; do
   name=${spec%%:*}

@@ -20,7 +20,8 @@
 #   "== 결과: 종료 코드 N · <UTC 시각> ==" 줄을 붙인다(목록 알림이 읽음. 다른 동기화가 진행 중이라 멈춘 때는 남기지 않음)
 set -u
 dir=${0:A:h}
-conf_dir=${XDG_CONFIG_HOME:-$HOME/.config}/agent-keyring
+# KS_CONF_DIR: 시험용 설정 폴더(bw.js 와 같음)
+conf_dir=${KS_CONF_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/agent-keyring}
 # 예전 이름(keychain-secrets)의 설정 폴더만 있으면 새 이름으로 옮김 (설정 · 동기화 기준 파일 유지)
 [[ ! -e $conf_dir && -d ${conf_dir:h}/keychain-secrets ]] && mv "${conf_dir:h}/keychain-secrets" "$conf_dir"
 conf=$conf_dir/config.json
@@ -34,8 +35,11 @@ json_get() {
 if [[ ${1:-} == --notice ]]; then
   [[ -r $conf ]] || exit 0
   cfg=$(<"$conf")
-  method=$(json_get "$cfg" sync.method)
-  [[ -n $method && $method != none ]] || exit 0
+  # Bitwarden 저장소는 동기화 설정과 상관없이 받기 결과를 알린다
+  if [[ $(json_get "$cfg" store) != bitwarden ]]; then
+    method=$(json_get "$cfg" sync.method)
+    [[ -n $method && $method != none ]] || exit 0
+  fi
   if [[ -r $sync_log ]]; then
     lines=("${(@f)$(<$sync_log)}")
     if [[ ${lines[-1]:-} =~ '^== 결과: 종료 코드 ([0-9]+) · ([^ ]+) ==$' ]]; then
@@ -82,9 +86,12 @@ if [[ ${1:-} == --pull ]]; then
   mode=${2:-list}
   [[ -r $conf ]] || exit 0
   cfg=$(<"$conf")
-  method=$(json_get "$cfg" sync.method)
-  [[ -n $method && $method != none ]] || exit 0
-  [[ $(json_get "$cfg" sync.autoPush) == false ]] && exit 0
+  # Bitwarden 저장소는 동기화 설정과 상관없이 받는다(아래 동기화가 bw.js pull 을 실행)
+  if [[ $(json_get "$cfg" store) != bitwarden ]]; then
+    method=$(json_get "$cfg" sync.method)
+    [[ -n $method && $method != none ]] || exit 0
+    [[ $(json_get "$cfg" sync.autoPush) == false ]] && exit 0
+  fi
   [[ -d $conf_dir/sync.lock ]] && exit 0
   zmodload zsh/datetime
   zmodload -F zsh/stat b:zstat
@@ -170,6 +177,11 @@ for i in {1..60}; do
   sleep 1
 done
 trap 'rmdir "$lock" 2> /dev/null' EXIT
+# Bitwarden 저장소: 키링 동기화(age · git · 폴더) 대신 Bitwarden 금고를 받는다
+if [[ $(json_get "$cfg" store) == bitwarden ]]; then
+  osascript -l JavaScript "$dir/bw.js" pull 2>&1
+  exit $?
+fi
 method=$(json_get "$cfg" sync.method)
 
 # 동기화를 켰으면 age 가 필요. 없으면 Homebrew 로 자동 설치

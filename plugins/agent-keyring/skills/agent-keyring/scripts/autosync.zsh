@@ -13,3 +13,13 @@ ks_autosync() {
   zsh "$dir/sync.sh" < /dev/null 2>&1
   return 0
 }
+
+# Bitwarden 저장소(config.json 의 store 가 bitwarden)에서는 키체인 항목을 바꾸는 명령(저장 · 이름 변경 · 삭제 · 가져오기 · 옮기기)을 멈춘다.
+# 키체인에 쓰면 Bitwarden 목록에 나오지 않기 때문이다. Bitwarden 쓰기는 2단계에서 지원한다. 이 파일을 source 할 때 바로 확인한다
+ks_block_bitwarden() {
+  local f=${KS_CONF_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/agent-keyring}/config.json
+  [[ -r $f ]] && grep -qE '"store"[[:space:]]*:[[:space:]]*"bitwarden"' "$f" || return 0
+  print -u2 '저장소가 Bitwarden 입니다. 아직 키링에서 Bitwarden 항목을 저장 · 변경 · 삭제할 수 없습니다. Bitwarden 앱에서 keyring 폴더의 항목을 고친 뒤 "키링 동기화해줘" 로 받으십시오.'
+  exit 1
+}
+ks_block_bitwarden

@@ -2,6 +2,8 @@
 // 금고의 keyring 폴더 항목만 다룬다. 서버가 준 암호문을 설정 폴더의 bitwarden/vault.json 에 그대로 두고(평문 저장 없음), 읽을 때 필요한 칸만 복호화한다.
 // 키체인에는 개인 API 키(keyring/KS_BW_API, 계정 = client_id, 암호 = client_secret)와 복호화한 사용자 키(keyring/KS_BW_KEY)만 둔다. 마스터 암호는 저장하지 않는다.
 // 사용:
+//   osascript -l JavaScript bw.js setup           셋업 창(서버 주소 · API 키 · 마스터 암호)으로 잠금을 풀고 저장소를 Bitwarden 으로 바꾼다
+//   osascript -l JavaScript bw.js off             저장소를 키체인으로 되돌린다
 //   osascript -l JavaScript bw.js unlock          표준 입력의 마스터 암호로 사용자 키를 풀어 키체인에 두고 금고를 받는다
 //   osascript -l JavaScript bw.js pull            금고를 받아 로컬 사본을 바꾼다. 오프라인이면 종료 코드 2, 잠금 해제가 필요하면 4
 //   osascript -l JavaScript bw.js list [--site 주소] [--match 단어] [--any]
@@ -9,6 +11,7 @@
 //   osascript -l JavaScript bw.js get NAME user|site|memo
 //   osascript -l JavaScript bw.js with NAME[:칸+칸][,NAME...] 명령 [인자...]
 //                                                 with-keyring.sh 와 같은 규칙으로 고른 칸만 환경 변수로 넣고 명령을 실행한다. 종료 코드는 명령의 종료 코드
+//   osascript -l JavaScript bw.js has NAME...     이름들이 모두 있으면 0, 없는 이름이 있으면 표준 오류로 알리고 44
 //   osascript -l JavaScript bw.js status          서버 · 계정 · 항목 수 · 마지막으로 받은 시각
 // 종료 코드: 0 성공, 1 실패, 2 네트워크(오프라인), 4 잠금 해제 필요, 44 항목 없음 · 이름 규칙 위반
 // 시험용 환경 변수: KS_CONF_DIR(설정 폴더), KS_KEYCHAIN(키체인 파일), KS_BW_CACERT(자체 서명 서버의 인증서)
@@ -596,9 +599,17 @@ const cell = (s) => String(s || '').replace(/[\t\r\n]+/g, ' ');
 
 // ── 명령 ────────────────────────────────────────────────────
 
-/** 표준 입력의 마스터 암호로 잠금을 풀고 금고를 받는다 */
+/** 표준 입력의 마스터 암호로 잠금을 푼다 */
 function cmdUnlock() {
-  const pw = stdin().replace(/\r?\n$/, '');
+  return unlock(stdin().replace(/\r?\n$/, ''));
+}
+
+/**
+ * 마스터 암호로 사용자 키를 풀어 키체인에 두고 금고를 받는다
+ * @param {string} pw 마스터 암호. 저장하지 않는다
+ * @return {string} 결과 한 줄
+ */
+function unlock(pw) {
   if (!pw) {
     throw new KsError('마스터 암호가 비어 있습니다', 1);
   }
@@ -774,6 +785,144 @@ function cmdStatus() {
     `${conf.folder} 폴더 항목: ${count}`, `마지막으로 받은 시각: ${v ? v.fetched : '-'}`].join('\n');
 }
 
+/** 이름들이 모두 있으면 종료 코드 0. 없는 이름은 표준 오류로 알리고 종료 코드 44 */
+function cmdHas(argv) {
+  if (!argv.length) {
+    throw new KsError('사용: bw.js has NAME [NAME...]', 2);
+  }
+  const conf = config();
+  const { items } = vaultItems(loadVault(), userKey(), conf.folder);
+  const missing = argv.filter((n) => !items[n]);
+  if (missing.length) {
+    throw new KsError(missing.map((n) => `없음: ${PREFIX}${n}`).join('\n'), 44);
+  }
+  return '';
+}
+
+/** config.json 을 읽어 고친 뒤 쓴다(다른 설정은 그대로) */
+function updateConfig(fn) {
+  const path = `${CONF_DIR}/config.json`;
+  const conf = readJson(path, {});
+  fn(conf);
+  writePrivate(path, JSON.stringify(conf, null, 2) + '\n');
+}
+
+/** 키체인 모드로 되돌린다. Bitwarden API 키 · 사용자 키는 지우지 않는다(다시 켤 때 씀) */
+function cmdOff() {
+  updateConfig((c) => {
+    c.store = 'keychain';
+  });
+  return '저장소를 키체인으로 바꿨습니다. Bitwarden 항목은 쓰지 않습니다.';
+}
+
+/**
+ * 셋업 창: 서버 주소 · API 키 · 마스터 암호를 받아 잠금을 풀고 저장소를 Bitwarden 으로 바꾼다.
+ * 값은 이 프로세스 안에서만 쓰고 출력하지 않는다(API 키는 키체인, 마스터 암호는 버림). 실패하면 이유를 창에 보여 주고 다시 받는다
+ */
+function cmdSetup() {
+  ObjC.import('Cocoa');
+  const app = $.NSApplication.sharedApplication;
+  app.setActivationPolicy($.NSApplicationActivationPolicyAccessory);
+  installEditMenu(app);
+  const bw0 = readJson(`${CONF_DIR}/config.json`, {}).bitwarden || {};
+  const api0 = kcRead(API_ITEM);
+  let values = { server: bw0.server || 'https://vault.bitwarden.com', id: api0 ? api0.user : '', secret: '', pw: '' };
+  let info = 'API 키: Bitwarden 웹 금고 > 설정 > 보안 > 키 > API 키 보기.\n항목은 금고의 keyring 폴더에서만 읽습니다. 마스터 암호는 저장하지 않습니다.';
+  for (;;) {
+    const r = askSetup(app, values, info, Boolean(api0 && api0.pw));
+    if (!r.ok) {
+      throw new KsError('취소했습니다', 1);
+    }
+    values = r.values;
+    try {
+      urls(values.server);
+      if (!/^user\.[\w-]+$/.test(values.id)) {
+        throw new KsError('client_id 는 user. 으로 시작합니다', 1);
+      }
+      const secret = values.secret || (api0 && api0.user === values.id ? api0.pw : '');
+      if (!secret) {
+        throw new KsError('client_secret 을 입력하십시오', 1);
+      }
+      kcWrite(API_ITEM, values.id, secret);
+      updateConfig((c) => {
+        c.bitwarden = Object.assign({}, c.bitwarden, { server: values.server.trim().replace(/\/+$/, '') });
+      });
+      const res = unlock(values.pw);
+      updateConfig((c) => {
+        c.store = 'bitwarden';
+      });
+      return `${res}\n저장소를 Bitwarden 으로 바꿨습니다.`;
+    } catch (e) {
+      if (!(e instanceof KsError)) {
+        throw e;
+      }
+      info = e.message;
+      values.pw = '';
+    }
+  }
+}
+
+/**
+ * 셋업 입력 창을 한 번 띄운다
+ * @param {boolean} hasSecret 저장된 client_secret 이 있으면 비워 둬도 된다고 안내
+ * @return {{ok: boolean, values: Object}}
+ */
+function askSetup(app, values, info, hasSecret) {
+  const alert = $.NSAlert.alloc.init;
+  alert.messageText = 'Bitwarden 저장소';
+  alert.informativeText = info;
+  alert.addButtonWithTitle('잠금 해제');
+  alert.addButtonWithTitle('취소');
+  const fields = [
+    { key: 'server', label: '서버 주소', secure: false },
+    { key: 'id', label: 'client_id', secure: false },
+    { key: 'secret', label: 'client_secret', secure: true, hint: hasSecret ? '비워 두면 저장된 값 사용' : '' },
+    { key: 'pw', label: '마스터 암호', secure: true },
+  ];
+  const labelWidth = 100;
+  const inputWidth = 300;
+  const row = 30;
+  const view = $.NSView.alloc.initWithFrame($.NSMakeRect(0, 0, labelWidth + inputWidth, row * fields.length));
+  const inputs = fields.map((fd, i) => {
+    const top = row * (fields.length - 1 - i);
+    const label = $.NSTextField.labelWithString(fd.label);
+    label.frame = $.NSMakeRect(0, top + 3, labelWidth - 8, 18);
+    const input = (fd.secure ? $.NSSecureTextField : $.NSTextField).alloc.initWithFrame($.NSMakeRect(labelWidth, top, inputWidth, 24));
+    input.stringValue = values[fd.key];
+    if (fd.hint) {
+      input.placeholderString = fd.hint;
+    }
+    view.addSubview(label);
+    view.addSubview(input);
+    return input;
+  });
+  inputs.forEach((input, i) => {
+    input.nextKeyView = inputs[(i + 1) % inputs.length];
+  });
+  alert.accessoryView = view;
+  alert.window.initialFirstResponder = inputs.find((input) => input.stringValue.js.length === 0) || inputs[3];
+  app.activateIgnoringOtherApps(true);
+  const answer = alert.runModal;
+  const out = {};
+  fields.forEach((fd, i) => {
+    const v = inputs[i].stringValue.js;
+    out[fd.key] = fd.secure ? v : v.trim();
+  });
+  return { ok: Number(answer) === Number($.NSAlertFirstButtonReturn), values: out };
+}
+
+/** osascript 창에는 메뉴 막대가 없어 편집 메뉴를 붙여야 단축키 붙여넣기가 된다(prompt.js 와 같음) */
+function installEditMenu(app) {
+  const mainMenu = $.NSMenu.alloc.init;
+  const editItem = $.NSMenuItem.alloc.init;
+  const editMenu = $.NSMenu.alloc.initWithTitle('편집');
+  [['실행 취소', 'undo:', 'z'], ['잘라내기', 'cut:', 'x'], ['복사', 'copy:', 'c'], ['붙여넣기', 'paste:', 'v'], ['모두 선택', 'selectAll:', 'a']]
+    .forEach(([title, action, key]) => editMenu.addItemWithTitleActionKeyEquivalent(title, action, key));
+  editItem.submenu = editMenu;
+  mainMenu.addItem(editItem);
+  app.mainMenu = mainMenu;
+}
+
 /**
  * @param {string[]} argv
  * @return {string|number} 출력할 문자열, 또는 with 의 종료 코드
@@ -799,7 +948,16 @@ function main(argv) {
   if (cmd === 'status') {
     return cmdStatus();
   }
-  throw new KsError('사용: bw.js unlock | pull | list [--site 주소] [--match 단어] [--any] | get NAME user|site|memo | with NAME[:칸+칸] 명령 ... | status', 2);
+  if (cmd === 'has') {
+    return cmdHas(rest);
+  }
+  if (cmd === 'setup') {
+    return cmdSetup();
+  }
+  if (cmd === 'off') {
+    return cmdOff();
+  }
+  throw new KsError('사용: bw.js setup | off | unlock | pull | list [--site 주소] [--match 단어] [--any] | get NAME user|site|memo | has NAME... | with NAME[:칸+칸] 명령 ... | status', 2);
 }
 
 /**
