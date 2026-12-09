@@ -11,6 +11,10 @@
 //   osascript -l JavaScript bw.js get NAME user|site|memo
 //   osascript -l JavaScript bw.js with NAME[:칸+칸][,NAME...] 명령 [인자...]
 //                                                 with-keyring.sh 와 같은 규칙으로 고른 칸만 환경 변수로 넣고 명령을 실행한다. 종료 코드는 명령의 종료 코드
+//   osascript -l JavaScript bw.js put             표준 입력(제목 · 사용자 이름 · 웹사이트 · 메모 한 줄씩, 나머지 전부가 암호)으로 항목 저장(같은 이름이면 고침)
+//   osascript -l JavaScript bw.js rename OLD NEW  이름 변경. 새 이름이 있으면 멈춤
+//   osascript -l JavaScript bw.js delete NAME     Bitwarden 휴지통으로 옮김
+//                                                 쓰기(put · rename · delete)는 온라인에서만 된다. 오프라인이면 종료 코드 2
 //   osascript -l JavaScript bw.js has NAME...     이름들이 모두 있으면 0, 없는 이름이 있으면 표준 오류로 알리고 44
 //   osascript -l JavaScript bw.js status          서버 · 계정 · 항목 수 · 마지막으로 받은 시각
 // 종료 코드: 0 성공, 1 실패, 2 네트워크(오프라인), 4 잠금 해제 필요, 44 항목 없음 · 이름 규칙 위반
@@ -22,11 +26,13 @@ ObjC.bindFunction('CCKeyDerivationPBKDF', ['int', ['unsigned int', 'void *', 'un
 ObjC.bindFunction('CCHmac', ['void', ['unsigned int', 'void *', 'unsigned long', 'void *', 'unsigned long', 'void *']]);
 ObjC.bindFunction('CCCrypt', ['int', ['unsigned int', 'unsigned int', 'unsigned int', 'void *', 'unsigned long', 'void *', 'void *', 'unsigned long', 'void *', 'unsigned long', 'void *']]);
 ObjC.bindFunction('CCRandomGenerateBytes', ['int', ['void *', 'unsigned long']]);
+ObjC.bindFunction('CC_SHA256', ['void *', ['void *', 'unsigned int', 'void *']]);
 
 const PREFIX = 'keyring/';
 const NAME_RE = /^[A-Z0-9_]+$/;
 const KEY_ITEM = 'KS_BW_KEY';
 const API_ITEM = 'KS_BW_API';
+const TOKEN_ITEM = 'KS_BW_TOKEN';
 // Bitwarden DeviceType.MacOsCLI
 const DEVICE_TYPE = '24';
 const CLIENT_VERSION = '2026.11.1';
@@ -147,6 +153,13 @@ function hmac(key, data) {
   const out = $.NSMutableData.dataWithLength(32);
   // kCCHmacAlgSHA256 = 2
   $.CCHmac(2, key.bytes, len(key), data.bytes, len(data), out.mutableBytes);
+  return out;
+}
+
+/** SHA-256 */
+function sha256(data) {
+  const out = $.NSMutableData.dataWithLength(32);
+  $.CC_SHA256(data.bytes, len(data), out.mutableBytes);
   return out;
 }
 
@@ -446,10 +459,10 @@ function errText(res) {
 }
 
 /**
- * API 키로 접근 토큰을 받는다. 토큰은 저장하지 않는다
- * @return {string}
+ * API 키로 접근 토큰을 새로 받는다
+ * @return {{t: string, exp: number}} 토큰과 만료 시각(초)
  */
-function token(conf, u) {
+function requestToken(conf, u) {
   const api = kcRead(API_ITEM);
   if (!api || !api.user || !api.pw) {
     throw new KsError(`Bitwarden API 키가 없습니다(${PREFIX}${API_ITEM}). 셋업에서 입력하십시오.`, 4);
@@ -464,15 +477,54 @@ function token(conf, u) {
   if (res.status !== 200 || !t) {
     throw new KsError(`Bitwarden 로그인에 실패했습니다 (${errText(res)}). API 키를 확인하십시오.`, 1);
   }
-  return t;
+  return { t, exp: Math.floor(Date.now() / 1000) + (Number(f(res.body, 'expires_in')) || 3600) };
+}
+
+// 이 프로세스에서 쓰는 접근 토큰
+let TOKEN = null;
+
+/**
+ * 접근 토큰. 로그인 횟수 제한에 걸리지 않게 만료 1분 전까지 키체인(keyring/KS_BW_TOKEN, 계정 = 만료 시각)에 두고 다시 쓴다
+ * @param {boolean} fresh 새로 받기(서버가 401 로 거부했을 때)
+ * @return {string}
+ */
+function accessToken(conf, u, fresh) {
+  if (!fresh) {
+    if (TOKEN) {
+      return TOKEN;
+    }
+    const c = kcRead(TOKEN_ITEM);
+    if (c && Number(c.user) > Date.now() / 1000 + 60) {
+      TOKEN = c.pw;
+      return TOKEN;
+    }
+  }
+  const r = requestToken(conf, u);
+  try {
+    kcWrite(TOKEN_ITEM, String(r.exp), r.t);
+  } catch (e) {
+    // 키체인에 두지 못해도(값이 security -i 한 줄 한도를 넘는 등) 이 명령에서는 그대로 쓴다
+  }
+  TOKEN = r.t;
+  return TOKEN;
+}
+
+/**
+ * API 요청. 토큰이 거부되면(401) 한 번 새로 받아 다시 보낸다
+ * @return {{status: number, body: *}}
+ */
+function api(conf, u, method, pathAndQuery, opt) {
+  const go = (fresh) => http(method, `${u.api}${pathAndQuery}`, Object.assign({}, opt || {}, { token: accessToken(conf, u, fresh) }));
+  const res = go(false);
+  return res.status === 401 ? go(true) : res;
 }
 
 /**
  * 금고를 받아 keyring 폴더 항목만 로컬 사본 형식으로 줄인다(암호문 그대로)
  * @return {Object} 로컬 사본
  */
-function fetchVault(conf, u, tok) {
-  const res = http('GET', `${u.api}/sync?excludeDomains=true`, { token: tok });
+function fetchVault(conf, u) {
+  const res = api(conf, u, 'GET', '/sync?excludeDomains=true');
   if (res.status !== 200 || !res.body) {
     throw new KsError(`금고를 받지 못했습니다 (${errText(res)})`, 1);
   }
@@ -481,6 +533,7 @@ function fetchVault(conf, u, tok) {
     version: 1,
     server: conf.server,
     email: f(profile, 'email'),
+    userId: f(profile, 'id'),
     userKey: f(profile, 'key'),
     folders: (f(res.body, 'folders') || []).map((x) => ({ id: f(x, 'id'), name: f(x, 'name') })),
     ciphers: (f(res.body, 'ciphers') || [])
@@ -615,7 +668,7 @@ function unlock(pw) {
   }
   const conf = config();
   const u = urls(conf.server);
-  const vault = fetchVault(conf, u, token(conf, u));
+  const vault = fetchVault(conf, u);
   if (!vault.email || !vault.userKey) {
     throw new KsError('금고 응답에 계정 정보가 없습니다', 1);
   }
@@ -648,7 +701,7 @@ function cmdPull() {
   const conf = config();
   const u = urls(conf.server);
   const key = userKey();
-  const vault = fetchVault(conf, u, token(conf, u));
+  const vault = fetchVault(conf, u);
   // 서버의 사용자 키 암호문이 바뀌어도(마스터 암호 변경) 사용자 키는 같다. 항목을 저장된 사용자 키로 풀 수 없으면(키 교체) 잠금 해제를 다시 받는다
   const check = vault.ciphers[0];
   if (check) {
@@ -773,6 +826,180 @@ function cmdWith(argv) {
   return task.terminationStatus;
 }
 
+// ── 쓰기(온라인에서만) ──────────────────────────────────────
+
+/** 문자열을 EncString 으로. 빈 값은 null */
+const encStr = (s, key) => (s ? encrypt(utf8(s), key) : null);
+
+/**
+ * 로그인 항목의 URI 한 칸. 공식 클라이언트는 uriChecksum(URI 의 SHA-256 base64 를 암호화한 값)이 맞지 않는 URI 를 버리므로 함께 넣는다
+ * @return {{uri: string, uriChecksum: string, match: null}}
+ */
+const uriEntry = (site, key) => ({ uri: encStr(site, key), uriChecksum: encStr(toB64(sha256(utf8(site))), key), match: null });
+
+/**
+ * 서버에 쓰기 위한 준비: 토큰 · 사용자 키 · 최신 금고 · keyring 폴더 항목
+ * @return {{conf, u, key, vault, items}}
+ */
+function session() {
+  const conf = config();
+  const u = urls(conf.server);
+  const key = userKey();
+  const vault = fetchVault(conf, u);
+  writePrivate(VAULT, JSON.stringify(vault));
+  return { conf, u, key, vault, items: vaultItems(vault, key, conf.folder).items };
+}
+
+/** keyring 폴더 ID. 없으면 만든다 */
+function folderId(s) {
+  const found = (s.vault.folders || []).find((x) => {
+    try {
+      return decStr(x.name, s.key) === s.conf.folder;
+    } catch (e) {
+      return false;
+    }
+  });
+  if (found) {
+    return found.id;
+  }
+  const res = api(s.conf, s.u, 'POST', '/folders', { json: { name: encStr(s.conf.folder, s.key) } });
+  if (res.status !== 200 || !f(res.body, 'id')) {
+    throw new KsError(`${s.conf.folder} 폴더를 만들지 못했습니다 (${errText(res)})`, 1);
+  }
+  return f(res.body, 'id');
+}
+
+/** 서버의 항목 전체(우리가 다루지 않는 칸 포함). 고칠 때 다른 칸을 잃지 않게 받은 그대로 다시 보낸다 */
+function fullCipher(s, id) {
+  const res = api(s.conf, s.u, 'GET', `/ciphers/${id}`);
+  if (res.status !== 200 || !res.body) {
+    throw new KsError(`항목을 받지 못했습니다 (${errText(res)})`, 1);
+  }
+  const c = res.body;
+  // 응답 필드 이름을 camelCase 로 맞춘다(Vaultwarden 예전 버전은 PascalCase)
+  const camel = (o) => {
+    if (Array.isArray(o)) {
+      return o.map(camel);
+    }
+    if (o && typeof o === 'object') {
+      const out = {};
+      Object.keys(o).forEach((k) => {
+        out[k[0].toLowerCase() + k.slice(1)] = camel(o[k]);
+      });
+      return out;
+    }
+    return o;
+  };
+  return camel(c);
+}
+
+/** 항목 저장 요청 보내기 */
+function putCipher(s, method, pathOnly, body) {
+  // encryptedFor: 이 계정의 사용자 키로 암호화했음을 알린다(서버가 확인)
+  const res = api(s.conf, s.u, method, pathOnly, { json: Object.assign({}, body, { encryptedFor: s.vault.userId }) });
+  if (res.status !== 200) {
+    throw new KsError(`Bitwarden 에 저장하지 못했습니다 (${errText(res)})`, 1);
+  }
+  return res.body;
+}
+
+/**
+ * 항목 저장(표준 입력 다섯 칸: 제목 · 사용자 이름 · 웹사이트 · 메모 한 줄씩, 그 뒤 나머지 전부가 암호).
+ * 같은 이름이 있으면 고치고(다른 칸 · 항목 키 유지, 암호가 바뀌면 암호 기록에 남김), 없으면 keyring 폴더에 새 항목 키로 만든다
+ */
+function cmdPut() {
+  const text = stdin();
+  const parts = text.split('\n');
+  const title = (parts[0] || '').trim();
+  const user = (parts[1] || '').trim();
+  const site = (parts[2] || '').trim();
+  const memo = (parts[3] || '').trim();
+  const pw = parts.slice(4).join('\n');
+  const name = title.startsWith(PREFIX) ? title.slice(PREFIX.length) : title;
+  if (!NAME_RE.test(name) || name.startsWith('KS_')) {
+    throw new KsError(`제목 규칙에 맞지 않음: ${title} (keyring/ 뒤 영문 대문자 · 숫자 · _)`, 1);
+  }
+  if (!pw) {
+    throw new KsError('암호가 비어 있어 저장하지 않음', 1);
+  }
+  const s = session();
+  const now = new Date().toISOString();
+  const old = s.items[name];
+  if (old) {
+    const c = fullCipher(s, old.cipher.id);
+    const k = old.key;
+    const login = c.login || {};
+    const oldPw = decStr(old.cipher.password, k);
+    if (oldPw && oldPw !== pw) {
+      c.passwordHistory = [{ password: encStr(oldPw, k), lastUsedDate: now }].concat(c.passwordHistory || []).slice(0, 5);
+      login.passwordRevisionDate = now;
+    }
+    login.username = encStr(user, k);
+    login.password = encStr(pw, k);
+    const uris = login.uris || [];
+    login.uris = site ? [Object.assign({}, uris[0] || {}, uriEntry(site, k), { match: uris[0] ? uris[0].match : null })].concat(uris.slice(1)) : uris.slice(1);
+    c.login = login;
+    c.notes = encStr(memo, k);
+    c.lastKnownRevisionDate = c.revisionDate;
+    putCipher(s, 'PUT', `/ciphers/${c.id}`, c);
+  } else {
+    // 새 항목 키(64바이트)를 사용자 키로 감싸 두고, 칸은 항목 키로 암호화(공식 클라이언트와 같은 형식)
+    const raw = random(64);
+    const k = symKey(raw);
+    putCipher(s, 'POST', '/ciphers', {
+      type: 1, folderId: folderId(s), key: encrypt(raw, s.key), name: encStr(PREFIX + name, k), notes: encStr(memo, k),
+      favorite: false, reprompt: 0,
+      login: { username: encStr(user, k), password: encStr(pw, k), uris: site ? [uriEntry(site, k)] : [], totp: null },
+    });
+  }
+  writePrivate(VAULT, JSON.stringify(fetchVault(s.conf, s.u)));
+  return [`제목: ${PREFIX}${name}`, `사용자 이름: ${user}`, `웹사이트: ${site}`, `메모: ${memo}`, `암호 길이: ${Array.from(pw).length}`,
+    old ? 'Bitwarden 항목을 고쳤습니다.' : `Bitwarden ${s.conf.folder} 폴더에 저장했습니다.`].join('\n');
+}
+
+/** 이름 변경. 새 이름이 있으면 멈춘다 */
+function cmdRename(argv) {
+  if (argv.length !== 2) {
+    throw new KsError('사용: bw.js rename OLD NEW', 2);
+  }
+  const [oldName, newName] = argv;
+  if (!NAME_RE.test(newName) || newName.startsWith('KS_')) {
+    throw new KsError(`이름 규칙에 맞지 않음: ${newName}`, 1);
+  }
+  const s = session();
+  if (!s.items[oldName]) {
+    throw new KsError(`없음: ${PREFIX}${oldName}`, 44);
+  }
+  if (s.items[newName]) {
+    throw new KsError(`이미 있음: ${newName}`, 1);
+  }
+  const it = s.items[oldName];
+  const c = fullCipher(s, it.cipher.id);
+  c.name = encStr(PREFIX + newName, it.key);
+  c.lastKnownRevisionDate = c.revisionDate;
+  putCipher(s, 'PUT', `/ciphers/${c.id}`, c);
+  writePrivate(VAULT, JSON.stringify(fetchVault(s.conf, s.u)));
+  return `이름을 바꿨습니다: ${PREFIX}${oldName} -> ${PREFIX}${newName}`;
+}
+
+/** 삭제. Bitwarden 휴지통으로 옮긴다(30일 안에 Bitwarden 앱에서 되살릴 수 있음) */
+function cmdDelete(argv) {
+  if (argv.length !== 1) {
+    throw new KsError('사용: bw.js delete NAME', 2);
+  }
+  const s = session();
+  const it = s.items[argv[0]];
+  if (!it) {
+    throw new KsError(`없음: ${PREFIX}${argv[0]}`, 44);
+  }
+  const res = api(s.conf, s.u, 'PUT', `/ciphers/${it.cipher.id}/delete`);
+  if (res.status !== 200 && res.status !== 204) {
+    throw new KsError(`삭제하지 못했습니다 (${errText(res)})`, 1);
+  }
+  writePrivate(VAULT, JSON.stringify(fetchVault(s.conf, s.u)));
+  return `휴지통으로 옮겼습니다: ${PREFIX}${argv[0]} (Bitwarden 앱의 휴지통에서 되살릴 수 있음)`;
+}
+
 function cmdStatus() {
   const conf = config();
   const v = readJson(VAULT, null);
@@ -844,6 +1071,8 @@ function cmdSetup() {
         throw new KsError('client_secret 을 입력하십시오', 1);
       }
       kcWrite(API_ITEM, values.id, secret);
+      // API 키가 바뀌었을 수 있으므로 저장해 둔 접근 토큰은 버린다
+      exec(sec(['delete-generic-password', '-s', PREFIX + TOKEN_ITEM]));
       updateConfig((c) => {
         c.bitwarden = Object.assign({}, c.bitwarden, { server: values.server.trim().replace(/\/+$/, '') });
       });
@@ -957,7 +1186,16 @@ function main(argv) {
   if (cmd === 'off') {
     return cmdOff();
   }
-  throw new KsError('사용: bw.js setup | off | unlock | pull | list [--site 주소] [--match 단어] [--any] | get NAME user|site|memo | has NAME... | with NAME[:칸+칸] 명령 ... | status', 2);
+  if (cmd === 'put') {
+    return cmdPut();
+  }
+  if (cmd === 'rename') {
+    return cmdRename(rest);
+  }
+  if (cmd === 'delete') {
+    return cmdDelete(rest);
+  }
+  throw new KsError('사용: bw.js setup | off | unlock | pull | put | rename OLD NEW | delete NAME | list [--site 주소] [--match 단어] [--any] | get NAME user|site|memo | has NAME... | with NAME[:칸+칸] 명령 ... | status', 2);
 }
 
 /**
