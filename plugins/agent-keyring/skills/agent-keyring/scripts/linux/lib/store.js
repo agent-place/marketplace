@@ -264,8 +264,21 @@ class FileStore {
   }
 }
 
-/** 쓸 저장소. 설정 파일에 적힌 것, 없으면 Secret Service 가 되면 secret, 아니면 file 로 정해 적어 둔다 */
+/**
+ * 쓸 저장소. 설정 파일의 store 가 "bitwarden" 이면 바탕 저장소를 감싼 Bitwarden 저장소(lib/bitwarden.js).
+ * 바탕 저장소는 설정 파일에 적힌 것, 없으면 Secret Service 가 되면 secret, 아니면 file 로 정해 적어 둔다
+ */
 function openStore() {
+  const base = openBaseStore();
+  if (!process.env.KS_STORE && readConfig().store === 'bitwarden') {
+    const { BitwardenStore } = require('./bitwarden');
+    return new BitwardenStore(base);
+  }
+  return base;
+}
+
+/** 바탕 저장소(Secret Service · 암호화 파일) */
+function openBaseStore() {
   let kind = process.env.KS_STORE || '';
   if (!kind) {
     const c = readConfig();
@@ -291,7 +304,10 @@ function openStore() {
 
 /** 저장소 설명(셋업 · 목록 안내용) */
 function describeStore(s) {
+  if (s.kind === 'bitwarden') {
+    return `Bitwarden (${(readConfig().bitwarden || {}).server}, 내부 항목: ${describeStore(s.base)})`;
+  }
   return s.kind === 'secret' ? 'Secret Service (secret-tool)' : `암호화 파일 (${s.file})`;
 }
 
-module.exports = { openStore, describeStore, SecretStore, FileStore };
+module.exports = { openStore, openBaseStore, describeStore, SecretStore, FileStore };

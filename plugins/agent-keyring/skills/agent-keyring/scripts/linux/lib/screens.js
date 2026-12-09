@@ -75,6 +75,49 @@ async function saveScreen(req, store, term) {
   return result || { status: 'cancel' };
 }
 
+/**
+ * Bitwarden 셋업 입력창: 서버 주소 · API 키 · 마스터 암호로 잠금을 풀고 저장소를 Bitwarden 으로 바꾼다.
+ * 값은 이 창 안에서만 쓴다(API 키는 바탕 저장소, 마스터 암호는 버림). 끝나면 {status: 'saved', message}, 취소하면 {status: 'cancel'}
+ */
+async function bitwardenScreen(req, store, term) {
+  const bw = require('./bitwarden');
+  const base = store.base || store;
+  const old = base.get('KS_BW_API', false);
+  const fields = [
+    new Field({ key: 'server', label: '서버 주소', value: req.server || 'https://vault.bitwarden.com' }),
+    new Field({ key: 'id', label: 'client_id', value: req.clientId || '', placeholder: 'user.xxxxxxxx-...' }),
+    new Field({ key: 'secret', label: 'client_secret', secret: true, placeholder: old ? '비워 두면 저장된 값 사용' : '붙여 넣기 가능 (화면에는 * 로)' }),
+    new Field({ key: 'pw', label: '마스터 암호', secret: true, placeholder: '저장하지 않음' }),
+  ];
+  const f = (k) => fields.find((x) => x.key === k);
+  const result = await runForm({
+    title: 'agent-keyring  Bitwarden 저장소',
+    items: fields,
+    start: req.clientId ? (old ? 'pw' : 'secret') : 'id',
+    info: [{ text: 'API 키: Bitwarden 웹 금고 > 설정 > 보안 > 키 > API 키 보기. 항목은 금고의 keyring 폴더에서만 읽음. 값은 이 창에서만 쓰고 AI 에게 가지 않음', style: 'dim' }],
+    help: 'Tab 다음 칸  Enter 다음/잠금 해제  Ctrl+S 잠금 해제  Esc 취소',
+    buttons: [
+      {
+        label: '잠금 해제',
+        action: async () => {
+          try {
+            bw.saveSetup(base, f('server').value, f('id').value.trim(), f('secret').value.trim());
+            const message = await bw.unlock(base, f('pw').value);
+            bw.setStore('bitwarden');
+            return { done: { status: 'saved', message } };
+          } catch (e) {
+            f('pw').value = '';
+            const focus = /client_id/.test(e.message) ? 'id' : /client_secret|API 키/.test(e.message) ? 'secret' : /서버/.test(e.message) ? 'server' : 'pw';
+            return { message: [{ text: e.message, style: 'err' }], focus };
+          }
+        },
+      },
+      { label: '취소', action: () => ({ done: { status: 'cancel' } }) },
+    ],
+  }, term);
+  return result || { status: 'cancel' };
+}
+
 /** ~ 로 시작하는 폴더 경로를 홈 폴더로 */
 function expandHome(p) {
   const s = String(p || '').trim();
@@ -175,4 +218,4 @@ async function setupScreen(req, store, term) {
   return result || { status: 'cancel' };
 }
 
-module.exports = { saveScreen, setupScreen, expandHome };
+module.exports = { saveScreen, setupScreen, bitwardenScreen, expandHome };

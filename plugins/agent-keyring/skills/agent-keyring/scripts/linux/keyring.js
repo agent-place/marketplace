@@ -72,7 +72,22 @@ async function cmdList(args) {
   }
   const notice = process.env.KS_NOTICE !== '0';
   const filtered = Boolean(site || match);
-  const read = () => openStore().list().filter((r) => C.listMatches(r, site, match, any));
+  const read = () => {
+    const store = openStore();
+    let rows;
+    try {
+      rows = store.list();
+    } catch (e) {
+      // Bitwarden 잠금 해제가 필요하면 알림 줄로 내고 빈 목록(macOS kc.js 와 같음)
+      if (e.ksCode !== 4) {
+        throw e;
+      }
+      err(`[agent-keyring 알림] ${e.message}`);
+      return [];
+    }
+    (store.notes || []).forEach(err);
+    return rows.filter((r) => C.listMatches(r, site, match, any));
+  };
   let pulled = 0;
   let rows;
   if (!filtered) {
@@ -135,16 +150,21 @@ function screenEnv() {
   return env;
 }
 
+/** 입력창 종류(save · setup · bitwarden)에 맞는 화면 함수 */
+function screenFor(screens, kind) {
+  return kind === 'save' ? screens.saveScreen : kind === 'bitwarden' ? screens.bitwardenScreen : screens.setupScreen;
+}
+
 /** 입력창을 띄운다. 터미널에 붙어 있으면 그 자리에서, 아니면 사용자가 보는 터미널에 */
 async function showScreen(kind, req, manualArgs) {
   if (process.stdin.isTTY && process.stdout.isTTY) {
     const store = openStore();
     const screens = require('./lib/screens');
-    return kind === 'save' ? screens.saveScreen(req, store) : screens.setupScreen(req, store);
+    return screenFor(screens, kind)(req, store);
   }
   const job = makeJob(Object.assign({ kind, env: screenEnv() }, req));
   try {
-    const r = runVisible(job, [NODE, SELF, 'tui', job.req], kind === 'save' ? '키링 저장' : '키링 셋업');
+    const r = runVisible(job, [NODE, SELF, 'tui', job.req], kind === 'save' ? '키링 저장' : kind === 'bitwarden' ? '키링 Bitwarden 셋업' : '키링 셋업');
     if (r.result) {
       return r.result;
     }
@@ -689,7 +709,8 @@ async function cmdSync(args) {
   }
   let code;
   try {
-    code = await syncBody(args, say);
+    // Bitwarden 저장소: 키링 동기화(age · git · 폴더) 대신 Bitwarden 금고를 받는다
+    code = C.readConfig().store === 'bitwarden' ? await bitwardenPull(say) : await syncBody(args, say);
   } catch (e) {
     say(`실패: ${e.message}`);
     code = 1;
@@ -710,8 +731,10 @@ async function cmdSync(args) {
  * @return {Promise<number>} 0 받지 않음 · 3 끝남 · 4 뒤에서 계속
  */
 async function autoPull(mode, noWait) {
-  const s = C.readConfig().sync || {};
-  if (!s.method || s.method === 'none' || s.autoPush === false) {
+  const conf = C.readConfig();
+  const s = conf.sync || {};
+  // Bitwarden 저장소는 동기화 설정과 상관없이 받는다(sync 가 Bitwarden 금고를 받음)
+  if (conf.store !== 'bitwarden' && (!s.method || s.method === 'none' || s.autoPush === false)) {
     return 0;
   }
   const dir = C.ensureDir(C.confDir());
@@ -765,6 +788,85 @@ async function autoPull(mode, noWait) {
     process.stderr.write(text.endsWith('\n') ? text : `${text}\n`);
   }
   return 3;
+}
+
+/**
+ * Bitwarden 금고 받기(sync 의 Bitwarden 저장소 경로). 오류는 "실패:" 줄로 남겨 목록 알림이 읽게 한다
+ * @return {Promise<number>} 종료 코드
+ */
+async function bitwardenPull(say) {
+  const bw = require('./lib/bitwarden');
+  try {
+    (await bw.pull(require('./lib/store').openBaseStore())).forEach(say);
+    return 0;
+  } catch (e) {
+    if (!e.ksCode) {
+      throw e;
+    }
+    say(`실패: ${e.message}`);
+    return e.ksCode;
+  }
+}
+
+// ── Bitwarden 저장소 ────────────────────────────────────────
+
+/**
+ * bitwarden setup | unlock | off | pull | status
+ *   setup: 입력창(서버 주소 · API 키 · 마스터 암호)으로 잠금을 풀고 저장소를 Bitwarden 으로 바꾼다. 값은 입력창 안에서만 쓴다
+ *   unlock: 표준 입력의 마스터 암호로 잠금 해제(셋업을 마친 뒤 다시 잠금 해제할 때 · 시험용)
+ *   off: 저장소를 바탕 저장소(Secret Service · 암호화 파일)로 되돌린다. API 키 · 사용자 키는 지우지 않는다
+ */
+async function cmdBitwarden(args) {
+  const bw = require('./lib/bitwarden');
+  const sub = args[0];
+  const base = require('./lib/store').openBaseStore();
+  if (sub === 'setup') {
+    const c = C.readConfig();
+    const api = base.get('KS_BW_API', false);
+    const r = await showScreen('bitwarden', { server: (c.bitwarden || {}).server || 'https://vault.bitwarden.com', clientId: api ? api.user : '' }, ['bitwarden', 'setup']);
+    if (r.status === 'cancel') {
+      out('취소됨');
+      return 1;
+    }
+    if (r.status !== 'saved') {
+      out(r.message || '셋업하지 못함');
+      return r.status === 'no-terminal' ? 3 : 1;
+    }
+    out(r.message);
+    out('저장소를 Bitwarden 으로 바꿨습니다.');
+    return 0;
+  }
+  if (sub === 'unlock') {
+    const pw = fs.readFileSync(0, 'utf8').replace(/\r?\n$/, '');
+    out(await bw.unlock(base, pw));
+    return 0;
+  }
+  if (sub === 'off') {
+    bw.setStore('keychain');
+    out('저장소를 바탕 저장소로 바꿨습니다. Bitwarden 항목은 쓰지 않습니다.');
+    return 0;
+  }
+  if (sub === 'pull') {
+    return cmdSync([]);
+  }
+  if (sub === 'status') {
+    const c = C.readConfig();
+    let v = null;
+    try {
+      v = bw.loadVault();
+    } catch (e) {
+      v = null;
+    }
+    const unlocked = Boolean(base.get('KS_BW_KEY', false));
+    out(`저장소: ${c.store === 'bitwarden' ? 'Bitwarden' : '바탕 저장소'}`);
+    out(`서버: ${(c.bitwarden || {}).server || '-'}`);
+    out(`계정: ${v ? v.email : '-'}`);
+    out(`잠금 해제: ${unlocked ? '됨' : '안 됨'}`);
+    out(`마지막으로 받은 시각: ${v ? v.fetched : '-'}`);
+    return 0;
+  }
+  out('사용: keyring.js bitwarden setup | unlock | off | pull | status');
+  return 2;
 }
 
 /** 셋업에서 자동 동기화를 켰으면 동기화를 마치고 결과를 붙인다. 실패해도 부른 명령의 결과는 바꾸지 않음 */
@@ -987,7 +1089,7 @@ async function cmdTui(args) {
     }
     const store = openStore();
     const screens = require('./lib/screens');
-    result = req.kind === 'save' ? await screens.saveScreen(req, store) : await screens.setupScreen(req, store);
+    result = await screenFor(screens, req.kind)(req, store);
   } catch (e) {
     result = { status: 'error', message: e.message };
   }
@@ -1018,6 +1120,11 @@ function cmdMigrate(args) {
 
 async function main(argv) {
   const [cmd, ...args] = argv;
+  // Bitwarden 저장소에서는 항목을 바꾸는 명령을 멈춘다(바탕 저장소에 쓰면 Bitwarden 목록에 나오지 않음. 쓰기는 2단계)
+  if (['save', 'rename', 'delete', 'import', 'migrate'].includes(cmd) && C.readConfig().store === 'bitwarden') {
+    err(require('./lib/bitwarden').BLOCKED);
+    return 1;
+  }
   switch (cmd) {
     case 'list': return cmdList(args);
     case 'get': return cmdGet(args);
@@ -1034,8 +1141,9 @@ async function main(argv) {
     case 'import': return cmdImport(args);
     case 'migrate': return cmdMigrate(args);
     case 'update': return require('./lib/update').runUpdate(args, out, err, [NODE, SELF]);
+    case 'bitwarden': return cmdBitwarden(args);
     default:
-      out('사용: keyring.js list | get | save | rename | delete | with | sync | setup | gh-login | store | import | migrate | update');
+      out('사용: keyring.js list | get | save | rename | delete | with | sync | setup | gh-login | store | import | migrate | update | bitwarden');
       return 2;
   }
 }
@@ -1043,6 +1151,14 @@ async function main(argv) {
 main(process.argv.slice(2)).then((code) => {
   process.exitCode = code;
 }, (e) => {
+  // Bitwarden 저장소 오류는 정해진 종료 코드(2 네트워크 · 4 잠금 해제 필요 · 5 마스터 암호 틀림 등)로 끝낸다
+  if (e.ksCode) {
+    if (e.message) {
+      err(e.message);
+    }
+    process.exitCode = e.ksCode;
+    return;
+  }
   out(`오류: ${e.message}`);
   process.exitCode = 1;
 });
