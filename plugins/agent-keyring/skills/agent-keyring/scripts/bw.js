@@ -9,12 +9,14 @@
 //   osascript -l JavaScript bw.js list [--site 주소] [--match 단어] [--any]
 //                                                 이름 · 사용자 이름 · 웹사이트 · 메모를 탭으로 구분해 출력(kc.js list 와 같은 형식 · 거르기 규칙). 암호는 복호화하지 않는다
 //   osascript -l JavaScript bw.js get NAME user|site|memo
-//   osascript -l JavaScript bw.js with NAME[:칸+칸][,NAME...] 명령 [인자...]
-//                                                 with-keyring.sh 와 같은 규칙으로 고른 칸만 환경 변수로 넣고 명령을 실행한다. 종료 코드는 명령의 종료 코드
+//   osascript -l JavaScript bw.js env NAME[:칸+칸][,NAME...] 3>&1
+//                                                 with-keyring.sh 전용. 고른 칸의 값을 fd 3 으로 낸다(NUL 구분). 명령 실행은 with-keyring.sh 가 한다
 //   osascript -l JavaScript bw.js put             표준 입력(제목 · 사용자 이름 · 웹사이트 · 메모 한 줄씩, 나머지 전부가 암호)으로 항목 저장(같은 이름이면 고침)
 //   osascript -l JavaScript bw.js rename OLD NEW  이름 변경. 새 이름이 있으면 멈춤
 //   osascript -l JavaScript bw.js delete NAME     Bitwarden 휴지통으로 옮김
 //                                                 쓰기(put · rename · delete)는 온라인에서만 된다. 오프라인이면 종료 코드 2
+//   osascript -l JavaScript bw.js from-keychain [--dry-run]
+//                                                 2.x 키체인 keyring/ 항목(예전 접두어 포함)을 Bitwarden keyring 폴더로 복사. 키체인 원본은 지우지 않음
 //   osascript -l JavaScript bw.js has NAME...     이름들이 모두 있으면 0, 없는 이름이 있으면 표준 오류로 알리고 44
 //   osascript -l JavaScript bw.js status          서버 · 계정 · 항목 수 · 마지막으로 받은 시각
 // 종료 코드: 0 성공, 1 실패, 2 네트워크(오프라인), 4 잠금 해제 필요, 44 항목 없음 · 이름 규칙 위반
@@ -775,12 +777,13 @@ function cmdGet(argv) {
 }
 
 /**
- * 고른 칸만 환경 변수로 넣고 명령을 실행한다. 명령은 이 프로세스의 표준 입출력을 그대로 쓴다
- * @return {number} 명령의 종료 코드
+ * with-keyring.sh 전용. 고른 칸만 복호화해 "NAME_칸=값\\0" 들을 fd 3 으로 낸다(표준 출력에는 아무것도 내지 않음).
+ * 명령은 with-keyring.sh 가 zsh 에서 exec 한다. NSTask 는 인자 · 환경 변수의 한글을 자모 분리형(NFD)으로 바꿔 넘기기 때문이다
+ * @return {string} 빈 문자열
  */
-function cmdWith(argv) {
-  if (argv.length < 2) {
-    throw new KsError('사용: bw.js with NAME[:칸+칸][,NAME...] 명령 [인자...]', 2);
+function cmdEnv(argv) {
+  if (argv.length !== 1) {
+    throw new KsError('사용: bw.js env NAME[:칸+칸][,NAME...]   (with-keyring.sh 가 부름)', 2);
   }
   const specs = argv[0].split(',').filter(Boolean);
   if (!specs.length) {
@@ -815,15 +818,15 @@ function cmdWith(argv) {
       }
     }
   }
-  const envDict = $.NSMutableDictionary.dictionaryWithDictionary($.NSProcessInfo.processInfo.environment);
-  Object.keys(add).forEach((k) => envDict.setObjectForKey($(add[k]), $(k)));
-  const task = $.NSTask.alloc.init;
-  task.launchPath = '/usr/bin/env';
-  task.arguments = argv.slice(1);
-  task.environment = envDict;
-  task.launch;
-  task.waitUntilExit;
-  return task.terminationStatus;
+  // 값은 fd 3 으로만 낸다(with-keyring.sh 가 3>&1 로 받아 환경 변수로 넣고 명령을 exec). fd 3 이 없으면 아무것도 내지 않는다
+  const fd3 = $.NSFileHandle.alloc.initWithFileDescriptor(3);
+  const body = Object.keys(add).map((k) => `${k}=${add[k]}\0`).join('');
+  try {
+    fd3.writeData(utf8(body));
+  } catch (e) {
+    throw new KsError('이 명령은 with-keyring.sh 가 부릅니다. 비밀 값이 필요한 명령은 with-keyring.sh 로 실행하십시오.', 2);
+  }
+  return '';
 }
 
 // ── 쓰기(온라인에서만) ──────────────────────────────────────
@@ -923,6 +926,17 @@ function cmdPut() {
     throw new KsError('암호가 비어 있어 저장하지 않음', 1);
   }
   const s = session();
+  const updated = putItem(s, name, user, site, memo, pw);
+  writePrivate(VAULT, JSON.stringify(fetchVault(s.conf, s.u)));
+  return [`제목: ${PREFIX}${name}`, `사용자 이름: ${user}`, `웹사이트: ${site}`, `메모: ${memo}`, `암호 길이: ${Array.from(pw).length}`,
+    updated ? 'Bitwarden 항목을 고쳤습니다.' : `Bitwarden ${s.conf.folder} 폴더에 저장했습니다.`].join('\n');
+}
+
+/**
+ * 항목 하나를 서버에 쓴다. 같은 이름이 있으면 고치고(다른 칸 · 항목 키 유지, 암호가 바뀌면 암호 기록에 남김), 없으면 새 항목 키로 만든다
+ * @return {boolean} 고쳤으면 true, 새로 만들었으면 false
+ */
+function putItem(s, name, user, site, memo, pw) {
   const now = new Date().toISOString();
   const old = s.items[name];
   if (old) {
@@ -952,9 +966,136 @@ function cmdPut() {
       login: { username: encStr(user, k), password: encStr(pw, k), uris: site ? [uriEntry(site, k)] : [], totp: null },
     });
   }
-  writePrivate(VAULT, JSON.stringify(fetchVault(s.conf, s.u)));
-  return [`제목: ${PREFIX}${name}`, `사용자 이름: ${user}`, `웹사이트: ${site}`, `메모: ${memo}`, `암호 길이: ${Array.from(pw).length}`,
-    old ? 'Bitwarden 항목을 고쳤습니다.' : `Bitwarden ${s.conf.folder} 폴더에 저장했습니다.`].join('\n');
+  return Boolean(old);
+}
+
+// ── 키체인 항목 옮기기(2.x 에서 3.0 으로) ───────────────────
+
+// 2.x 키체인 항목의 접두어. 앞일수록 우선
+const KC_PREFIXES = ['keyring/', 'aisecrets/', 'env/'];
+// 2.x 가 긴 값을 나눠 저장한 조각 크기(바이트)
+const KC_CHUNK = 1200;
+
+/** hex 문자열을 바이트로 */
+function hexData(h) {
+  const t = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+  let out = '';
+  let buf = 0;
+  let bits = 0;
+  for (let i = 0; i + 1 < h.length; i += 2) {
+    buf = ((buf << 8) | parseInt(h.substr(i, 2), 16)) & 0xffffff;
+    bits += 8;
+    while (bits >= 6) {
+      bits -= 6;
+      out += t[(buf >> bits) & 63];
+    }
+  }
+  if (bits > 0) {
+    out += t[(buf << (6 - bits)) & 63];
+  }
+  while (out.length % 4) {
+    out += '=';
+  }
+  return fromB64(out);
+}
+
+/** security 출력의 속성 값(0x<hex> "..." 또는 "...") */
+function kcAttr(text, key) {
+  const m = new RegExp(`"${key}"<blob>=(?:0x([0-9A-Fa-f]+)\\s.*|"(.*)"|<NULL>)\\s*$`, 'm').exec(text);
+  if (!m) {
+    return '';
+  }
+  return m[1] !== undefined ? str(hexData(m[1])) : (m[2] || '');
+}
+
+/**
+ * 키체인 항목의 암호. 2.x 처럼 조각(<서비스>~2 · ~3 …)을 이어 읽는다
+ * @return {?string}
+ */
+function kcPassword(svc) {
+  let hexAll = '';
+  for (let i = 1; ; i++) {
+    // 계정(-a)으로 거르지 않는다. NSTask 가 한글 계정 이름을 자모 분리형으로 바꿔 찾지 못하고, 2.x 는 이름마다 항목 하나만 둔다
+    const r = exec(sec(['find-generic-password', '-s', i === 1 ? svc : `${svc}~${i}`, '-g']));
+    if (r.code !== 0) {
+      if (i === 1) {
+        return null;
+      }
+      break;
+    }
+    const line = (/^password: (.*)$/m.exec(r.err) || [])[1] || '';
+    let partHex = '';
+    const hx = /^0x([0-9A-Fa-f]+)/.exec(line);
+    if (hx) {
+      partHex = hx[1].toLowerCase();
+    } else if (/^".*"$/.test(line)) {
+      partHex = hex(utf8(line.slice(1, -1)));
+    }
+    hexAll += partHex;
+    if (partHex.length / 2 !== KC_CHUNK) {
+      break;
+    }
+  }
+  return str(hexData(hexAll));
+}
+
+/**
+ * 키체인 keyring/ 항목(예전 접두어 포함)을 Bitwarden keyring 폴더로 복사한다. 키체인 원본은 지우지 않는다.
+ * 이미 Bitwarden 에 같은 이름이 있으면 건너뛴다. --dry-run 이면 옮길 목록만 보여 준다. 값은 출력하지 않는다
+ */
+function cmdFromKeychain(argv) {
+  const dry = argv.includes('--dry-run');
+  const rows = {};
+  const dump = exec(sec(['dump-keychain'])).out;
+  dump.split(/\n(?=keychain: )/).forEach((block) => {
+    const svc = kcAttr(block, 'svce');
+    const prefix = KC_PREFIXES.find((x) => svc.startsWith(x));
+    if (!prefix) {
+      return;
+    }
+    const name = svc.slice(prefix.length);
+    if (!NAME_RE.test(name) || name.startsWith('KS_')) {
+      return;
+    }
+    if (rows[name] && KC_PREFIXES.indexOf(rows[name].prefix) <= KC_PREFIXES.indexOf(prefix)) {
+      return;
+    }
+    rows[name] = { prefix, svc, user: kcAttr(block, 'acct'), site: kcAttr(block, 'gena'), memo: kcAttr(block, 'icmt') };
+  });
+  const names = Object.keys(rows).sort();
+  if (!names.length) {
+    return '옮길 키체인 항목이 없습니다.';
+  }
+  const s = session();
+  const out = [];
+  let moved = 0;
+  let skipped = 0;
+  for (const n of names) {
+    if (s.items[n]) {
+      out.push(`건너뜀(Bitwarden 에 이미 있음): ${n}`);
+      skipped++;
+      continue;
+    }
+    if (dry) {
+      out.push(`옮길 항목: ${n}`);
+      continue;
+    }
+    const r = rows[n];
+    const pw = kcPassword(r.svc);
+    if (!pw) {
+      out.push(`실패(암호를 읽지 못함): ${n}`);
+      continue;
+    }
+    putItem(s, n, r.user, r.site, r.memo, pw);
+    out.push(`옮김: ${n}`);
+    moved++;
+  }
+  if (!dry) {
+    writePrivate(VAULT, JSON.stringify(fetchVault(s.conf, s.u)));
+  }
+  out.push(dry ? `옮길 항목 ${names.length - skipped}개, 건너뛸 항목 ${skipped}개 (아직 옮기지 않았습니다)`
+    : `옮긴 항목 ${moved}개, 건너뛴 항목 ${skipped}개. 키체인 원본은 그대로 두었습니다.`);
+  return out.join('\n');
 }
 
 /** 이름 변경. 새 이름이 있으면 멈춘다 */
@@ -1171,8 +1312,8 @@ function main(argv) {
   if (cmd === 'get') {
     return cmdGet(rest);
   }
-  if (cmd === 'with') {
-    return cmdWith(rest);
+  if (cmd === 'env') {
+    return cmdEnv(rest);
   }
   if (cmd === 'status') {
     return cmdStatus();
@@ -1186,6 +1327,9 @@ function main(argv) {
   if (cmd === 'off') {
     return cmdOff();
   }
+  if (cmd === 'from-keychain') {
+    return cmdFromKeychain(rest);
+  }
   if (cmd === 'put') {
     return cmdPut();
   }
@@ -1195,7 +1339,7 @@ function main(argv) {
   if (cmd === 'delete') {
     return cmdDelete(rest);
   }
-  throw new KsError('사용: bw.js setup | off | unlock | pull | put | rename OLD NEW | delete NAME | list [--site 주소] [--match 단어] [--any] | get NAME user|site|memo | has NAME... | with NAME[:칸+칸] 명령 ... | status', 2);
+  throw new KsError('사용: bw.js setup | off | unlock | pull | put | rename OLD NEW | delete NAME | list [--site 주소] [--match 단어] [--any] | get NAME user|site|memo | has NAME... | env NAME[:칸+칸] (with-keyring.sh 전용) | status', 2);
 }
 
 /**

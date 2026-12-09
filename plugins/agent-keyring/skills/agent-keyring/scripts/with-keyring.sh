@@ -18,16 +18,36 @@ if (( $# < 2 )); then
 fi
 specs=(${(s:,:)1})
 (( ${#specs} )) || { print -u2 '항목 이름이 필요함 (예: JIRA, GITHUB:PW, JIRA,DB:USER+PW)'; exit 44; }
-# Bitwarden 저장소(config.json 의 store 가 bitwarden): 같은 규칙으로 bw.js 가 고른 칸만 넣고 명령을 실행한다.
+# Bitwarden 저장소(config.json 의 store 가 bitwarden): bw.js env 가 고른 칸의 값을 fd 3 으로 내면(NUL 구분)
+# 이 셸에서 환경 변수로 넣고 명령을 exec 한다. 값은 파이프로만 오가고 화면 · 인자에 드러나지 않는다.
+# 명령 실행을 bw.js(NSTask)에 맡기지 않는 것은 NSTask 가 인자의 한글을 자모 분리형(NFD)으로 바꿔 넘기기 때문이다.
 # 없는 항목이면 자동 받기 뒤 한 번 더 찾는다. 잠금 해제가 필요하면 종료 코드 4
 conf_file=${KS_CONF_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/agent-keyring}/config.json
 if [[ -r $conf_file ]] && grep -qE '"store"[[:space:]]*:[[:space:]]*"bitwarden"' "$conf_file"; then
-  names=(${specs%%:*})
-  if ! osascript -l JavaScript "$dir/bw.js" has $names 2> /dev/null; then
+  # 끝의 NUL 이 명령 치환에서 지워지지 않게 x 를 붙였다 뗀다. 안내(표준 오류)는 파일에 받아 실패할 때만 낸다.
+  # 항목이 없으면(44) 자동 받기 뒤 한 번 더
+  errf=$(mktemp -t agent-keyring)
+  ks_env() {
+    kv_all=$(osascript -l JavaScript "$dir/bw.js" env "$1" 3>&1 1>&2 2> "$errf"; rc=$?; print -n x; exit $rc)
+    rc=$?
+  }
+  ks_env "$1"
+  if (( rc == 44 )); then
     zsh "$dir/sync.sh" --pull miss >&2
-    osascript -l JavaScript "$dir/bw.js" has $names || exit $?
+    ks_env "$1"
   fi
-  exec osascript -l JavaScript "$dir/bw.js" with "$@"
+  if (( rc != 0 )); then
+    cat "$errf" >&2
+    rm -f "$errf"
+    exit $rc
+  fi
+  rm -f "$errf"
+  for kv in "${(@0)${kv_all%x}}"; do
+    [[ -n $kv ]] && export "$kv"
+  done
+  unset kv kv_all rc specs conf_file errf
+  shift
+  exec "$@"
 fi
 shift
 source "$dir/pw.zsh"
