@@ -7,92 +7,7 @@
 # 시험용 환경 변수: KS_CONF_DIR(설정 폴더), KS_TEST_CRED_DIR(자격 증명 관리자 대신 파일. Windows 가 아닌 곳에서 시험할 때),
 #   KS_BW_CACERT(자체 서명 시험 서버의 인증서)
 
-if (-not ('KsHttp' -as [type])) {
-    $refs = @('System.Net.Http')
-    # PowerShell 6 이상(.NET)은 형식이 여러 어셈블리로 나뉘어 있어 실제 형식의 어셈블리 위치를 참조한다
-    if ($PSVersionTable.PSVersion.Major -ge 6) {
-        $refs = @([Net.Http.HttpClient], [Security.Cryptography.X509Certificates.X509Certificate2], [Security.Cryptography.X509Certificates.X509Chain],
-            [Net.Security.SslPolicyErrors], [Net.ServicePointManager], [Net.SecurityProtocolType], [Collections.CollectionBase], [Uri], [Text.Encoding], [Object]) |
-            ForEach-Object { $_.Assembly.Location } | Select-Object -Unique
-    }
-    Add-Type -IgnoreWarnings -WarningAction SilentlyContinue -ReferencedAssemblies $refs -TypeDefinition @'
-using System;
-using System.Net;
-using System.Net.Http;
-using System.Net.Security;
-using System.Security.Cryptography.X509Certificates;
-using System.Text;
-
-// HTTPS 요청. 한 프로세스 안에서 HttpClient 하나를 재사용한다(TLS 연결을 다시 맺지 않음).
-// 인증서 검증 콜백을 C# 에 두는 것은 PowerShell 스크립트 블록 콜백이 다른 스레드에서 실행되지 못하기 때문이다
-public static class KsHttp
-{
-    private static HttpClient client;
-    private static X509Certificate2 extraCa;
-
-    public static void Init(string caPath)
-    {
-        if (client != null) return;
-        // Windows PowerShell 5.1(.NET Framework)의 HttpClient 는 이 설정을 따른다. .NET(PowerShell 7)에서는 쓰이지 않아 경고를 끈다
-#pragma warning disable SYSLIB0014
-        try { ServicePointManager.SecurityProtocol |= SecurityProtocolType.Tls12 | (SecurityProtocolType)12288; }
-        catch { ServicePointManager.SecurityProtocol |= SecurityProtocolType.Tls12; }
-#pragma warning restore SYSLIB0014
-        var handler = new HttpClientHandler();
-        handler.UseCookies = false;
-        if (!string.IsNullOrEmpty(caPath))
-        {
-#pragma warning disable SYSLIB0057
-            extraCa = new X509Certificate2(caPath);
-#pragma warning restore SYSLIB0057
-            handler.ServerCertificateCustomValidationCallback = Validate;
-        }
-        client = new HttpClient(handler);
-        client.Timeout = TimeSpan.FromSeconds(20);
-    }
-
-    // 시험 서버용: 이름이 맞고, 지정한 인증서로 끝나는 체인이면 받음
-    private static bool Validate(HttpRequestMessage req, X509Certificate2 cert, X509Chain chain, SslPolicyErrors errors)
-    {
-        if (errors == SslPolicyErrors.None) return true;
-        if ((errors & SslPolicyErrors.RemoteCertificateNameMismatch) != 0) return false;
-        var c = new X509Chain();
-        c.ChainPolicy.RevocationMode = X509RevocationMode.NoCheck;
-        c.ChainPolicy.VerificationFlags = X509VerificationFlags.AllowUnknownCertificateAuthority;
-        c.ChainPolicy.ExtraStore.Add(extraCa);
-        if (!c.Build(cert)) return false;
-        var root = c.ChainElements[c.ChainElements.Count - 1].Certificate;
-        return root.Thumbprint == extraCa.Thumbprint;
-    }
-
-    // 상태 코드를 돌려주고 본문은 text 로. 연결하지 못하면 -1 과 이유
-    public static int Send(string method, string url, string[] headers, string body, string contentType, out string text)
-    {
-        try
-        {
-            var req = new HttpRequestMessage(new HttpMethod(method), url);
-            for (int i = 0; i + 1 < headers.Length; i += 2) req.Headers.TryAddWithoutValidation(headers[i], headers[i + 1]);
-            if (body != null)
-            {
-                req.Content = new StringContent(body, Encoding.UTF8);
-                req.Content.Headers.Remove("Content-Type");
-                req.Content.Headers.TryAddWithoutValidation("Content-Type", contentType);
-            }
-            var res = client.SendAsync(req).GetAwaiter().GetResult();
-            text = res.Content.ReadAsStringAsync().GetAwaiter().GetResult();
-            return (int)res.StatusCode;
-        }
-        catch (Exception e)
-        {
-            var inner = e;
-            while (inner.InnerException != null) inner = inner.InnerException;
-            text = inner.Message;
-            return -1;
-        }
-    }
-}
-'@
-}
+# KsHttp · KsCred2 · KsArgon2 · KsCose 는 ks.cs (kc.ps1 의 Import-KsNative 가 불러옴)
 
 $script:KsBwPrefix = 'keyring/'
 $script:KsBwKeyItem = 'KS_BW_KEY'
@@ -190,16 +105,52 @@ function Test-KsSame([byte[]]$A, [byte[]]$B) {
     return $d -eq 0
 }
 
-# 64바이트 키(암호화 32 + MAC 32)
+# 64바이트 키(암호화 32 + MAC 32). Bitwarden 의 예전 형식(AES-CBC-HMAC) 키
 function New-KsSymKey([byte[]]$Raw) {
     if ($Raw.Length -ne 64) { throw (New-KsBwError "키 길이가 맞지 않습니다 ($($Raw.Length))" 1) }
-    return @{ Enc = [byte[]]$Raw[0..31]; Mac = [byte[]]$Raw[32..63] }
+    return @{ Kind = 'legacy'; Enc = [byte[]]$Raw[0..31]; Mac = [byte[]]$Raw[32..63]; Raw = $Raw }
+}
+
+# ks.cs 의 Bitwarden v2 처리(KsCose) 오류를 종료 코드 1 의 오류로
+function Invoke-KsCose([scriptblock]$Block) {
+    try { return (& $Block) }
+    catch {
+        $ex = $_.Exception
+        while ($ex.InnerException) { $ex = $ex.InnerException }
+        if ($ex.Data -and $ex.Data.Contains('KsCode')) { throw $ex }
+        throw (New-KsBwError $ex.Message 1)
+    }
+}
+
+# 사용자 키 · 항목 키 바이트를 키 객체로. 64바이트는 예전 형식, 65바이트 이상은 v2(COSE 키, XAES-256-GCM)
+function Get-KsKeyFromBytes([byte[]]$Bytes) {
+    if ($Bytes.Length -eq 64) { return New-KsSymKey $Bytes }
+    $ks = Invoke-KsCose { [KsCose]::ParseKeyBytes($Bytes) }
+    return @{ Kind = 'xaes'; Ks = $ks; Raw = $Bytes }
+}
+
+# 항목 키 암호문을 풀어 키 객체로. 형식 7 은 내용 형식(COSE 키 · 예전 형식 키)에 따라 가른다
+function Get-KsUnwrappedKey([string]$Enc, $Key) {
+    if ($Enc.StartsWith('7.')) {
+        $fmt = $null
+        $plain = Invoke-KsCose { [KsCose]::Decrypt($Enc, $Key.Ks, [ref]$fmt) }
+        if ($fmt -eq 'cose-key') { return @{ Kind = 'xaes'; Ks = (Invoke-KsCose { [KsCose]::ParseCoseKey($plain) }) } }
+        return New-KsSymKey $plain
+    }
+    return New-KsSymKey (ConvertFrom-KsEnc $Enc $Key)
+}
+
+# 새 항목 키(64바이트)를 사용자 키로 감싼다. v2 사용자 키면 형식 7(legacy-key)
+function ConvertTo-KsWrappedKey([byte[]]$Raw, $Key) {
+    if ($Key.Kind -eq 'xaes') { return Invoke-KsCose { [KsCose]::WrapLegacyKey($Raw, $Key.Ks) } }
+    return ConvertTo-KsEnc $Raw $Key
 }
 
 # 마스터 키를 HKDF-Expand(extract 없음)로 늘린 키
 function Get-KsStretched([byte[]]$MasterKey) {
     $one = [byte[]](1)
     return @{
+        Kind = 'legacy'
         Enc = Get-KsHmac $MasterKey (Join-KsBytes ([Text.Encoding]::UTF8.GetBytes('enc')) $one)
         Mac = Get-KsHmac $MasterKey (Join-KsBytes ([Text.Encoding]::UTF8.GetBytes('mac')) $one)
     }
@@ -217,8 +168,13 @@ function Invoke-KsAes([bool]$Encrypt, [byte[]]$Key, [byte[]]$Iv, [byte[]]$Data) 
     } finally { $aes.Dispose() }
 }
 
-# EncString 복호화. 형식 2 만 받고 MAC 이 다르면 값을 쓰지 않고 예외
+# EncString 복호화. 형식 2 는 MAC 을 먼저 확인하고, 형식 7(v2)은 KsCose 로 푼다. 검증 실패 · 모르는 형식이면 값을 쓰지 않고 예외
 function ConvertFrom-KsEnc([string]$Enc, $Key) {
+    if ($Enc.StartsWith('7.')) {
+        $fmt = $null
+        return , (Invoke-KsCose { [KsCose]::Decrypt($Enc, $Key.Ks, [ref]$fmt) })
+    }
+    if ($Key.Kind -eq 'xaes') { throw (New-KsBwError '형식 2 암호문에 v2 키를 쓸 수 없습니다' 1) }
     if ($Enc -notmatch '^(\d+)\.([^|]+)\|([^|]+)\|([^|]+)$') {
         if ($Enc -match '^(\d+)\.') { throw (New-KsBwError "지원하지 않는 암호문 형식입니다 (형식 $($Matches[1]))" 1) }
         throw (New-KsBwError '암호문 형식이 아닙니다' 1)
@@ -249,6 +205,7 @@ function ConvertTo-KsEnc([byte[]]$Plain, $Key) {
 # 문자열을 EncString 으로. 빈 값은 $null
 function ConvertTo-KsEncString([string]$Text, $Key) {
     if (-not $Text) { return $null }
+    if ($Key.Kind -eq 'xaes') { return Invoke-KsCose { [KsCose]::EncryptText($Text, $Key.Ks) } }
     return ConvertTo-KsEnc ([Text.Encoding]::UTF8.GetBytes($Text)) $Key
 }
 
@@ -284,7 +241,9 @@ function Get-KsBwConfig {
         Write-KsBwConfigFile $c
     }
     $folder = if ($c.bitwarden.folder) { [string]$c.bitwarden.folder } else { 'keyring' }
-    return @{ Server = [string]$c.bitwarden.server; Folder = $folder; DeviceId = [string]$c.bitwarden.deviceId }
+    $extra = @()
+    if ($c.bitwarden.extraFolders) { $extra = @($c.bitwarden.extraFolders | ForEach-Object { [string]$_ }) }
+    return @{ Server = [string]$c.bitwarden.server; Folder = $folder; ExtraFolders = $extra; DeviceId = [string]$c.bitwarden.deviceId }
 }
 
 # 서버 주소에서 API · identity 주소 (macOS bw.js urls 와 같음)
@@ -397,7 +356,10 @@ function Get-KsBwRemoteVault($Conf, $Urls) {
     }
 }
 
-function Save-KsBwVault($Vault) {
+# 로컬 사본은 고른 폴더(keyring + extraFolders)의 항목만 남겨 저장한다(폴더 목록은 폴더 선택에 쓰려고 모두 둔다)
+function Save-KsBwVault($Vault, $Key, $Conf) {
+    $sel = Get-KsBwSelectedFolders $Vault $Key $Conf
+    $Vault['ciphers'] = @(@($Vault['ciphers']) | Where-Object { $_ -and $sel.ContainsKey([string]$_['folderId']) })
     $f = Get-KsBwVaultFile
     [void](New-Item -ItemType Directory -Force -Path (Split-Path $f))
     $tmp = "$f.tmp"
@@ -415,35 +377,69 @@ function Read-KsBwVault {
 function Get-KsBwUserKey {
     $k = Read-KsCred $script:KsBwKeyItem
     if (-not $k -or -not $k.Password) { throw (New-KsBwError 'Bitwarden 잠금 해제가 필요합니다. 셋업(setup)에서 마스터 암호를 입력하십시오.' 4) }
-    return New-KsSymKey ([Convert]::FromBase64String($k.Password))
+    return Get-KsKeyFromBytes ([Convert]::FromBase64String($k.Password))
 }
 
-# 로컬 사본에서 keyring 폴더의 항목들. 이름 규칙에 맞는 것만, 같은 이름이 여럿이면 뺀다
-#   @{ Items = @{ NAME = @{ Cipher; Key } }; Skipped; Dup }
-function Get-KsBwItems($Vault, $Key, [string]$FolderName) {
+# 폴더 ID -> @{ Name; Primary; Rank }. keyring 폴더(Rank 0)와 고른 다른 폴더(ExtraFolders 순서) (macOS bw.js 와 같음)
+function Get-KsBwSelectedFolders($Vault, $Key, $Conf) {
+    $out = @{}
+    foreach ($f in @($Vault.folders)) {
+        if (-not $f) { continue }
+        $name = $null
+        try { $name = ConvertFrom-KsEncString $f.name $Key } catch { continue }
+        if ($name -ceq $Conf.Folder) { $out[[string]$f.id] = @{ Name = $name; Primary = $true; Rank = 0 } }
+        elseif ($Conf.ExtraFolders -ccontains $name) { $out[[string]$f.id] = @{ Name = $name; Primary = $false; Rank = [array]::IndexOf([string[]]$Conf.ExtraFolders, $name) + 1 } }
+    }
+    return $out
+}
+
+# 다른 폴더 항목의 키링 이름(macOS bw.js derivedName 과 같음): 대문자, 영문 · 숫자 아닌 글자는 _, 남는 글자가 없으면 ITEM_<ID 앞 8자리>
+function Get-KsDerivedName([string]$Title, [string]$Id) {
+    $n = ([regex]::Replace($Title.ToUpperInvariant(), '[^A-Z0-9]+', '_')).Trim('_')
+    if ($n -and -not $n.StartsWith('KS_')) { return $n }
+    $hex = ($Id -replace '[^0-9a-fA-F]', '')
+    return 'ITEM_' + $hex.Substring(0, [Math]::Min(8, $hex.Length)).ToUpperInvariant()
+}
+
+# 로컬 사본에서 키링 항목들(macOS bw.js vaultItems 와 같은 규칙). 우선순위: keyring 폴더 > 다른 폴더(고른 순서).
+#   keyring 폴더는 이름 규칙에 맞는 것만, 같은 이름이 여럿이면 빼고 알린다. 다른 폴더는 이름을 바꾸고, 겹치면 _2, _3 을 붙인다
+#   @{ Items = @{ NAME = @{ Cipher; Key; Folder; Primary } }; Skipped; Dup }
+function Get-KsBwItems($Vault, $Key, $Conf) {
+    $sel = Get-KsBwSelectedFolders $Vault $Key $Conf
     $items = @{}
     $dup = @{}
     $skipped = 0
-    $folder = $null
-    foreach ($f in @($Vault.folders)) {
+    $entries = New-Object Collections.Generic.List[object]
+    foreach ($c in @($Vault.ciphers)) {
+        if (-not $c) { continue }
+        $f = $sel[[string]$c.folderId]
         if (-not $f) { continue }
-        try { if ((ConvertFrom-KsEncString $f.name $Key) -ceq $FolderName) { $folder = $f; break } } catch { }
+        $k = $Key
+        if ($c.key) { $k = Get-KsUnwrappedKey ([string]$c.key) $Key }
+        $entries.Add(@{ C = $c; K = $k; F = $f; Title = (ConvertFrom-KsEncString $c.name $k) })
     }
-    if ($folder) {
-        foreach ($c in @($Vault.ciphers)) {
-            if (-not $c -or $c.folderId -ne $folder.id) { continue }
-            $k = $Key
-            if ($c.key) { $k = New-KsSymKey (ConvertFrom-KsEnc $c.key $Key) }
-            $title = ConvertFrom-KsEncString $c.name $k
-            $name = $title
-            if ($title.StartsWith($script:KsBwPrefix)) { $name = $title.Substring($script:KsBwPrefix.Length) }
-            if ($name -cnotmatch '^[A-Z0-9_]+$' -or $name.StartsWith('KS_')) { $skipped++; continue }
-            if ($items.ContainsKey($name)) { $dup[$name] = $true; continue }
-            $items[$name] = @{ Cipher = $c; Key = $k }
-        }
+    foreach ($e in @($entries | Where-Object { $_.F.Primary })) {
+        $name = $e.Title
+        if ($name.StartsWith($script:KsBwPrefix)) { $name = $name.Substring($script:KsBwPrefix.Length) }
+        if ($name -cnotmatch '^[A-Z0-9_]+$' -or $name.StartsWith('KS_')) { $skipped++; continue }
+        if ($items.ContainsKey($name)) { $dup[$name] = $true; continue }
+        $items[$name] = @{ Cipher = $e.C; Key = $e.K; Folder = $e.F.Name; Primary = $true }
     }
     foreach ($n in @($dup.Keys)) { $items.Remove($n) }
+    $others = @($entries | Where-Object { -not $_.F.Primary } | Sort-Object @{ Expression = { $_.F.Rank } }, @{ Expression = { $_.Title } }, @{ Expression = { [string]$_.C.id } })
+    foreach ($e in $others) {
+        $base = Get-KsDerivedName $e.Title ([string]$e.C.id)
+        $name = $base
+        $i = 2
+        while ($items.ContainsKey($name) -or $dup.ContainsKey($name)) { $name = "${base}_$i"; $i++ }
+        $items[$name] = @{ Cipher = $e.C; Key = $e.K; Folder = $e.F.Name; Primary = $false }
+    }
     return @{ Items = $items; Skipped = $skipped; Dup = @($dup.Keys | Sort-Object) }
+}
+
+# keyring 폴더 밖 항목은 바꾸지 않는다
+function Assert-KsWritable($It, [string]$Name) {
+    if ($It -and -not $It.Primary) { throw (New-KsBwError "keyring/$Name 은 $($It.Folder) 폴더 항목이라 키링에서 바꾸지 않습니다. Bitwarden 앱에서 고치십시오." 1) }
 }
 
 # ── 잠금 해제 · 받기 ────────────────────────────────────────
@@ -457,22 +453,31 @@ function Invoke-KsBwUnlock([string]$MasterPassword) {
     if (-not $vault.email -or -not $vault.userKey) { throw (New-KsBwError '금고 응답에 계정 정보가 없습니다' 1) }
     $pre = Invoke-KsHttp 'POST' "$($u.Identity)/accounts/prelogin" $null @{ email = $vault.email }
     if ($pre.Status -ne 200) { throw (New-KsBwError "KDF 설정을 받지 못했습니다 ($(Get-KsBwErrText $pre))" 1) }
-    if ([int]$pre.Body.kdf -ne 0) {
-        throw (New-KsBwError '이 계정의 KDF 는 Argon2id 입니다. 아직 PBKDF2 계정만 지원합니다. Bitwarden 웹 금고의 보안 > 키에서 KDF 를 PBKDF2-SHA256 으로 바꾸십시오.' 1)
+    $email = [Text.Encoding]::UTF8.GetBytes(([string]$vault.email).Trim().ToLowerInvariant())
+    $pwBytes = [Text.Encoding]::UTF8.GetBytes($MasterPassword)
+    switch ([int]$pre.Body.kdf) {
+        0 {
+            $kdf = New-Object Security.Cryptography.Rfc2898DeriveBytes -ArgumentList $pwBytes, $email, ([int]$pre.Body.kdfIterations), ([Security.Cryptography.HashAlgorithmName]::SHA256)
+            try { $mk = $kdf.GetBytes(32) } finally { $kdf.Dispose() }
+        }
+        1 {
+            # Argon2id: 솔트는 이메일의 SHA-256, 메모리는 MiB 단위로 온다(ks.cs KsArgon2)
+            $sha = [Security.Cryptography.SHA256]::Create()
+            try { $salt = $sha.ComputeHash($email) } finally { $sha.Dispose() }
+            $mk = [KsArgon2]::Hash($pwBytes, $salt, [int]$pre.Body.kdfIterations, [int]$pre.Body.kdfMemory * 1024, [int]$pre.Body.kdfParallelism)
+        }
+        default { throw (New-KsBwError "지원하지 않는 KDF 입니다 ($($pre.Body.kdf))" 1) }
     }
-    $salt = [Text.Encoding]::UTF8.GetBytes(([string]$vault.email).Trim().ToLowerInvariant())
-    $kdf = New-Object Security.Cryptography.Rfc2898DeriveBytes -ArgumentList ([Text.Encoding]::UTF8.GetBytes($MasterPassword)), $salt, ([int]$pre.Body.kdfIterations), ([Security.Cryptography.HashAlgorithmName]::SHA256)
-    try { $mk = $kdf.GetBytes(32) } finally { $kdf.Dispose() }
     try {
         $uk = ConvertFrom-KsEnc $vault.userKey (Get-KsStretched $mk)
     } catch {
         if ($_.Exception.Message -match 'MAC') { throw (New-KsBwError '마스터 암호가 맞지 않습니다' 5) }
         throw
     }
-    [void](New-KsSymKey $uk)
+    $userK = Get-KsKeyFromBytes $uk
     Write-KsCred $script:KsBwKeyItem ([string]$vault.email) ([Convert]::ToBase64String($uk)) 'agent-keyring 내부 항목: Bitwarden 사용자 키'
-    Save-KsBwVault $vault
-    $n = (Get-KsBwItems ($vault | ConvertTo-Json -Depth 10 | ConvertFrom-Json) (New-KsSymKey $uk) $conf.Folder).Items.Count
+    Save-KsBwVault $vault $userK $conf
+    $n = (Get-KsBwItems (Read-KsBwVault) $userK $conf).Items.Count
     return "잠금 해제했습니다: $($vault.email) ($($conf.Folder) 폴더 항목 ${n}개)"
 }
 
@@ -484,12 +489,12 @@ function Invoke-KsBwPull {
     $vault = Get-KsBwRemoteVault $conf $u
     if (@($vault.ciphers).Count) {
         $c = @($vault.ciphers)[0]
-        try { $enc = $c.key; if (-not $enc) { $enc = $c.name }; [void](ConvertFrom-KsEnc $enc $key) }
+        try { if ($c.key) { [void](Get-KsUnwrappedKey ([string]$c.key) $key) } else { [void](ConvertFrom-KsEnc ([string]$c.name) $key) } }
         catch { throw (New-KsBwError '저장된 사용자 키로 금고를 풀지 못했습니다(키 교체). 셋업(setup)에서 다시 잠금 해제하십시오.' 4) }
     }
-    Save-KsBwVault $vault
-    $r = Get-KsBwItems (Read-KsBwVault) $key $conf.Folder
-    "받았습니다: $($conf.Folder) 폴더 항목 $($r.Items.Count)개"
+    Save-KsBwVault $vault $key $conf
+    $r = Get-KsBwItems (Read-KsBwVault) $key $conf
+    "받았습니다: 항목 $($r.Items.Count)개 ($((@($conf.Folder) + $conf.ExtraFolders) -join ', ') 폴더)"
     if ($r.Skipped) { "이름 규칙에 맞지 않아 뺀 항목 $($r.Skipped)개" }
     if ($r.Dup.Count) { "같은 이름이 여럿이라 뺀 항목: $($r.Dup -join ', ')" }
 }
@@ -520,12 +525,13 @@ function New-KsBwSession {
     $conf = Get-KsBwConfig
     $u = Get-KsBwUrls $conf.Server
     $key = Get-KsBwUserKey
-    Save-KsBwVault (Get-KsBwRemoteVault $conf $u)
+    $remote = Get-KsBwRemoteVault $conf $u
+    Save-KsBwVault $remote $key $conf
     $vault = Read-KsBwVault
-    return @{ Conf = $conf; Urls = $u; Key = $key; Vault = $vault; Items = (Get-KsBwItems $vault $key $conf.Folder).Items }
+    return @{ Conf = $conf; Urls = $u; Key = $key; Vault = $vault; Items = (Get-KsBwItems $vault $key $conf).Items }
 }
 
-function Update-KsBwVault($S) { Save-KsBwVault (Get-KsBwRemoteVault $S.Conf $S.Urls) }
+function Update-KsBwVault($S) { Save-KsBwVault (Get-KsBwRemoteVault $S.Conf $S.Urls) $S.Key $S.Conf }
 
 # keyring 폴더 ID. 없으면 만든다
 function Get-KsBwFolderId($S) {
@@ -569,6 +575,7 @@ function Send-KsBwCipher($S, [string]$Method, [string]$Path, $Body) {
 function Write-KsBwItem($S, [string]$Name, [string]$User, [string]$Password, [string]$Site, [string]$Memo) {
     $now = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ss.fffZ')
     $old = $S.Items[$Name]
+    Assert-KsWritable $old $Name
     if ($old) {
         $c = Get-KsBwFullCipher $S $old.Cipher.id
         $k = $old.Key
@@ -602,7 +609,7 @@ function Write-KsBwItem($S, [string]$Name, [string]$User, [string]$Password, [st
     $uris = @()
     if ($Site) { $uris = @(New-KsUriEntry $Site $k) }
     Send-KsBwCipher $S 'POST' '/ciphers' ([ordered]@{
-        type = 1; folderId = (Get-KsBwFolderId $S); key = (ConvertTo-KsEnc $raw $S.Key); name = (ConvertTo-KsEncString ($script:KsBwPrefix + $Name) $k)
+        type = 1; folderId = (Get-KsBwFolderId $S); key = (ConvertTo-KsWrappedKey $raw $S.Key); name = (ConvertTo-KsEncString ($script:KsBwPrefix + $Name) $k)
         notes = (ConvertTo-KsEncString $Memo $k); favorite = $false; reprompt = 0
         login = [ordered]@{ username = (ConvertTo-KsEncString $User $k); password = (ConvertTo-KsEncString $Password $k); uris = $uris; totp = $null }
     })
@@ -620,9 +627,9 @@ function Test-KsInternal([string]$Name) { return $Name.StartsWith('KS_') }
 # 항목 목록(Name · User · Site · Memo · Target). 알릴 것(규칙 위반 · 중복)은 $script:KsBwNotes
 function Get-KsList {
     $conf = Get-KsBwConfig
-    $r = Get-KsBwItems (Read-KsBwVault) (Get-KsBwUserKey) $conf.Folder
+    $r = Get-KsBwItems (Read-KsBwVault) (Get-KsBwUserKey) $conf
     $script:KsBwNotes = @()
-    if ($r.Skipped) { $script:KsBwNotes += "[agent-keyring 알림] Bitwarden $($conf.Folder) 폴더에 이름 규칙(영문 대문자 · 숫자 · _)에 맞지 않는 항목 $($r.Skipped)개가 있어 뺐습니다" }
+    if ($r.Skipped) { $script:KsBwNotes += "[agent-keyring 알림] Bitwarden $($conf.Folder) 폴더에 이름 규칙(keyring/ 뒤 영문 대문자 · 숫자 · _)에 맞지 않는 항목 $($r.Skipped)개가 있어 뺐습니다" }
     if ($r.Dup.Count) { $script:KsBwNotes += "[agent-keyring 알림] Bitwarden $($conf.Folder) 폴더에 같은 이름이 여럿이라 뺀 항목: $($r.Dup -join ', ')" }
     foreach ($n in @($r.Items.Keys | Sort-Object)) {
         $it = $r.Items[$n]
@@ -636,7 +643,7 @@ function Get-KsList {
 # 항목 하나. 없으면 $null. -WithPassword 면 Password 도(고른 항목만 복호화)
 function Get-KsItem([string]$Name, [switch]$WithPassword) {
     $conf = Get-KsBwConfig
-    $it = (Get-KsBwItems (Read-KsBwVault) (Get-KsBwUserKey) $conf.Folder).Items[$Name]
+    $it = (Get-KsBwItems (Read-KsBwVault) (Get-KsBwUserKey) $conf).Items[$Name]
     if (-not $it) { return $null }
     $o = [pscustomobject]@{
         Name = $Name; User = (ConvertFrom-KsEncString $it.Cipher.username $it.Key); Site = (ConvertFrom-KsEncString $it.Cipher.uri $it.Key)
@@ -662,6 +669,7 @@ function Rename-KsItem([string]$Old, [string]$New) {
     $s = New-KsBwSession
     $it = $s.Items[$Old]
     if (-not $it) { throw (New-KsBwError "없음: keyring/$Old" 44) }
+    Assert-KsWritable $it $Old
     if ($s.Items[$New]) { throw (New-KsBwError "이미 있음: $New" 1) }
     $c = Get-KsBwFullCipher $s $it.Cipher.id
     $c['name'] = ConvertTo-KsEncString ($script:KsBwPrefix + $New) $it.Key
@@ -675,6 +683,7 @@ function Remove-KsItem([string]$Name) {
     $s = New-KsBwSession
     $it = $s.Items[$Name]
     if (-not $it) { throw (New-KsBwError "없음: keyring/$Name" 44) }
+    Assert-KsWritable $it $Name
     $res = Invoke-KsBwApi $s.Conf $s.Urls 'PUT' "/ciphers/$($it.Cipher.id)/delete"
     if ($res.Status -ne 200 -and $res.Status -ne 204) { throw (New-KsBwError "삭제하지 못했습니다 ($(Get-KsBwErrText $res))" 1) }
     Update-KsBwVault $s
@@ -732,6 +741,81 @@ function Get-KsBwStatus {
     "계정: $(if ($v) { $v.email } else { '-' })"
     "잠금 해제: $(if ($unlocked) { '됨' } else { '안 됨' })"
     "마지막으로 받은 시각: $(if ($v) { $v.fetched } else { '-' })"
+}
+
+# 동기화할 폴더: keyring 을 뺀 금고의 폴더 이름(가나다순) · 지금 고른 폴더 · 다시 저장할 금고. 오프라인이면 로컬 사본 기준
+function Get-KsBwFolderChoices {
+    $conf = Get-KsBwConfig
+    $u = Get-KsBwUrls $conf.Server
+    $key = Get-KsBwUserKey
+    $offline = $false
+    try { $vault = Get-KsBwRemoteVault $conf $u }
+    catch { if ((Get-KsErrorCode $_) -ne 2) { throw }; $vault = $null; $offline = $true }
+    $folders = if ($vault) { @($vault['folders']) } else { @((Read-KsBwVault).folders) }
+    $names = New-Object Collections.Generic.List[string]
+    foreach ($f in $folders) {
+        if (-not $f) { continue }
+        try { $n = ConvertFrom-KsEncString $f.name $key } catch { continue }
+        if ($n -cne $conf.Folder -and -not $names.Contains($n)) { $names.Add($n) }
+    }
+    $sorted = @($names | Sort-Object)
+    return @{ Names = $sorted; Selected = @($conf.ExtraFolders | Where-Object { $sorted -ccontains $_ }); Primary = $conf.Folder; Vault = $vault; Key = $key; Offline = $offline }
+}
+
+# 고른 폴더를 config.json 의 extraFolders 에 쓰고 로컬 사본을 다시 저장한다. 결과 한 줄
+function Set-KsBwFolders($Choices, [string[]]$Picked) {
+    $c = Read-KsBwConfigFile
+    $c.bitwarden | Add-Member -NotePropertyName extraFolders -NotePropertyValue @($Picked) -Force
+    Write-KsBwConfigFile $c
+    $conf = Get-KsBwConfig
+    if ($Choices.Vault) { Save-KsBwVault $Choices.Vault $Choices.Key $conf }
+    $n = (Get-KsBwItems (Read-KsBwVault) $Choices.Key $conf).Items.Count
+    $note = ''
+    if ($Choices.Offline) { $note = ' - 오프라인이라 저장된 사본 기준입니다. 다음 받기 때 반영됩니다.' }
+    return "동기화할 폴더: $((@($conf.Folder) + @($Picked)) -join ', ') (항목 ${n}개)$note"
+}
+
+# 폴더 선택 창(Windows Forms CheckedListBox). keyring 폴더는 늘 포함. 결과 한 줄
+function Show-KsBwFolders {
+    $ch = Get-KsBwFolderChoices
+    if (-not $ch.Names.Count) { return "$($ch.Primary) 폴더 밖의 폴더가 없습니다." }
+    Add-Type -AssemblyName System.Windows.Forms
+    Add-Type -AssemblyName System.Drawing
+    [System.Windows.Forms.Application]::EnableVisualStyles()
+    $form = New-Object System.Windows.Forms.Form
+    $form.Text = 'agent-keyring - 동기화할 Bitwarden 폴더'
+    $form.StartPosition = 'CenterScreen'
+    $form.FormBorderStyle = 'FixedDialog'
+    $form.MaximizeBox = $false
+    $form.MinimizeBox = $false
+    $form.TopMost = $true
+    $form.ClientSize = New-Object System.Drawing.Size(460, 360)
+    $label = New-Object System.Windows.Forms.Label
+    $label.Text = "$($ch.Primary) 폴더는 늘 포함하고 키링으로 저장 · 변경 · 삭제합니다. 다른 폴더는 읽기와 with 에만 쓰고, 이름은 대문자와 _ 로 바꾸며(github.com -> GITHUB_COM) 겹치면 keyring 폴더 · 위쪽 폴더가 우선이고 나머지는 _2, _3 을 붙입니다."
+    $label.SetBounds(12, 10, 436, 64)
+    $form.Controls.Add($label)
+    $list = New-Object System.Windows.Forms.CheckedListBox
+    $list.CheckOnClick = $true
+    $list.SetBounds(12, 80, 436, 230)
+    foreach ($n in $ch.Names) { [void]$list.Items.Add($n, ($ch.Selected -ccontains $n)) }
+    $form.Controls.Add($list)
+    $ok = New-Object System.Windows.Forms.Button
+    $ok.Text = '저장'
+    $ok.SetBounds(262, 320, 90, 30)
+    $ok.DialogResult = 'OK'
+    $cancel = New-Object System.Windows.Forms.Button
+    $cancel.Text = '취소'
+    $cancel.SetBounds(358, 320, 90, 30)
+    $cancel.DialogResult = 'Cancel'
+    $form.Controls.Add($ok)
+    $form.Controls.Add($cancel)
+    $form.AcceptButton = $ok
+    $form.CancelButton = $cancel
+    $answer = $form.ShowDialog()
+    $picked = @($ch.Names | Where-Object { $list.CheckedItems.Contains($_) })
+    $form.Dispose()
+    if ($answer -ne 'OK') { return '폴더 선택을 취소했습니다.' }
+    return Set-KsBwFolders $ch $picked
 }
 
 # 셋업 창(Windows Forms): 서버 주소 · API 키 · 마스터 암호로 잠금을 푼다. 값은 이 프로세스 안에서만 쓴다. 결과 한 줄, 취소하면 $null
@@ -797,7 +881,11 @@ function Show-KsBwSetup {
         if ($answer -ne 'OK') { return $null }
         try {
             Save-KsBwSetup $server $clientId $secret
-            return (Invoke-KsBwUnlock $pw)
+            $res = Invoke-KsBwUnlock $pw
+            # 잠금 해제에 이어 동기화할 폴더를 고른다(다른 폴더가 있을 때만 창이 뜬다)
+            $folders = ''
+            try { $folders = Show-KsBwFolders } catch { $folders = "폴더 선택을 건너뛰었습니다 ($($_.Exception.Message))" }
+            return "$res`n$folders"
         } catch {
             $info = $_.Exception.Message
         } finally {

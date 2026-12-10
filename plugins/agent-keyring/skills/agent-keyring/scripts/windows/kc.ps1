@@ -19,326 +19,54 @@
 #   powershell -File kc.ps1 unlock           표준 입력의 마스터 암호로 잠금 해제(셋업을 마친 뒤 · 시험용)
 #   powershell -File kc.ps1 put              표준 입력(제목 · 사용자 이름 · 웹사이트 · 메모 한 줄씩, 나머지 전부가 암호)으로 저장(시험 · 자동화용)
 #   powershell -File kc.ps1 status           서버 · 계정 · 잠금 해제 여부 · 마지막으로 받은 시각
+#   powershell -File kc.ps1 folders [폴더,폴더] 동기화할 폴더 선택 창(keyring 폴더는 늘 포함, 다른 폴더는 읽기 전용). 이름을 주면 창 없이 그 폴더로
 # 종료 코드: 0 성공, 1 실패, 2 오프라인 · 사용법 오류, 4 잠금 해제 필요, 5 마스터 암호 틀림, 44 항목 없음
 # -Site · -Match 는 별칭. 이 파일을 점 소싱하면 param 변수가 부른 쪽 변수를 덮으므로(save.ps1 의 $Site 등) 겹치지 않는 이름을 쓴다
 param([string]$Command, [string]$Name, [string]$Arg, [switch]$DryRun, [Alias('Site')][string]$ListSite, [Alias('Match')][string]$ListMatch,
     [Alias('Any')][switch]$ListAny, [Alias('Save')][string]$SaveTitle, [string]$SaveUser = '', [string]$SaveSite = '', [string]$SaveMemo = '')
 
 # 2.0.0 이하의 KsCred(UTF-16 저장)가 같은 세션에 올라와 있어도 섞이지 않게 이름을 바꿈
-if (-not ('KsCred2' -as [type])) {
-    Add-Type -TypeDefinition @'
-using System;
-using System.Collections.Generic;
-using System.Runtime.InteropServices;
-using System.Text;
-
-public static class KsCred2
-{
-    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
-    private struct CREDENTIAL
-    {
-        public int Flags;
-        public int Type;
-        public string TargetName;
-        public string Comment;
-        public System.Runtime.InteropServices.ComTypes.FILETIME LastWritten;
-        public int CredentialBlobSize;
-        public IntPtr CredentialBlob;
-        public int Persist;
-        public int AttributeCount;
-        public IntPtr Attributes;
-        public string TargetAlias;
-        public string UserName;
+# 네이티브 코드(ks.cs: 자격 증명 관리자 · HTTPS · Argon2id · Bitwarden v2 암호화).
+# 처음 실행할 때 한 번 컴파일해 %LOCALAPPDATA%\agent-keyring\bin\ks-<해시>-ps<버전>.dll 로 두고, 이후에는 그 DLL 을 불러온다
+# (실측, PowerShell 7: 매번 메모리에서 컴파일하면 0.5~1.1초, 저장해 둔 DLL 을 불러오면 약 0.3초). ks.cs 가 바뀌면 해시가 달라져 새로 컴파일한다.
+# DLL 을 쓰거나 불러올 수 없으면(AppLocker 의 사용자 폴더 DLL 차단 등) 메모리에서 컴파일한다
+function Import-KsNative {
+    if ('KsCose' -as [type]) { return }
+    $code = [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'ks.cs'), [Text.Encoding]::UTF8)
+    $major = $PSVersionTable.PSVersion.Major
+    $sha = [Security.Cryptography.SHA256]::Create()
+    try { $digest = $sha.ComputeHash([Text.Encoding]::UTF8.GetBytes("$code`n$major")) } finally { $sha.Dispose() }
+    $hash = -join ($digest[0..7] | ForEach-Object { $_.ToString('x2') })
+    if ($major -ge 6) {
+        # PowerShell 6 이상(.NET)은 형식이 여러 어셈블리로 나뉘어 있어 실제 형식의 어셈블리 위치를 참조한다
+        $refs = @([Net.Http.HttpClient], [Security.Cryptography.X509Certificates.X509Certificate2], [Security.Cryptography.X509Certificates.X509Chain],
+            [Net.Security.SslPolicyErrors], [Net.ServicePointManager], [Net.SecurityProtocolType], [Collections.CollectionBase],
+            [Security.Cryptography.Aes], [Security.Cryptography.SHA256], [Security.Cryptography.CryptographicException],
+            [Collections.Generic.List[byte]], [Runtime.InteropServices.Marshal], [Uri], [Text.Encoding], [Object]) |
+            ForEach-Object { $_.Assembly.Location } | Select-Object -Unique
+        # 참조를 지정하면 기본 참조 일부가 빠지므로 컬렉션 · 상호 운용 어셈블리를 이름으로 더한다
+        $refs = @($refs) + @('System.Collections', 'System.Runtime.InteropServices', 'System.Security.Cryptography', 'Microsoft.Win32.Primitives', 'System.Text.Encoding.Extensions')
+    } else {
+        $refs = @('System.Net.Http', 'System.Core')
     }
-
-    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
-    private struct CREDENTIAL_ATTRIBUTE
-    {
-        public string Keyword;
-        public int Flags;
-        public int ValueSize;
-        public IntPtr Value;
+    $root = $env:LOCALAPPDATA
+    if (-not $root) { $root = [IO.Path]::GetTempPath() }
+    $dir = Join-Path (Join-Path $root 'agent-keyring') 'bin'
+    $dll = Join-Path $dir "ks-$hash-ps$major.dll"
+    if (Test-Path -LiteralPath $dll) {
+        try { Add-Type -Path $dll; return } catch { }
     }
-
-    [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
-    private static extern bool CredWrite(ref CREDENTIAL credential, int flags);
-
-    [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
-    private static extern bool CredRead(string target, int type, int flags, out IntPtr credential);
-
-    [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
-    private static extern bool CredDelete(string target, int type, int flags);
-
-    [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
-    private static extern bool CredEnumerate(string filter, int flags, out int count, out IntPtr credentials);
-
-    [DllImport("advapi32.dll")]
-    private static extern void CredFree(IntPtr buffer);
-
-    private const int CRED_TYPE_GENERIC = 1;
-    private const int CRED_PERSIST_LOCAL_MACHINE = 2;
-    // CRED_MAX_CREDENTIAL_BLOB_SIZE (5 * 512). 넘는 값은 <대상>~2 · ~3 … 에 나눠 담음
-    private const int MAX_BLOB = 2560;
-    private const string URL_KEYWORD = "url";
-    // 암호 인코딩 표시. 2.0.0 이하는 표시 없이 UTF-16 으로 저장했음
-    private const string ENC_KEYWORD = "enc";
-    private const string ENC_UTF8 = "utf8";
-    private const string PART_SEPARATOR = "~";
-
-    public class Item
-    {
-        public string Name;
-        public string User;
-        public string Site;
-        public string Memo;
-        public string Password;
-        public string Modified;
-    }
-
-    private class Raw
-    {
-        public Item Item;
-        public byte[] Blob;
-        public bool Utf8;
-    }
-
-    private static Raw FromPointer(IntPtr pointer, bool withPassword)
-    {
-        CREDENTIAL c = (CREDENTIAL)Marshal.PtrToStructure(pointer, typeof(CREDENTIAL));
-        Raw raw = new Raw();
-        Item item = new Item();
-        raw.Item = item;
-        raw.Blob = new byte[0];
-        item.Name = c.TargetName;
-        item.User = c.UserName ?? "";
-        item.Memo = c.Comment ?? "";
-        item.Site = "";
-        long written = ((long)c.LastWritten.dwHighDateTime << 32) | (uint)c.LastWritten.dwLowDateTime;
-        item.Modified = DateTime.FromFileTimeUtc(written).ToString("yyyy-MM-dd'T'HH:mm:ss'Z'");
-        int size = Marshal.SizeOf(typeof(CREDENTIAL_ATTRIBUTE));
-        for (int i = 0; i < c.AttributeCount; i++)
-        {
-            IntPtr at = new IntPtr(c.Attributes.ToInt64() + (long)i * size);
-            CREDENTIAL_ATTRIBUTE a = (CREDENTIAL_ATTRIBUTE)Marshal.PtrToStructure(at, typeof(CREDENTIAL_ATTRIBUTE));
-            if (a.ValueSize <= 0)
-            {
-                continue;
-            }
-            byte[] value = new byte[a.ValueSize];
-            Marshal.Copy(a.Value, value, 0, a.ValueSize);
-            if (a.Keyword == URL_KEYWORD)
-            {
-                item.Site = Encoding.UTF8.GetString(value);
-            }
-            else if (a.Keyword == ENC_KEYWORD)
-            {
-                raw.Utf8 = Encoding.ASCII.GetString(value) == ENC_UTF8;
-            }
-        }
-        if (withPassword && c.CredentialBlobSize > 0)
-        {
-            raw.Blob = new byte[c.CredentialBlobSize];
-            Marshal.Copy(c.CredentialBlob, raw.Blob, 0, c.CredentialBlobSize);
-        }
-        return raw;
-    }
-
-    public static List<Item> List(string filter)
-    {
-        List<Item> items = new List<Item>();
-        int count;
-        IntPtr pointers;
-        if (!CredEnumerate(filter, 0, out count, out pointers))
-        {
-            return items;
-        }
-        try
-        {
-            for (int i = 0; i < count; i++)
-            {
-                IntPtr p = Marshal.ReadIntPtr(pointers, i * IntPtr.Size);
-                CREDENTIAL c = (CREDENTIAL)Marshal.PtrToStructure(p, typeof(CREDENTIAL));
-                if (c.Type == CRED_TYPE_GENERIC)
-                {
-                    items.Add(FromPointer(p, false).Item);
-                }
-            }
-        }
-        finally
-        {
-            CredFree(pointers);
-        }
-        return items;
-    }
-
-    private static Raw ReadRaw(string target, bool withPassword)
-    {
-        IntPtr pointer;
-        if (!CredRead(target, CRED_TYPE_GENERIC, 0, out pointer))
-        {
-            return null;
-        }
-        try
-        {
-            return FromPointer(pointer, withPassword);
-        }
-        finally
-        {
-            CredFree(pointer);
-        }
-    }
-
-    public static Item Read(string target, bool withPassword)
-    {
-        Raw first = ReadRaw(target, withPassword);
-        if (first == null)
-        {
-            return null;
-        }
-        if (!withPassword)
-        {
-            return first.Item;
-        }
-        if (!first.Utf8)
-        {
-            // 2.0.0 이하로 저장한 값
-            first.Item.Password = Encoding.Unicode.GetString(first.Blob);
-            Array.Clear(first.Blob, 0, first.Blob.Length);
-            return first.Item;
-        }
-        // 조각이 꽉 찼을 때만 다음 조각을 이어 읽음
-        List<byte[]> parts = new List<byte[]>();
-        parts.Add(first.Blob);
-        byte[] last = first.Blob;
-        for (int i = 2; last.Length == MAX_BLOB; i++)
-        {
-            Raw part = ReadRaw(target + PART_SEPARATOR + i, true);
-            if (part == null)
-            {
-                break;
-            }
-            parts.Add(part.Blob);
-            last = part.Blob;
-        }
-        int total = 0;
-        foreach (byte[] b in parts)
-        {
-            total += b.Length;
-        }
-        byte[] all = new byte[total];
-        int offset = 0;
-        foreach (byte[] b in parts)
-        {
-            Buffer.BlockCopy(b, 0, all, offset, b.Length);
-            offset += b.Length;
-            Array.Clear(b, 0, b.Length);
-        }
-        // 조각 경계에서 잘린 다중 바이트 글자도 합친 뒤에 풀어 깨지지 않음
-        first.Item.Password = Encoding.UTF8.GetString(all);
-        Array.Clear(all, 0, all.Length);
-        return first.Item;
-    }
-
-    public static void Write(string target, string user, string password, string site, string memo)
-    {
-        byte[] secret = Encoding.UTF8.GetBytes(password);
-        try
-        {
-            DeleteParts(target);
-            int first = Math.Min(secret.Length, MAX_BLOB);
-            WriteOne(target, user, secret, 0, first, site, memo);
-            int i = 2;
-            for (int offset = first; offset < secret.Length; offset += MAX_BLOB, i++)
-            {
-                WriteOne(target + PART_SEPARATOR + i, user, secret, offset, Math.Min(MAX_BLOB, secret.Length - offset), null, null);
-            }
-        }
-        finally
-        {
-            Array.Clear(secret, 0, secret.Length);
-        }
-    }
-
-    private static void WriteOne(string target, string user, byte[] data, int offset, int count, string site, string memo)
-    {
-        IntPtr blob = Marshal.AllocHGlobal(Math.Max(count, 1));
-        int attrSize = Marshal.SizeOf(typeof(CREDENTIAL_ATTRIBUTE));
-        List<string> keywords = new List<string>();
-        List<byte[]> values = new List<byte[]>();
-        keywords.Add(ENC_KEYWORD);
-        values.Add(Encoding.ASCII.GetBytes(ENC_UTF8));
-        if (!string.IsNullOrEmpty(site))
-        {
-            keywords.Add(URL_KEYWORD);
-            values.Add(Encoding.UTF8.GetBytes(site));
-        }
-        IntPtr attributes = Marshal.AllocHGlobal(attrSize * keywords.Count);
-        List<IntPtr> valuePointers = new List<IntPtr>();
-        int written = 0;
-        try
-        {
-            Marshal.Copy(data, offset, blob, count);
-            for (int i = 0; i < keywords.Count; i++)
-            {
-                IntPtr value = Marshal.AllocHGlobal(Math.Max(values[i].Length, 1));
-                valuePointers.Add(value);
-                Marshal.Copy(values[i], 0, value, values[i].Length);
-                CREDENTIAL_ATTRIBUTE a = new CREDENTIAL_ATTRIBUTE();
-                a.Keyword = keywords[i];
-                a.ValueSize = values[i].Length;
-                a.Value = value;
-                Marshal.StructureToPtr(a, new IntPtr(attributes.ToInt64() + (long)i * attrSize), false);
-                written++;
-            }
-            CREDENTIAL c = new CREDENTIAL();
-            c.Type = CRED_TYPE_GENERIC;
-            c.TargetName = target;
-            c.UserName = user;
-            c.Comment = string.IsNullOrEmpty(memo) ? null : memo;
-            c.Persist = CRED_PERSIST_LOCAL_MACHINE;
-            c.CredentialBlobSize = count;
-            c.CredentialBlob = blob;
-            c.AttributeCount = keywords.Count;
-            c.Attributes = attributes;
-            if (!CredWrite(ref c, 0))
-            {
-                throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
-            }
-        }
-        finally
-        {
-            Marshal.Copy(new byte[count], 0, blob, count);
-            Marshal.FreeHGlobal(blob);
-            for (int i = 0; i < written; i++)
-            {
-                Marshal.DestroyStructure(new IntPtr(attributes.ToInt64() + (long)i * attrSize), typeof(CREDENTIAL_ATTRIBUTE));
-            }
-            Marshal.FreeHGlobal(attributes);
-            foreach (IntPtr v in valuePointers)
-            {
-                Marshal.FreeHGlobal(v);
-            }
-        }
-    }
-
-    // <대상>~2 · ~3 … 조각을 모두 지움
-    private static void DeleteParts(string target)
-    {
-        for (int i = 2; CredDelete(target + PART_SEPARATOR + i, CRED_TYPE_GENERIC, 0); i++)
-        {
-        }
-    }
-
-    // 본 항목과 조각을 지움. 본 항목을 지웠으면 true
-    public static bool Delete(string target)
-    {
-        bool deleted = CredDelete(target, CRED_TYPE_GENERIC, 0);
-        DeleteParts(target);
-        return deleted;
-    }
+    try {
+        [void](New-Item -ItemType Directory -Force -Path $dir)
+        $tmp = Join-Path $dir "ks-$hash-ps$major-$PID.dll"
+        Add-Type -IgnoreWarnings -WarningAction SilentlyContinue -ReferencedAssemblies $refs -TypeDefinition $code -OutputAssembly $tmp -OutputType Library -ErrorAction Stop
+        Move-Item -LiteralPath $tmp -Destination $dll -Force
+        Add-Type -Path $dll
+        return
+    } catch { }
+    Add-Type -IgnoreWarnings -WarningAction SilentlyContinue -ReferencedAssemblies $refs -TypeDefinition $code
 }
-'@
-}
+Import-KsNative
 
 $script:KsPrefix = 'keyring/'
 
@@ -674,8 +402,21 @@ switch ($Command) {
         } catch { [Console]::Error.WriteLine($_.Exception.Message); exit (Get-KsErrorCode $_) }
     }
     'status' { Get-KsBwStatus }
+    'folders' {
+        # 인자 없으면 선택 창. -Arg 'A,B' 면 창 없이 그 폴더로(빈 문자열이면 keyring 만)
+        try {
+            if ($PSBoundParameters.ContainsKey('Arg') -or $PSBoundParameters.ContainsKey('Name')) {
+                $spec = if ($PSBoundParameters.ContainsKey('Arg')) { $Arg } else { $Name }
+                $ch = Get-KsBwFolderChoices
+                $want = @("$spec".Split(',') | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+                $missing = @($want | Where-Object { $ch.Names -cnotcontains $_ })
+                if ($missing.Count) { Write-Output "금고에 없는 폴더: $($missing -join ', ')"; exit 1 }
+                Set-KsBwFolders $ch $want
+            } else { Show-KsBwFolders }
+        } catch { Write-Output $_.Exception.Message; exit (Get-KsErrorCode $_) }
+    }
     default {
-        Write-Error '사용: kc.ps1 list [-Site 주소] [-Match 단어] [-Any] [-Save keyring/NAME -SaveUser U -SaveSite S -SaveMemo M] | get NAME user|site|memo | rename OLD NEW | delete NAME | migrate [-DryRun] | setup | unlock | put | status'
+        Write-Error '사용: kc.ps1 list [-Site 주소] [-Match 단어] [-Any] [-Save keyring/NAME -SaveUser U -SaveSite S -SaveMemo M] | get NAME user|site|memo | rename OLD NEW | delete NAME | migrate [-DryRun] | setup | folders [폴더,폴더] | unlock | put | status'
         exit 2
     }
 }
