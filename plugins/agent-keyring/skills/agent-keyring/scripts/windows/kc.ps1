@@ -11,8 +11,10 @@
 #                                            메모의 만료일이 지났거나 7일 안이면 [agent-keyring 알림] 만료 줄도 덧붙인다
 #   powershell -File kc.ps1 list [-Site 주소] [-Match 단어] [-Any] [-Save keyring/NAME [-SaveUser U] [-SaveSite S] [-SaveMemo M]]
 #                                            거른 목록 · 한 번에 찾기. -Save: 맞는 항목이 없으면 같은 프로세스에서 save.ps1 입력창을 띄움
-#   powershell -File kc.ps1 list -Query "자연어 요청" [-Top N] [-Site 주소] [-Match 단어] [-Any]
-#                                            순위 검색(BM25, macOS · 리눅스 search.js 와 같음). 단어(한글은 두 글자씩)가 많이 맞는 순서로 최대 N개(기본 10)
+#   powershell -File kc.ps1 list [-Site 주소] [-Query "요청 단어"] [-Match 단어] [-Any] [-Top N]
+#                                            순위 목록(macOS · 리눅스 search.js 와 같음). -Site: 호스트가 같거나 하위 · 상위 도메인인 항목만, 주소 근접도 다음 BM25 순.
+#                                            -Any: 그 뒤에 "== 주소가 다른 후보 ==" 줄과 요청 단어 · -Match 로만 찾은 항목. 최대 N개(-Query · -Site 를 줄 때 기본 10)
+#                                            주소가 맞는 항목(-Site 가 없으면 거른 항목)이 없으면 종료 코드 1(다른 후보는 출력함)
 #   powershell -File kc.ps1 get NAME FIELD   속성 하나 출력 (FIELD: user | site | memo). 항목이 없으면 종료 코드 44
 #   powershell -File kc.ps1 rename OLD NEW   이름만 변경. 새 이름이 있으면 종료 코드 1
 #   powershell -File kc.ps1 delete NAME      삭제. 항목이 없으면 종료 코드 44
@@ -27,7 +29,7 @@
 # 종료 코드: 0 성공, 1 실패, 2 오프라인 · 사용법 오류, 4 잠금 해제 필요, 5 마스터 암호 틀림, 44 항목 없음
 # -Site · -Match 는 별칭. 이 파일을 점 소싱하면 param 변수가 부른 쪽 변수를 덮으므로(save.ps1 의 $Site 등) 겹치지 않는 이름을 쓴다
 param([string]$Command, [string]$Name, [string]$Arg, [switch]$DryRun, [Alias('Site')][string]$ListSite, [Alias('Match')][string]$ListMatch,
-    [Alias('Any')][switch]$ListAny, [Alias('Query')][string]$ListQuery, [Alias('Top')][int]$ListTop = 10, [Alias('Save')][string]$SaveTitle, [string]$SaveUser = '', [string]$SaveSite = '', [string]$SaveMemo = '')
+    [Alias('Any')][switch]$ListAny, [Alias('Query')][string]$ListQuery, [Alias('Top')][int]$ListTop = 0, [Alias('Save')][string]$SaveTitle, [string]$SaveUser = '', [string]$SaveSite = '', [string]$SaveMemo = '')
 
 # 2.0.0 이하의 KsCred(UTF-16 저장)가 같은 세션에 올라와 있어도 섞이지 않게 이름을 바꿈
 # 네이티브 코드(ks.cs: 자격 증명 관리자 · HTTPS · Argon2id · Bitwarden v2 암호화).
@@ -352,9 +354,14 @@ function Get-KsSiteHost([string]$Site) {
     return ($s -replace ':\d*$', '' -replace '^\[|\]$', '' -replace '\.$', '')
 }
 
-# 순위 검색(BM25). macOS · 리눅스 search.js 와 같은 규칙
+# 목록 검색. macOS · 리눅스 search.js 와 같은 규칙
 #   토큰: 영문 · 숫자는 단어, 그 밖의 글자(한글 등)는 두 글자씩. 영문 3자 이상 질의 단어는 그 단어로 시작하는 단어에도 맞음(jenk -> jenkins)
-#   칸 가중치: 이름 3, 웹사이트 호스트 2, 웹사이트 전체 1, 사용자 이름 1, 메모 1. k1 1.2, b 0.75
+#   칸 가중치: 이름 3, 웹사이트 호스트 2, 웹사이트 전체 1, 사용자 이름 1, 메모 1. BM25 k1 1.2, b 0.75
+#   -Site: 호스트가 같거나 하위 · 상위 도메인인 항목만 주소가 맞는 묶음에 든다(호스트가 다르면 단어가 겹쳐도 들지 않음).
+#     순서: 호스트(같음 · 도메인) · 포트(같음 · 모름 · 다름) · 경로(주소 경로가 항목 경로로 시작 · 항목 경로 없음 · 다름) 등급, 요청 단어 · 주소 토큰 BM25, 이름
+#   -Any 와 -Site: 요청 단어 · -Match 로만 찾은 항목을 "주소가 다른 후보" 로 따로 돌려준다(주소 토큰은 쓰지 않음)
+$script:KsSearchUrlStop = @('http', 'https', 'www', 'com', 'net', 'org', 'co', 'kr', 'jp', 'io', 'html', 'htm', 'php')
+
 function Get-KsSearchTokens([string]$Text) {
     $out = New-Object Collections.Generic.List[string]
     $s = "$Text".Normalize([Text.NormalizationForm]::FormC).ToLowerInvariant()
@@ -399,11 +406,20 @@ function Get-KsSearchFreq($Doc, [string]$Q) {
     return $f
 }
 
-# 질의에 맞는 항목을 점수 순으로(같으면 이름 순). 맞는 단어가 없는 항목은 뺀다. @{ Item; Score }
-function Get-KsRanked($Items, [string]$Query) {
-    $qs = @(@(Get-KsSearchTokens $Query) | Where-Object { $_ } | Select-Object -Unique)
-    $list = @($Items | Where-Object { $_ })
-    if (-not $qs.Count -or -not $list.Count) { return }
+# 이름 -> 서수(ordinal) 순위. 정렬의 마지막 기준을 JavaScript 의 문자열 비교와 맞춘다(Sort-Object 는 문화권 비교)
+function Get-KsNameRank($Items) {
+    $names = [string[]]@($Items | ForEach-Object { [string]$_.Name } | Select-Object -Unique)
+    [Array]::Sort($names, [StringComparer]::Ordinal)
+    $rank = @{}
+    for ($i = 0; $i -lt $names.Count; $i++) { $rank[$names[$i]] = $i }
+    return $rank
+}
+
+# 항목마다 BM25 점수(맞는 단어가 없으면 0). $Tokens 는 질의 토큰
+function Get-KsSearchScores($Items, [string[]]$Tokens) {
+    $list = @($Items)
+    $qs = @(@($Tokens) | Where-Object { $_ } | Select-Object -Unique)
+    if (-not $qs.Count -or -not $list.Count) { return , @($list | ForEach-Object { 0.0 }) }
     $docs = @($list | ForEach-Object { Get-KsSearchDoc $_ })
     $sum = 0.0
     foreach ($d in $docs) { $sum += $d.Len }
@@ -415,54 +431,99 @@ function Get-KsRanked($Items, [string]$Query) {
         $df = @($docs | Where-Object { (Get-KsSearchFreq $_ $q) -gt 0 }).Count
         $idf[$q] = [Math]::Log(1 + ($n - $df + 0.5) / ($df + 0.5))
     }
-    $out = for ($i = 0; $i -lt $n; $i++) {
+    $scores = New-Object 'double[]' $n
+    for ($i = 0; $i -lt $n; $i++) {
         $score = 0.0
         foreach ($q in $qs) {
             $f = Get-KsSearchFreq $docs[$i] $q
             if ($f -gt 0) { $score += $idf[$q] * ($f * 2.2) / ($f + 1.2 * (0.25 + 0.75 * $docs[$i].Len / $avg)) }
         }
-        if ($score -gt 0) { [pscustomobject]@{ Item = $list[$i]; Score = $score; Name = [string]$list[$i].Name } }
+        $scores[$i] = $score
     }
-    @($out) | Sort-Object @{ Expression = 'Score'; Descending = $true }, @{ Expression = { $_.Name } } | ForEach-Object { @{ Item = $_.Item; Score = $_.Score } }
+    return , $scores
 }
 
-# list -Query: -Match 로 거르고, -Site 는 거르기(-Any 면 웹사이트가 맞는 항목을 앞에). 점수 순으로 최대 $Top 개
-function Get-KsRankedList($All, [string]$Query, [string]$Site, [string]$Match, [switch]$Any, [int]$Top = 10) {
-    $site2 = if ($Any) { '' } else { $Site }
-    $items = @($All | Where-Object { $_ -and (Test-KsListMatch $_ $site2 $Match) })
-    $ranked = @(Get-KsRanked $items $Query | ForEach-Object { $_.Item })
-    $rows = $ranked
-    if ($Any -and $Site) {
-        $inSite = @($items | Where-Object { Test-KsListMatch $_ $Site '' })
-        $rows = @($ranked | Where-Object { $inSite -contains $_ }) + @($inSite | Where-Object { $ranked -notcontains $_ }) + @($ranked | Where-Object { $inSite -notcontains $_ })
-    }
-    return @($rows | Select-Object -First $Top)
+# 질의에 맞는 항목을 점수 순으로(같으면 이름 순). 맞는 단어가 없는 항목은 뺀다. @{ Item; Score }
+function Get-KsRanked($Items, [string]$Query) {
+    $list = @($Items | Where-Object { $_ })
+    $scores = Get-KsSearchScores $list (Get-KsSearchTokens $Query)
+    $rank = Get-KsNameRank $list
+    $rows = for ($i = 0; $i -lt $list.Count; $i++) { if ($scores[$i] -gt 0) { [pscustomobject]@{ Item = $list[$i]; Score = $scores[$i]; R = $rank[[string]$list[$i].Name] } } }
+    @($rows) | Where-Object { $_ } | Sort-Object @{ Expression = 'Score'; Descending = $true }, R | ForEach-Object { @{ Item = $_.Item; Score = $_.Score } }
 }
 
-# 목록 거르기. macOS kc.js 의 listMatches 와 같은 규칙
-#   $Site: 호스트가 같거나 한쪽이 다른 쪽의 하위 도메인(짧은 쪽에 점이 있을 때만. "net" 같은 최상위 도메인만으로는 맞지 않음)
-#   $Match: 이름 · 사용자 이름 · 웹사이트 · 메모 중 하나에 든 글자(대소문자 무시). 둘 다 주면 둘 다 맞아야 함
-#   $Any: 둘 다 주었을 때 하나만 맞아도 됨(웹사이트로도 이름으로도 한 번에 찾기)
-function Test-KsListMatch($Item, [string]$Site, [string]$Match, [switch]$Any) {
-    if ($Any -and $Site -and $Match) {
-        return (Test-KsListMatch $Item $Site '') -or (Test-KsListMatch $Item '' $Match)
+# 웹사이트 값의 호스트 · 포트 · 경로. 포트는 https 443 · http 80, 그 밖에 적지 않았으면 ''
+function Get-KsSearchUrl([string]$Value) {
+    $s = "$Value".Trim().ToLowerInvariant()
+    $scheme = ''
+    $i = $s.IndexOf('://')
+    if ($i -ge 0) { $scheme = $s.Substring(0, $i); $s = $s.Substring($i + 3) }
+    $cut = $s.IndexOfAny([char[]]'/?#')
+    $auth = if ($cut -ge 0) { $s.Substring(0, $cut) } else { $s }
+    $rest = if ($cut -ge 0) { $s.Substring($cut) } else { '' }
+    $auth = $auth.Substring($auth.LastIndexOf('@') + 1)
+    $port = ''
+    $pm = [regex]::Match($auth, ':(\d+)$')
+    if ($pm.Success) { $port = $pm.Groups[1].Value; $auth = $auth.Substring(0, $pm.Index) } else { $auth = $auth -replace ':$', '' }
+    $h = $auth -replace '^\[|\]$', '' -replace '\.$', ''
+    if (-not $port) { $port = if ($scheme -ceq 'https') { '443' } elseif ($scheme -ceq 'http') { '80' } else { '' } }
+    $p = ($rest -split '[?#]', 2)[0] -replace '/+$', ''
+    return @{ Host = $h; Port = $port; Path = $p }
+}
+
+# 주소 근접 등급(작을수록 가까움). 호스트가 맞지 않으면 -1
+function Get-KsSearchTier($Target, [string]$ItemSite) {
+    $u = Get-KsSearchUrl $ItemSite
+    if (-not $Target.Host -or -not $u.Host) { return -1 }
+    $sub = { param($a, $b) $a.EndsWith(".$b", [StringComparison]::Ordinal) -and $b.Contains('.') }
+    if ($Target.Host -ceq $u.Host) { $hr = 0 }
+    elseif ((& $sub $Target.Host $u.Host) -or (& $sub $u.Host $Target.Host)) { $hr = 1 }
+    else { return -1 }
+    $pr = if ($Target.Port -and $u.Port) { if ($Target.Port -ceq $u.Port) { 0 } else { 2 } } else { 1 }
+    $wr = if (-not $u.Path) { 1 } elseif ($Target.Path -ceq $u.Path -or $Target.Path.StartsWith("$($u.Path)/", [StringComparison]::Ordinal)) { 0 } else { 2 }
+    return $hr * 9 + $pr * 3 + $wr
+}
+
+# 이름 · 사용자 이름 · 웹사이트 · 메모에 든 글자(대소문자 무시). -Match 와 같은 규칙
+function Test-KsSearchMatch($It, [string]$Word) {
+    $w = $Word.ToLowerInvariant()
+    foreach ($f in @($It.Name, $It.User, $It.Site, $It.Memo)) { if ("$f".ToLowerInvariant().Contains($w)) { return $true } }
+    return $false
+}
+
+# 거른 목록. @{ Main = 주소가 맞는 항목(-Site 가 없으면 거른 항목); Others = 주소가 다른 후보(-Site 와 -Any 일 때만) }
+function Get-KsSearchList($All, [string]$Site, [string]$Match, [string]$Query, [switch]$Any, [int]$Top = 0) {
+    $items = @($All | Where-Object { $_ })
+    $rank = Get-KsNameRank $items
+    if (-not $Site) {
+        $pool = @($items | Where-Object { -not $Match -or (Test-KsSearchMatch $_ $Match) })
+        $main = if ($Query) { @(Get-KsRanked $pool $Query | ForEach-Object { $_.Item }) } else { @($pool | Sort-Object @{ Expression = { $rank[[string]$_.Name] } }) }
+        if ($Top) { $main = @($main | Select-Object -First $Top) }
+        return @{ Main = $main; Others = @() }
     }
-    if ($Site) {
-        $q = Get-KsSiteHost $Site
-        $h = Get-KsSiteHost $Item.Site
-        if (-not $q -or -not $h) { return $false }
-        $sub = { param($a, $b) $a.EndsWith(".$b", [StringComparison]::Ordinal) -and $b.Contains('.') }
-        if (-not ($q -ceq $h -or (& $sub $q $h) -or (& $sub $h $q))) { return $false }
+    $target = Get-KsSearchUrl $Site
+    $pool = if ($Any) { $items } else { @($items | Where-Object { -not $Match -or (Test-KsSearchMatch $_ $Match) }) }
+    $urlTokens = @(Get-KsSearchTokens "$($target.Host) $($target.Path) $($target.Port)" | Where-Object { $script:KsSearchUrlStop -cnotcontains $_ })
+    $scores = Get-KsSearchScores $pool (@(Get-KsSearchTokens $Query) + $urlTokens)
+    $hits = for ($i = 0; $i -lt $pool.Count; $i++) {
+        $tier = Get-KsSearchTier $target $pool[$i].Site
+        if ($tier -ge 0) { [pscustomobject]@{ It = $pool[$i]; Tier = $tier; Score = $scores[$i]; R = $rank[[string]$pool[$i].Name] } }
     }
-    if ($Match) {
-        $w = $Match.ToLowerInvariant()
-        $hit = $false
-        foreach ($f in @($Item.Name, $Item.User, $Item.Site, $Item.Memo)) {
-            if ("$f".ToLowerInvariant().Contains($w)) { $hit = $true; break }
+    $main = @(@($hits) | Where-Object { $_ } | Sort-Object Tier, @{ Expression = 'Score'; Descending = $true }, R | ForEach-Object { $_.It })
+    $others = @()
+    if ($Any -and ($Query -or $Match)) {
+        $rest = @($pool | Where-Object { $main -notcontains $_ })
+        $qs = if ($Query) { Get-KsSearchScores $rest (Get-KsSearchTokens $Query) } else { , @($rest | ForEach-Object { 0.0 }) }
+        $cand = for ($i = 0; $i -lt $rest.Count; $i++) {
+            if ($qs[$i] -gt 0 -or ($Match -and (Test-KsSearchMatch $rest[$i] $Match))) { [pscustomobject]@{ It = $rest[$i]; Score = $qs[$i]; R = $rank[[string]$rest[$i].Name] } }
         }
-        if (-not $hit) { return $false }
+        $others = @(@($cand) | Where-Object { $_ } | Sort-Object @{ Expression = 'Score'; Descending = $true }, R | ForEach-Object { $_.It })
     }
-    return $true
+    if ($Top) {
+        $main = @($main | Select-Object -First $Top)
+        $others = @($others | Select-Object -First ([Math]::Max(0, $Top - $main.Count)))
+    }
+    return @{ Main = $main; Others = $others }
 }
 
 # 마지막 동기화가 실패했으면 알림 줄(macOS sync.sh --notice 와 같음)
@@ -487,9 +548,14 @@ switch ($Command) {
         if (-not $ListMatch -and $Name) { $ListMatch = $Name }
         $filtered = [bool]($ListSite -or $ListMatch -or $ListQuery)
         $notice = $env:KS_NOTICE -ne '0'
+        # 거른 목록: 주소가 맞는 항목($items)과 주소가 다른 후보($script:KsOthers, -Site 와 -Any 를 줄 때만)
+        $script:KsOthers = @()
+        $topN = if ($ListTop) { $ListTop } elseif ($ListQuery -or $ListSite) { 10 } else { 0 }
         $read = {
-            if ($ListQuery) { @(Get-KsRankedList @(Get-KsList) $ListQuery $ListSite $ListMatch -Any:$ListAny -Top $ListTop) }
-            else { @(Get-KsList | Where-Object { -not $filtered -or (Test-KsListMatch $_ $ListSite $ListMatch -Any:$ListAny) }) }
+            if (-not $filtered) { return @(Get-KsList) }
+            $r = Get-KsSearchList @(Get-KsList) $ListSite $ListMatch $ListQuery -Any:$ListAny -Top $topN
+            $script:KsOthers = @($r.Others)
+            @($r.Main)
         }
         $pulled = 0
         $items = @()
@@ -509,12 +575,16 @@ switch ($Command) {
             $items = & $read
         }
         $items | ForEach-Object { "$($_.Name)`t$($_.User)`t$($_.Site)`t$($_.Memo)" }
+        if ($script:KsOthers.Count) {
+            '== 주소가 다른 후보 =='
+            $script:KsOthers | ForEach-Object { "$($_.Name)`t$($_.User)`t$($_.Site)`t$($_.Memo)" }
+        }
         # 알릴 것(업데이트 · 변경 내역 · 만료일)이 있으면 덧붙임. 네트워크를 기다리지 않고, 없으면 아무것도 내지 않는다
         # 방금 받았으면 그 결과에 동기화 알림이 들어 있으므로 Invoke-KsSyncNotice 는 건너뜀
         if ($notice) {
             try { & (Join-Path $PSScriptRoot 'update.ps1') -Notice } catch { }
             if (-not $pulled) { try { Invoke-KsSyncNotice } catch { } }
-            Get-KsExpiryNotes $items
+            Get-KsExpiryNotes (@($items) + @($script:KsOthers))
         }
         if ($filtered -and -not $items.Count) {
             # -Save: 찾는 항목이 없으면 같은 프로세스에서 저장 입력창을 띄움(PowerShell 을 새로 띄우지 않음). 종료 코드는 save.ps1 의 것(0 저장 · 1 취소)

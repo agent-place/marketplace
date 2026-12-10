@@ -3,7 +3,7 @@
 # 3.0.0 부터 age · git · 폴더 동기화와 PC 승인은 없다. 기기 간 전달은 Bitwarden 이 한다
 # 사용: sync.sh                    동기화. 결과를 화면과 설정 폴더의 last-sync.log 에 남기고 끝에 "== 결과: 종료 코드 N · <UTC 시각> ==" 줄을 붙인다
 #       sync.sh --notice           목록(kc.js list)이 부른다. 마지막 동기화가 실패했으면 [agent-keyring 알림] 줄을 낸다. 동기화는 시작하지 않는다
-#       sync.sh --pull list|miss   자동 동기화. 목록(list) · 찾는 항목이 없을 때(miss) 부른다. Bitwarden 이 연결돼 있고 마지막 동기화(또는 시작)가
+#       sync.sh --pull list|miss   자동 동기화. 목록(list) · 찾는 항목이 없을 때(miss) 부른다. Bitwarden 이 연결돼 있고 자동 동기화를 끄지 않았고 마지막 동기화(또는 시작)가
 #                                  list 는 KS_PULL_EVERY 분(기본 1440, 하루), miss 는 KS_PULL_MISS 분(기본 60)보다 오래됐으면 받고 KS_PULL_WAIT 초(기본 15)까지 기다린다.
 #                                  "== 자동 받기 ==" 아래에 결과를 낸다. 종료 코드: 0 받지 않음(출력 없음) · 3 끝남 · 4 시간 안에 끝나지 않아 뒤에서 계속
 # 종료 코드(동기화): 0 성공, 1 실패(일부 항목 포함), 2 오프라인, 4 잠금 해제 필요
@@ -32,6 +32,8 @@ fi
 if [[ ${1:-} == --pull ]]; then
   mode=${2:-list}
   grep -qE '"server"[[:space:]]*:' "$conf_dir/config.json" 2> /dev/null || exit 0
+  # 자동 동기화를 껐으면("autoSync": false) 자동 받기도 하지 않는다
+  grep -qE '"autoSync"[[:space:]]*:[[:space:]]*false' "$conf_dir/config.json" 2> /dev/null && exit 0
   [[ -d $conf_dir/sync.lock ]] && exit 0
   zmodload zsh/datetime
   zmodload -F zsh/stat b:zstat

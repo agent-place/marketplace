@@ -131,43 +131,6 @@ function checkItem(name, item) {
   return '';
 }
 
-/** 웹사이트 값에서 호스트만 소문자로 (kc.js siteHost 와 같은 규칙) */
-function siteHost(site) {
-  let s = String(site || '').trim().toLowerCase();
-  const i = s.indexOf('://');
-  if (i >= 0) {
-    s = s.slice(i + 3);
-  }
-  s = s.split(/[/?#]/)[0];
-  s = s.slice(s.lastIndexOf('@') + 1);
-  return s.replace(/:\d*$/, '').replace(/^\[|\]$/g, '').replace(/\.$/, '');
-}
-
-/** 목록 거르기 (kc.js listMatches 와 같은 규칙). any 면 site · match 중 하나만 맞아도 된다 */
-function listMatches(it, site, match, any) {
-  if (any && site && match) {
-    return listMatches(it, site, '') || listMatches(it, '', match);
-  }
-  if (site) {
-    const q = siteHost(site);
-    const h = siteHost(it.site);
-    if (!q || !h) {
-      return false;
-    }
-    const sub = (a, b) => a.endsWith('.' + b) && b.includes('.');
-    if (!(q === h || sub(q, h) || sub(h, q))) {
-      return false;
-    }
-  }
-  if (match) {
-    const w = match.toLowerCase();
-    if (![it.name, it.user, it.site, it.memo].some((f) => String(f || '').toLowerCase().includes(w))) {
-      return false;
-    }
-  }
-  return true;
-}
-
 /** 메모의 만료일 알림 (kc.js expiryNotes 와 같은 규칙) */
 function expiryNotes(items, today) {
   const t = today || new Date();
@@ -292,5 +255,5 @@ function sleep(ms) {
 
 module.exports = {
   PREFIX, NAME_RE, home, confDir, dataDir, ensureDir, readConfig, writeConfig, writeFileAtomic, run, which, isTermux,
-  nowIso, nameOf, byteLen, charLen, checkItem, siteHost, listMatches, expiryNotes, inspectSecret, shq, lock, unlock, sleep,
+  nowIso, nameOf, byteLen, charLen, checkItem, expiryNotes, inspectSecret, shq, lock, unlock, sleep,
 };
