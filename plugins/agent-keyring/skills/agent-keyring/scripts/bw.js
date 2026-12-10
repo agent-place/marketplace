@@ -398,13 +398,81 @@ function urls(server) {
 const curlQ = (s) => `"${String(s).replace(/[\\"]/g, '\\$&').replace(/\n/g, '\\n').replace(/\r/g, '\\r').replace(/\t/g, '\\t')}"`;
 
 /**
- * HTTPS 요청. 주소 · 헤더 · 본문은 curl 설정(-K -)으로 표준 입력에 넘겨 프로세스 인자에 드러나지 않는다
+ * HTTPS 요청. macOS URL 로딩 시스템(URLSession)을 쓴다. macOS 26 부터 TLS 키 교환에 양자 내성 하이브리드(X25519MLKEM768)를 쓴다
+ * (ML-KEM 만 받는 시험 서버로 확인. /usr/bin/curl 의 LibreSSL 은 지원하지 않음). 값은 이 프로세스 안에서만 오가고 인자에 드러나지 않는다.
+ * KS_BW_CACERT(자체 서명 시험 서버)가 있으면 그 인증서를 믿도록 curl 로 보낸다(JXA 에서 URLSession 의 신뢰 판단을 바꾸기 어려움)
  * @param {string} method
  * @param {string} url
  * @param {{form?: Object<string,string>, json?: Object, token?: string}} [opt]
  * @return {{status: number, body: *}} JSON 응답이면 파싱한 값
  */
 function http(method, url, opt) {
+  if (env('KS_BW_CACERT')) {
+    return httpCurl(method, url, opt);
+  }
+  // URL 로딩 클래스(NSURLSession 등)는 Foundation 만 불러와서는 보이지 않아 네트워크를 쓸 때만 Cocoa 를 불러온다(약 0.02초)
+  ObjC.import('Cocoa');
+  const o = opt || {};
+  const req = $.NSMutableURLRequest.requestWithURL($.NSURL.URLWithString(url));
+  req.HTTPMethod = method;
+  req.timeoutInterval = 20;
+  const headers = {
+    Accept: 'application/json', 'Device-Type': DEVICE_TYPE, 'Bitwarden-Client-Name': 'cli', 'Bitwarden-Client-Version': CLIENT_VERSION,
+  };
+  if (o.token) {
+    headers.Authorization = `Bearer ${o.token}`;
+  }
+  let body = null;
+  if (o.form) {
+    headers['Content-Type'] = 'application/x-www-form-urlencoded; charset=utf-8';
+    body = Object.keys(o.form).map((k) => `${encodeURIComponent(k)}=${encodeURIComponent(o.form[k])}`).join('&');
+  } else if (o.json) {
+    headers['Content-Type'] = 'application/json; charset=utf-8';
+    body = JSON.stringify(o.json);
+  }
+  Object.keys(headers).forEach((k) => req.setValueForHTTPHeaderField(headers[k], k));
+  if (body !== null) {
+    req.HTTPBody = utf8(body);
+  }
+  // 쿠키 · 캐시를 디스크에 남기지 않는 세션
+  const conf = $.NSURLSessionConfiguration.ephemeralSessionConfiguration;
+  conf.timeoutIntervalForRequest = 20;
+  const session = $.NSURLSession.sessionWithConfiguration(conf);
+  let done = null;
+  const task = session.dataTaskWithRequestCompletionHandler(req, (data, resp, err) => {
+    done = { data, resp, err };
+  });
+  task.resume;
+  const until = Date.now() + 25000;
+  while (done === null && Date.now() < until) {
+    $.NSRunLoop.currentRunLoop.runUntilDate($.NSDate.dateWithTimeIntervalSinceNow(0.05));
+  }
+  session.invalidateAndCancel;
+  if (done === null) {
+    throw new KsError('Bitwarden 서버에 연결하지 못했습니다 (시간 초과)', 2);
+  }
+  if (done.err && !done.err.isNil()) {
+    throw new KsError(`Bitwarden 서버에 연결하지 못했습니다 (${done.err.localizedDescription.js})`, 2);
+  }
+  const status = Number(done.resp.statusCode);
+  const text = done.data && !done.data.isNil() ? (() => {
+    const v = $.NSString.alloc.initWithDataEncoding(done.data, $.NSUTF8StringEncoding);
+    return v.isNil() ? '' : v.js;
+  })() : '';
+  let parsed = text;
+  try {
+    parsed = text ? JSON.parse(text) : null;
+  } catch (e) {
+    // JSON 이 아니면 문자열 그대로
+  }
+  return { status, body: parsed };
+}
+
+/**
+ * HTTPS 요청(curl). 자체 서명 시험 서버용(KS_BW_CACERT). 주소 · 헤더 · 본문은 curl 설정(-K -)으로 표준 입력에 넘겨 프로세스 인자에 드러나지 않는다
+ * @return {{status: number, body: *}}
+ */
+function httpCurl(method, url, opt) {
   const o = opt || {};
   const lines = [
     `url = ${curlQ(url)}`, `request = ${curlQ(method)}`, 'silent', 'show-error', 'http1.1', 'max-time = 20', 'proto = "=https"',
