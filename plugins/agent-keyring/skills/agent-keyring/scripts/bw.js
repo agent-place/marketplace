@@ -231,27 +231,136 @@ function aesCbc(op, key, iv, input) {
 }
 
 /**
- * 64바이트 키(암호화 32 + MAC 32)
+ * 64바이트 키(암호화 32 + MAC 32). Bitwarden 의 예전 형식(AES-CBC-HMAC) 키
  * @param {NSData} d
- * @return {{enc: NSData, mac: NSData}}
+ * @return {{kind: 'legacy', enc: NSData, mac: NSData, raw: NSData}}
  */
 function symKey(d) {
   if (len(d) !== 64) {
     throw new KsError(`키 길이가 맞지 않습니다 (${len(d)})`, 1);
   }
-  return { enc: sub(d, 0, 32), mac: sub(d, 32, 32) };
+  return { kind: 'legacy', enc: sub(d, 0, 32), mac: sub(d, 32, 32), raw: d };
 }
 
 /** 마스터 키를 HKDF 로 늘린 키(사용자 키 암호문을 풀 때 쓴다) */
-const stretch = (mk) => ({ enc: hkdfExpand(mk, 'enc'), mac: hkdfExpand(mk, 'mac') });
+const stretch = (mk) => ({ kind: 'legacy', enc: hkdfExpand(mk, 'enc'), mac: hkdfExpand(mk, 'mac') });
+
+const toU8 = (d) => new Uint8Array(bytes(d));
+const fromU8 = (u8) => hexData(Array.from(u8).map((b) => (b < 16 ? '0' : '') + b.toString(16)).join(''));
+
+// Bitwarden v2 암호화(형식 7, COSE) 처리기. cose.js 를 처음 쓸 때 불러온다
+let COSE = null;
+
+/** cose.js 에 macOS CommonCrypto 기본 연산(AES-ECB 한 블록, AES-GCM)을 넣어 만든다 */
+function cose() {
+  if (COSE) {
+    return COSE;
+  }
+  ObjC.bindFunction('CCCryptorGCMOneshotEncrypt', ['int', ['unsigned int', 'void *', 'unsigned long', 'void *', 'unsigned long', 'void *', 'unsigned long', 'void *', 'unsigned long', 'void *', 'void *', 'unsigned long']]);
+  ObjC.bindFunction('CCCryptorGCMOneshotDecrypt', ['int', ['unsigned int', 'void *', 'unsigned long', 'void *', 'unsigned long', 'void *', 'unsigned long', 'void *', 'unsigned long', 'void *', 'void *', 'unsigned long']]);
+  const prim = {
+    aesEcb: (k, block) => {
+      const key = fromU8(k);
+      const input = fromU8(block);
+      const out = $.NSMutableData.dataWithLength(32);
+      const moved = $.NSMutableData.dataWithLength(8);
+      // kCCEncrypt = 0, kCCAlgorithmAES = 0, kCCOptionECBMode = 2 (덧붙임 없음)
+      const rc = $.CCCrypt(0, 0, 2, key.bytes, 32, $.NSMutableData.dataWithLength(16).bytes, input.bytes, 16, out.mutableBytes, 32, moved.mutableBytes);
+      if (rc !== 0) {
+        throw new KsError(`AES 실패 (${rc})`, 1);
+      }
+      return toU8(sub(out, 0, 16));
+    },
+    gcmEncrypt: (k, iv, aad, pt) => {
+      const key = fromU8(k);
+      const ivd = fromU8(iv);
+      const ad = fromU8(aad);
+      const p = pt.length ? fromU8(pt) : $.NSMutableData.dataWithLength(1);
+      const out = $.NSMutableData.dataWithLength(Math.max(1, pt.length));
+      const tag = $.NSMutableData.dataWithLength(16);
+      const rc = $.CCCryptorGCMOneshotEncrypt(0, key.bytes, 32, ivd.bytes, 12, ad.bytes, len(ad), p.bytes, pt.length, out.mutableBytes, tag.mutableBytes, 16);
+      if (rc !== 0) {
+        throw new KsError(`AES-GCM 암호화 실패 (${rc})`, 1);
+      }
+      return { ct: pt.length ? toU8(out) : new Uint8Array(0), tag: toU8(tag) };
+    },
+    gcmDecrypt: (k, iv, aad, ct, tag) => {
+      const key = fromU8(k);
+      const ivd = fromU8(iv);
+      const ad = fromU8(aad);
+      const c = ct.length ? fromU8(ct) : $.NSMutableData.dataWithLength(1);
+      const out = $.NSMutableData.dataWithLength(Math.max(1, ct.length));
+      const rc = $.CCCryptorGCMOneshotDecrypt(0, key.bytes, 32, ivd.bytes, 12, ad.bytes, len(ad), c.bytes, ct.length, out.mutableBytes, fromU8(tag).bytes, 16);
+      if (rc !== 0) {
+        throw new KsError('암호문 검증(AES-GCM)에 실패했습니다', 1);
+      }
+      return ct.length ? toU8(out) : new Uint8Array(0);
+    },
+    random: (n) => toU8(random(n)),
+  };
+  const src = $.NSString.stringWithContentsOfFileEncodingError(`${selfDir()}/cose.js`, $.NSUTF8StringEncoding, null);
+  if (src.isNil()) {
+    throw new KsError('cose.js 를 찾지 못했습니다', 1);
+  }
+  const lib = (0, eval)(`(function () {${src.js}\nreturn { createCose: createCose };\n})()`);
+  COSE = lib.createCose(prim);
+  return COSE;
+}
 
 /**
- * EncString 복호화. 형식 2(AES-256-CBC + HMAC-SHA256)만 받는다. MAC 을 먼저 확인하고, 다르면 값을 쓰지 않고 예외
+ * 사용자 키 · 항목 키 바이트를 키 객체로. 64바이트는 예전 형식, 65바이트 이상은 Bitwarden v2(COSE 키, XAES-256-GCM)
+ * @param {NSData} d
+ */
+function keyFromBytes(d) {
+  if (len(d) === 64) {
+    return symKey(d);
+  }
+  try {
+    return cose().parseKeyBytes(toU8(d));
+  } catch (e) {
+    throw e instanceof KsError ? e : new KsError(e.message, 1);
+  }
+}
+
+/**
+ * 항목 키 암호문을 풀어 키 객체로. 형식 7 은 내용 형식(COSE 키 · 예전 형식 키)에 따라 가른다
+ */
+function unwrapKey(enc, key) {
+  if (String(enc).startsWith('7.')) {
+    const r = coseDecrypt(enc, key);
+    return r.format === 'cose-key' ? cose().parseCoseKey(r.data) : symKey(fromU8(r.data));
+  }
+  return symKey(decrypt(enc, key));
+}
+
+/** 형식 7 복호화(오류는 KsError 로) */
+function coseDecrypt(enc, key) {
+  try {
+    return cose().decrypt(enc, key);
+  } catch (e) {
+    throw e instanceof KsError ? e : new KsError(e.message, 1);
+  }
+}
+
+/** 새 항목 키(64바이트)를 사용자 키로 감싼다. v2 사용자 키면 형식 7(legacy-key) */
+function wrapKey(raw, key) {
+  return key.kind === 'xaes' ? cose().wrapLegacyKey(toU8(raw), key) : encrypt(raw, key);
+}
+
+/**
+ * EncString 복호화. 형식 2(AES-256-CBC + HMAC-SHA256)는 MAC 을 먼저 확인하고, 형식 7(Bitwarden v2, COSE · XAES-256-GCM)은 cose.js 로 푼다.
+ * 검증에 실패하거나 모르는 형식이면 값을 쓰지 않고 예외
  * @param {string} enc "2.iv|ct|mac"
  * @param {{enc: NSData, mac: NSData}} key
  * @return {NSData}
  */
 function decrypt(enc, key) {
+  if (String(enc).startsWith('7.')) {
+    return fromU8(coseDecrypt(enc, key).data);
+  }
+  if (key.kind === 'xaes') {
+    throw new KsError('형식 2 암호문에 v2 키를 쓸 수 없습니다', 1);
+  }
   const m = /^(\d+)\.([^|]+)\|([^|]+)\|([^|]+)$/.exec(String(enc));
   if (!m) {
     const t = /^(\d+)\./.exec(String(enc));
@@ -668,7 +777,7 @@ function userKey() {
   if (!k) {
     throw new KsError('Bitwarden 잠금 해제가 필요합니다. 셋업에서 마스터 암호를 입력하십시오.', 4);
   }
-  return symKey(fromB64(k.pw));
+  return keyFromBytes(fromB64(k.pw));
 }
 
 /**
@@ -694,7 +803,7 @@ function vaultItems(vault, key, folderName) {
       continue;
     }
     // 항목 키가 있으면 사용자 키로 풀어 그 항목의 칸을 연다
-    const k = c.key ? symKey(decrypt(c.key, key)) : key;
+    const k = c.key ? unwrapKey(c.key, key) : key;
     const title = decStr(c.name, k);
     const name = title.startsWith(PREFIX) ? title.slice(PREFIX.length) : title;
     if (!NAME_RE.test(name) || name.startsWith('KS_')) {
@@ -806,10 +915,10 @@ function unlock(pw) {
     // 키가 틀리면 MAC 검증에서 걸린다. 그 밖의 오류(형식 등)는 그대로 알린다
     throw /MAC/.test(e.message) ? new KsError('마스터 암호가 맞지 않습니다', 5) : e;
   }
-  symKey(uk);
+  const userK = keyFromBytes(uk);
   kcWrite(KEY_ITEM, vault.email, toB64(uk));
   writePrivate(VAULT, JSON.stringify(vault));
-  const { items } = vaultItems(vault, symKey(uk), conf.folder);
+  const { items } = vaultItems(vault, userK, conf.folder);
   return `잠금 해제했습니다: ${vault.email} (${conf.folder} 폴더 항목 ${Object.keys(items).length}개)`;
 }
 
@@ -823,7 +932,11 @@ function cmdPull() {
   const check = vault.ciphers[0];
   if (check) {
     try {
-      decrypt(check.key || check.name, key);
+      if (check.key) {
+        unwrapKey(check.key, key);
+      } else {
+        decrypt(check.name, key);
+      }
     } catch (e) {
       throw new KsError('저장된 사용자 키로 금고를 풀지 못했습니다(키 교체). 셋업에서 다시 잠금 해제하십시오.', 4);
     }
@@ -947,7 +1060,12 @@ function cmdEnv(argv) {
 // ── 쓰기(온라인에서만) ──────────────────────────────────────
 
 /** 문자열을 EncString 으로. 빈 값은 null */
-const encStr = (s, key) => (s ? encrypt(utf8(s), key) : null);
+const encStr = (s, key) => {
+  if (!s) {
+    return null;
+  }
+  return key.kind === 'xaes' ? cose().encryptText(s, key) : encrypt(utf8(s), key);
+};
 
 /**
  * 로그인 항목의 URI 한 칸. 공식 클라이언트는 uriChecksum(URI 의 SHA-256 base64 를 암호화한 값)이 맞지 않는 URI 를 버리므로 함께 넣는다
@@ -1076,7 +1194,7 @@ function putItem(s, name, user, site, memo, pw) {
     const raw = random(64);
     const k = symKey(raw);
     putCipher(s, 'POST', '/ciphers', {
-      type: 1, folderId: folderId(s), key: encrypt(raw, s.key), name: encStr(PREFIX + name, k), notes: encStr(memo, k),
+      type: 1, folderId: folderId(s), key: wrapKey(raw, s.key), name: encStr(PREFIX + name, k), notes: encStr(memo, k),
       favorite: false, reprompt: 0,
       login: { username: encStr(user, k), password: encStr(pw, k), uris: site ? [uriEntry(site, k)] : [], totp: null },
     });
