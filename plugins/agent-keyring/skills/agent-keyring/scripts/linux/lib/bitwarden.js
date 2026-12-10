@@ -1,10 +1,10 @@
 'use strict';
-// agent-keyring 저장소 (리눅스 · Termux). Bitwarden 금고의 항목을 읽고 쓴다. macOS bw.js 와 같은 규칙 · 같은 로컬 사본 형식이다.
-// 금고의 keyring 폴더 항목만 다룬다. 서버가 준 암호문을 설정 폴더의 bitwarden/vault.json 에 그대로 두고(평문 저장 없음), 읽을 때 필요한 칸만 복호화한다.
-// 바탕 저장소(Secret Service · 암호화 파일)에는 개인 API 키(keyring/KS_BW_API, 사용자 이름 = client_id, 암호 = client_secret)와
-// 복호화한 사용자 키(keyring/KS_BW_KEY), 만료 전 접근 토큰(keyring/KS_BW_TOKEN)만 둔다. 마스터 암호는 저장하지 않는다.
-// 쓰기(저장 · 이름 변경 · 삭제)는 온라인에서만 된다.
-// 암호문은 EncString 형식 2(AES-256-CBC + HMAC-SHA256)만 받고, MAC 을 먼저 확인한다. KDF 는 PBKDF2-SHA256 만 지원한다
+// agent-keyring Bitwarden 동기화 (리눅스 · Termux). 바탕 저장소(Secret Service · 암호화 파일)의 keyring/ 항목과 Bitwarden 금고를 양방향으로 맞춘다.
+// macOS bw.js 와 같은 규칙 · 같은 로컬 사본 형식이다. 금고의 keyring 폴더는 양방향, 고른 다른 폴더는 Bitwarden -> 바탕 저장소 읽기 전용 사본.
+// 서버가 준 암호문은 설정 폴더의 bitwarden/vault.json 에 그대로 두고(평문 저장 없음), 기준 상태(항목 ID · 수정 시각 · 값 해시)는 bitwarden/base.json 에 둔다.
+// 바탕 저장소에는 사용자 항목과 함께 개인 API 키(keyring/KS_BW_API, 사용자 이름 = client_id, 암호 = client_secret),
+// 복호화한 사용자 키(keyring/KS_BW_KEY), 만료 전 접근 토큰(keyring/KS_BW_TOKEN)을 둔다. 마스터 암호는 저장하지 않는다.
+// 암호문은 EncString 형식 2(AES-256-CBC + HMAC-SHA256, MAC 먼저 확인)와 형식 7(v2, COSE · XAES-256-GCM)을 받는다. KDF 는 PBKDF2-SHA256 · Argon2id
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
@@ -27,6 +27,7 @@ class BwError extends Error {
 }
 
 const vaultFile = () => path.join(confDir(), 'bitwarden', 'vault.json');
+const baseFile = () => path.join(confDir(), 'bitwarden', 'base.json');
 
 // ── 암호 ────────────────────────────────────────────────────
 
@@ -503,37 +504,21 @@ async function unlock(base, pw) {
   return `잠금 해제했습니다: ${vault.email} (${conf.folder} 폴더 항목 ${Object.keys(items).length}개)`;
 }
 
-/**
- * 금고를 받아 로컬 사본을 바꾼다
- * @return {Promise<string[]>} 결과 줄
- */
-async function pull(base) {
-  const conf = config();
-  const u = urls(conf.server);
-  const key = userKey(base);
-  const vault = await fetchVault(base, conf, u);
-  const check = vault.ciphers[0];
-  if (check) {
-    try {
-      if (check.key) {
-        unwrapKey(check.key, key);
-      } else {
-        decrypt(check.name, key);
-      }
-    } catch (e) {
-      throw new BwError('저장된 사용자 키로 금고를 풀지 못했습니다(키 교체). "keyring.js bitwarden setup" 으로 다시 잠금 해제하십시오.', 4);
+/** 저장된 사용자 키로 금고를 풀 수 있는지(키 교체 확인). 못 풀면 종료 코드 4 */
+function checkKey(vault, key) {
+  const c = vault.ciphers[0];
+  if (!c) {
+    return;
+  }
+  try {
+    if (c.key) {
+      unwrapKey(c.key, key);
+    } else {
+      decrypt(c.name, key);
     }
+  } catch (e) {
+    throw new BwError('저장된 사용자 키로 금고를 풀지 못했습니다(키 교체). "keyring.js bitwarden setup" 으로 다시 잠금 해제하십시오.', 4);
   }
-  saveVault(vault, key, conf);
-  const { items, skipped, dup } = vaultItems(vault, key, conf);
-  const lines = [`받았습니다: 항목 ${Object.keys(items).length}개 (${[conf.folder].concat(conf.extraFolders).join(', ')} 폴더)`];
-  if (skipped) {
-    lines.push(`이름 규칙에 맞지 않아 뺀 항목 ${skipped}개`);
-  }
-  if (dup.length) {
-    lines.push(`같은 이름이 여럿이라 뺀 항목: ${dup.join(', ')}`);
-  }
-  return lines;
 }
 
 /** 셋업 값 저장: API 키는 바탕 저장소, 서버 주소는 설정 파일 */
@@ -564,11 +549,11 @@ async function session(base) {
   const u = urls(conf.server);
   const key = userKey(base);
   const vault = await fetchVault(base, conf, u);
+  checkKey(vault, key);
   saveVault(vault, key, conf);
-  return { base, conf, u, key, vault, items: vaultItems(vault, key, conf).items };
+  const r = vaultItems(vault, key, conf);
+  return { base, conf, u, key, vault, items: r.items, skipped: r.skipped, dup: r.dup };
 }
-
-const refresh = async (s) => saveVault(await fetchVault(s.base, s.conf, s.u), s.key, s.conf);
 
 /** keyring 폴더 ID. 없으면 만든다 */
 async function folderId(s) {
@@ -662,36 +647,6 @@ async function putItem(s, name, item) {
   return false;
 }
 
-/** 2.x 가 바탕 저장소(Secret Service · 암호화 파일)에 둔 keyring/ 항목을 Bitwarden 으로 복사한다. 원본은 지우지 않는다 */
-async function fromBase(base, dry) {
-  const names = base.list().map((r) => r.name).filter((n) => NAME_RE.test(n) && !n.startsWith('KS_'));
-  if (!names.length) {
-    return ['옮길 예전 항목이 없습니다.'];
-  }
-  const s = await session(base);
-  const out = [];
-  let moved = 0;
-  let skipped = 0;
-  for (const n of names) {
-    if (s.items[n]) {
-      out.push(`건너뜀(Bitwarden 에 이미 있음): ${n}`);
-      skipped++;
-    } else if (dry) {
-      out.push(`옮길 항목: ${n}`);
-    } else {
-      await putItem(s, n, base.get(n, true));
-      out.push(`옮김: ${n}`);
-      moved++;
-    }
-  }
-  if (!dry) {
-    await refresh(s);
-  }
-  out.push(dry ? `옮길 항목 ${names.length - skipped}개, 건너뛸 항목 ${skipped}개 (아직 옮기지 않았습니다)`
-    : `옮긴 항목 ${moved}개, 건너뛴 항목 ${skipped}개. 예전 저장소의 원본은 그대로 두었습니다.`);
-  return out;
-}
-
 // ── 연결 해지 ───────────────────────────────────────────────
 
 /**
@@ -708,16 +663,18 @@ function disconnect(base) {
     }
   });
   TOKEN = null;
-  try {
-    fs.unlinkSync(vaultFile());
-  } catch (e) {
-    // 없으면 그대로
-  }
+  [vaultFile(), baseFile()].forEach((x) => {
+    try {
+      fs.unlinkSync(x);
+    } catch (e) {
+      // 없으면 그대로
+    }
+  });
   const c = readConfig();
   delete c.bitwarden;
   writeConfig(c);
-  return [`Bitwarden 연결을 해지했습니다. 지운 내부 항목: ${removed.length ? removed.map((n) => PREFIX + n).join(', ') : '없음'}, 로컬 사본 · 설정`,
-    'Bitwarden 금고의 항목은 그대로입니다. API 키를 더 쓰지 않으려면 Bitwarden 웹 금고에서 API 키를 교체(Rotate)하십시오.'];
+  return [`Bitwarden 연결을 해지했습니다. 지운 내부 항목: ${removed.length ? removed.map((n) => PREFIX + n).join(', ') : '없음'}, 로컬 사본 · 기준 상태 · 설정`,
+    '바탕 저장소의 항목과 Bitwarden 금고의 항목은 그대로입니다. API 키를 더 쓰지 않으려면 Bitwarden 웹 금고에서 API 키를 교체(Rotate)하십시오.'];
 }
 
 // ── 동기화할 폴더 ───────────────────────────────────────────
@@ -767,104 +724,219 @@ function applyFolders(choices, picked) {
   return `동기화할 폴더: ${[conf.folder].concat(picked).join(', ')} (항목 ${n}개)${choices.offline ? ' - 오프라인이라 저장된 사본 기준입니다. 다음 받기 때 반영됩니다.' : ''}`;
 }
 
-// ── 저장소 ──────────────────────────────────────────────────
+// ── 동기화(바탕 저장소 <-> Bitwarden, 3방향 병합) ──────────
 
-/**
- * 바탕 저장소를 감싼 Bitwarden 저장소. 목록 · 조회는 로컬 사본에서 하고, KS_ 항목은 바탕 저장소로 넘긴다
- */
-class BitwardenStore {
-  constructor(base) {
-    this.kind = 'bitwarden';
-    this.base = base;
-    this.notes = [];
-  }
+/** 기준 상태의 값 해시 키(사용자 키에서 유도. 평문 대신 해시만 기준 파일에 둔다. macOS bw.js baseKey 와 같음) */
+function baseKey(key) {
+  const material = key.kind === 'xaes' ? Buffer.from(key.k) : key.raw;
+  return hmac(material, Buffer.concat([Buffer.from('agent-keyring-base'), Buffer.from([1])]));
+}
 
-  /** keyring 폴더 항목. 알릴 것(규칙 위반 · 중복)은 this.notes 에 */
-  items() {
-    const conf = config();
-    const r = vaultItems(loadVault(), userKey(this.base), conf);
-    this.notes = [];
-    if (r.skipped) {
-      this.notes.push(`[agent-keyring 알림] Bitwarden ${conf.folder} 폴더에 이름 규칙(keyring/ 뒤 영문 대문자 · 숫자 · _)에 맞지 않는 항목 ${r.skipped}개가 있어 뺐습니다`);
-    }
-    if (r.dup.length) {
-      this.notes.push(`[agent-keyring 알림] Bitwarden ${conf.folder} 폴더에 같은 이름이 여럿이라 뺀 항목: ${r.dup.join(', ')}`);
-    }
-    return r.items;
-  }
+const valueHash = (hk, it) => hmac(hk, Buffer.from(JSON.stringify([it.user || '', it.pw || '', it.site || '', it.memo || '']), 'utf8')).toString('base64');
+const timeOf = (iso) => {
+  const t = Date.parse(iso || '');
+  return Number.isNaN(t) ? 0 : t;
+};
 
-  list() {
-    const items = this.items();
-    return Object.keys(items).sort().map((n) => {
-      const { cipher: c, key: k } = items[n];
-      return { name: n, user: decStr(c.username, k), site: decStr(c.uri, k), memo: decStr(c.notes, k), mtime: c.revisionDate || '' };
-    });
-  }
+/** 바탕 저장소의 사용자 항목 {이름: {user, pw, site, memo, mtime}}. KS_ 는 뺀다 */
+function localItems(base) {
+  const out = {};
+  base.list().filter((r) => NAME_RE.test(r.name) && !r.name.startsWith('KS_')).forEach((r) => {
+    const it = base.get(r.name, true);
+    if (it) {
+      out[r.name] = it;
+    }
+  });
+  return out;
+}
 
-  get(name, withPw) {
-    if (name.startsWith('KS_')) {
-      return this.base.get(name, withPw);
-    }
-    const it = this.items()[name];
-    if (!it) {
-      return null;
-    }
-    const { cipher: c, key: k } = it;
-    const out = { name, user: decStr(c.username, k), site: decStr(c.uri, k), memo: decStr(c.notes, k), mtime: c.revisionDate || '' };
-    if (withPw) {
-      out.pw = decStr(c.password, k);
-    }
-    return out;
-  }
-
-  /** 내부 항목(KS_)만. 사용자 항목은 put 으로 쓴다 */
-  save(name, item) {
-    if (!name.startsWith('KS_')) {
-      throw new BwError('사용자 항목은 put 으로 저장합니다', 1);
-    }
-    return this.base.save(name, item);
-  }
-
-  /** 사용자 항목 저장(Bitwarden). 같은 이름이면 고친다. @return {Promise<boolean>} 고쳤으면 true */
-  async put(name, item) {
-    const s = await session(this.base);
-    const updated = await putItem(s, name, item);
-    await refresh(s);
-    return updated;
-  }
-
-  /** 이름 변경. 새 이름이 있으면 멈춘다 */
-  async rename(oldName, newName) {
-    const s = await session(this.base);
-    const it = s.items[oldName];
-    if (!it) {
-      throw new BwError(`없음: ${PREFIX}${oldName}`, 44);
-    }
-    ensureWritable(it, oldName);
-    if (s.items[newName]) {
-      throw new BwError(`이미 있음: ${newName}`, 1);
-    }
-    const c = await fullCipher(s, it.cipher.id);
-    c.name = encStr(PREFIX + newName, it.key);
-    c.lastKnownRevisionDate = c.revisionDate;
-    await putCipher(s, 'PUT', `/ciphers/${c.id}`, c);
-    await refresh(s);
-  }
-
-  /** Bitwarden 휴지통으로 옮긴다 */
-  async trash(name) {
-    const s = await session(this.base);
-    const it = s.items[name];
-    if (!it) {
-      throw new BwError(`없음: ${PREFIX}${name}`, 44);
-    }
-    ensureWritable(it, name);
-    const res = await api(s.base, s.conf, s.u, 'PUT', `/ciphers/${it.cipher.id}/delete`);
-    if (res.status !== 200 && res.status !== 204) {
-      throw new BwError(`삭제하지 못했습니다 (${errText(res)})`, 1);
-    }
-    await refresh(s);
+/** 바탕 저장소에 쓴다. 저장 확인까지 되면 true */
+function writeLocal(base, name, item) {
+  try {
+    base.save(name, { user: item.user || '', pw: item.pw || '', site: item.site || '', memo: item.memo || '' });
+    return true;
+  } catch (e) {
+    return false;
   }
 }
 
-module.exports = { BitwardenStore, BwError, unlock, pull, saveSetup, fromBase, folderChoices, applyFolders, disconnect, config, loadVault, vaultFile, decrypt, stretch, symKey };
+/**
+ * 바탕 저장소 keyring/ 항목과 Bitwarden(keyring 폴더 + 고른 다른 폴더)을 맞춘다(macOS bw.js cmdSync 와 같은 규칙).
+ * keyring 폴더는 양방향(한쪽만 바뀌면 그쪽, 양쪽이 다르면 최근 수정 우선, 삭제는 다른 쪽이 그대로일 때만),
+ * 다른 폴더는 Bitwarden -> 바탕 저장소 읽기 전용 사본. 기준 상태는 bitwarden/base.json(항목 ID · 수정 시각 · 값 해시)
+ * 실패한 항목이 있으면 결과 줄을 담아 종료 코드 1 로 던진다
+ * @return {Promise<string[]>} 결과 줄
+ */
+async function sync(base) {
+  const s = await session(base);
+  const hk = baseKey(s.key);
+  let saved = null;
+  try {
+    saved = JSON.parse(fs.readFileSync(baseFile(), 'utf8'));
+  } catch (e) {
+    saved = null;
+  }
+  const b = saved && saved.userId === s.vault.userId ? saved.items || {} : {};
+  const local = localItems(base);
+  const remote = {};
+  Object.keys(s.items).forEach((n) => {
+    const { cipher: c, key: k, primary, folder } = s.items[n];
+    remote[n] = {
+      user: decStr(c.username, k), pw: decStr(c.password, k), site: decStr(c.uri, k), memo: decStr(c.notes, k),
+      rev: c.revisionDate, id: c.id, primary, folder,
+    };
+  });
+  const next = {};
+  const pushed = [];
+  const out = [];
+  const count = { up: 0, down: 0, delLocal: 0, delRemote: 0, conflict: 0, fail: 0 };
+  const names = Array.from(new Set(Object.keys(local).concat(Object.keys(remote), Object.keys(b)))).sort();
+  const pull = (n, R, why) => {
+    if (writeLocal(base, n, R)) {
+      next[n] = { id: R.id, rev: R.rev, h: valueHash(hk, R), ro: !R.primary || undefined };
+      count.down++;
+      if (why) {
+        out.push(why);
+      }
+    } else {
+      count.fail++;
+      out.push(`실패: ${n} 바탕 저장소에 쓰지 못했습니다`);
+      if (b[n]) {
+        next[n] = b[n];
+      }
+    }
+  };
+  const push = async (n, L, why) => {
+    try {
+      await putItem(s, n, L);
+      pushed.push(n);
+      count.up++;
+      if (why) {
+        out.push(why);
+      }
+    } catch (e) {
+      count.fail++;
+      out.push(`실패: ${n} Bitwarden 에 올리지 못했습니다 (${e.message})`);
+      if (b[n]) {
+        next[n] = b[n];
+      }
+    }
+  };
+  if (s.skipped) {
+    out.push(`Bitwarden ${s.conf.folder} 폴더에서 이름 규칙(keyring/ 뒤 영문 대문자 · 숫자 · _)에 맞지 않아 뺀 항목 ${s.skipped}개`);
+  }
+  if (s.dup.length) {
+    out.push(`Bitwarden ${s.conf.folder} 폴더에 같은 이름이 여럿이라 동기화하지 않은 항목: ${s.dup.join(', ')} (Bitwarden 앱에서 하나만 남기십시오)`);
+  }
+  for (const n of names) {
+    const L = local[n];
+    const R = remote[n];
+    const B = b[n];
+    if (s.dup.includes(n)) {
+      // 어느 항목과 맞출지 정할 수 없으므로 양쪽 모두 그대로 둔다
+      if (B) {
+        next[n] = B;
+      }
+      continue;
+    }
+    const hL = L ? valueHash(hk, L) : null;
+    const hR = R ? valueHash(hk, R) : null;
+    if (R && !R.primary) {
+      // 다른 폴더: 읽기 전용 사본
+      if (L && !(B && B.ro) && hL !== hR) {
+        out.push(`이름이 겹쳐 ${R.folder} 폴더 항목을 받지 않았습니다: ${n} (바탕 저장소 항목 유지)`);
+        continue;
+      }
+      if (!L || hL !== hR) {
+        pull(n, R, L && B && B.ro && hL !== B.h ? `읽기 전용(${R.folder}) 항목이라 Bitwarden 값으로 되돌렸습니다: ${n}` : '');
+      } else {
+        next[n] = { id: R.id, rev: R.rev, h: hR, ro: true };
+      }
+      continue;
+    }
+    if (B && B.ro && !R) {
+      // 읽기 전용 폴더에서 빠졌거나 폴더 선택에서 뺐다
+      if (L) {
+        base.remove(n);
+        count.delLocal++;
+      }
+      continue;
+    }
+    if (L && R) {
+      if (hL === hR) {
+        next[n] = { id: R.id, rev: R.rev, h: hR };
+        continue;
+      }
+      const lChanged = !B || hL !== B.h;
+      const rChanged = !B || R.rev !== B.rev;
+      if (lChanged && !rChanged) {
+        await push(n, L);
+      } else if (!lChanged && rChanged) {
+        pull(n, R);
+      } else if (timeOf(L.mtime) >= timeOf(R.rev)) {
+        count.conflict++;
+        await push(n, L, `충돌: ${n} 양쪽에서 바뀌어 최근 수정(바탕 저장소)을 남겼습니다. Bitwarden 값은 암호 기록에 남습니다`);
+      } else {
+        count.conflict++;
+        pull(n, R, `충돌: ${n} 양쪽에서 바뀌어 최근 수정(Bitwarden)을 남겼습니다`);
+      }
+    } else if (L) {
+      if (!B) {
+        await push(n, L);
+      } else if (hL === B.h) {
+        base.remove(n);
+        count.delLocal++;
+      } else {
+        await push(n, L, `Bitwarden 에서 지워졌지만 바탕 저장소에서 바뀐 항목이라 다시 올렸습니다: ${n}`);
+      }
+    } else if (R) {
+      if (!B) {
+        pull(n, R);
+      } else if (R.rev === B.rev) {
+        try {
+          const res = await api(s.base, s.conf, s.u, 'PUT', `/ciphers/${R.id}/delete`);
+          if (res.status !== 200 && res.status !== 204) {
+            throw new BwError(errText(res), 1);
+          }
+          count.delRemote++;
+        } catch (e) {
+          count.fail++;
+          out.push(`실패: ${n} Bitwarden 휴지통으로 옮기지 못했습니다 (${e.message})`);
+          next[n] = B;
+        }
+      } else {
+        pull(n, R, `바탕 저장소에서 지워졌지만 Bitwarden 에서 바뀐 항목이라 다시 받았습니다: ${n}`);
+      }
+    }
+  }
+  // 올린 항목은 새 수정 시각 · ID 로 기준을 잡는다
+  if (pushed.length || count.delRemote) {
+    const v2 = await fetchVault(s.base, s.conf, s.u);
+    saveVault(v2, s.key, s.conf);
+    const items2 = vaultItems(v2, s.key, s.conf).items;
+    pushed.forEach((n) => {
+      const it = items2[n];
+      if (it) {
+        next[n] = { id: it.cipher.id, rev: it.cipher.revisionDate, h: valueHash(hk, local[n]) };
+      }
+    });
+  }
+  ensureDir(path.dirname(baseFile()));
+  writeFileAtomic(baseFile(), JSON.stringify({ version: 1, userId: s.vault.userId, synced: nowIso(), items: next }), 0o600);
+  out.unshift(`동기화했습니다: 올림 ${count.up}, 받음 ${count.down}, 바탕 저장소에서 지움 ${count.delLocal}, Bitwarden 휴지통 ${count.delRemote}, 충돌 ${count.conflict}, 실패 ${count.fail} (항목 ${Object.keys(next).length}개)`);
+  if (count.fail) {
+    throw new BwError(out.join('\n'), 1);
+  }
+  return out;
+}
+
+/** 기준 상태의 항목 수(상태 표시용). 없으면 null */
+function syncedCount() {
+  try {
+    return Object.keys(JSON.parse(fs.readFileSync(baseFile(), 'utf8')).items || {}).length;
+  } catch (e) {
+    return null;
+  }
+}
+
+module.exports = { BwError, unlock, sync, syncedCount, saveSetup, folderChoices, applyFolders, disconnect, config, loadVault, vaultFile, baseFile, decrypt, stretch, symKey };

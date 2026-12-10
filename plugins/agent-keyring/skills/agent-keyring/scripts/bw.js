@@ -1033,7 +1033,8 @@ function session() {
   const key = userKey();
   const vault = fetchVault(conf, u);
   saveVault(vault, key, conf);
-  return { conf, u, key, vault, items: vaultItems(vault, key, conf).items };
+  const r = vaultItems(vault, key, conf);
+  return { conf, u, key, vault, items: r.items, skipped: r.skipped, dup: r.dup };
 }
 
 /** keyring 폴더 ID. 없으면 만든다 */
@@ -1377,10 +1378,23 @@ function cmdSync() {
       }
     }
   };
+  if (s.skipped) {
+    out.push(`Bitwarden ${s.conf.folder} 폴더에서 이름 규칙(keyring/ 뒤 영문 대문자 · 숫자 · _)에 맞지 않아 뺀 항목 ${s.skipped}개`);
+  }
+  if (s.dup.length) {
+    out.push(`Bitwarden ${s.conf.folder} 폴더에 같은 이름이 여럿이라 동기화하지 않은 항목: ${s.dup.join(', ')} (Bitwarden 앱에서 하나만 남기십시오)`);
+  }
   for (const n of names) {
     const L = local[n];
     const R = remote[n];
     const B = b[n];
+    if (s.dup.includes(n)) {
+      // 어느 항목과 맞출지 정할 수 없으므로 양쪽 모두 그대로 둔다
+      if (B) {
+        next[n] = B;
+      }
+      continue;
+    }
     const hL = L ? valueHash(hk, L) : null;
     const hR = R ? valueHash(hk, R) : null;
     if (R && !R.primary) {

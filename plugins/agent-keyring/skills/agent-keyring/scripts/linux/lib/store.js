@@ -265,16 +265,10 @@ class FileStore {
 }
 
 /**
- * 쓸 저장소: 바탕 저장소를 감싼 Bitwarden 저장소(lib/bitwarden.js). 사용자 항목은 Bitwarden, 내부 항목(KS_)은 바탕 저장소.
- * 바탕 저장소는 설정 파일에 적힌 것, 없으면 Secret Service 가 되면 secret, 아니면 file 로 정해 적어 둔다
+ * 쓸 저장소(작업 저장소). 설정 파일에 적힌 것, 없으면 Secret Service 가 되면 secret, 아니면 file 로 정해 적어 둔다.
+ * Bitwarden 은 이 저장소와 양방향으로 동기화한다(lib/bitwarden.js sync)
  */
 function openStore() {
-  const { BitwardenStore } = require('./bitwarden');
-  return new BitwardenStore(openBaseStore());
-}
-
-/** 바탕 저장소(Secret Service · 암호화 파일) */
-function openBaseStore() {
   let kind = process.env.KS_STORE || '';
   if (!kind) {
     const c = readConfig();
@@ -300,10 +294,7 @@ function openBaseStore() {
 
 /** 저장소 설명(셋업 · 목록 안내용) */
 function describeStore(s) {
-  if (s.kind === 'bitwarden') {
-    return `Bitwarden (${(readConfig().bitwarden || {}).server}, 내부 항목: ${describeStore(s.base)})`;
-  }
   return s.kind === 'secret' ? 'Secret Service (secret-tool)' : `암호화 파일 (${s.file})`;
 }
 
-module.exports = { openStore, openBaseStore, describeStore, SecretStore, FileStore };
+module.exports = { openStore, describeStore, SecretStore, FileStore };

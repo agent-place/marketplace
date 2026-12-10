@@ -455,7 +455,7 @@ async function runImport(args, store, say) {
       continue;
     }
     try {
-      await store.put(nm, item);
+      store.save(nm, item);
     } catch (e) {
       say(`실패: ${n} 저장을 확인하지 못함 (원본 유지)`);
       failed = 1;

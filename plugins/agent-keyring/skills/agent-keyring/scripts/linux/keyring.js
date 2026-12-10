@@ -1,29 +1,30 @@
 #!/usr/bin/env node
 'use strict';
 // agent-keyring 리눅스판 (데스크톱 리눅스 · 화면 없는 서버 · Android Termux). node 18 이상, 외부 모듈 없음.
-// 항목은 Bitwarden 금고의 keyring 폴더에 둔다(lib/bitwarden.js). 바탕 저장소(Secret Service · 암호화 파일)에는 내부 항목(KS_)만 둔다.
+// 항목은 바탕 저장소(Secret Service · 암호화 파일, lib/store.js)에 두고, Bitwarden 이 연결돼 있으면 금고와 양방향으로 동기화한다(lib/bitwarden.js).
 // 명령은 macOS 스크립트와 같은 이름 · 같은 출력이다. 비밀 값은 출력 · 인자 · 로그에 남기지 않는다
 //   list [--site 주소] [--match 단어] [--any] [단어]   이름 · 사용자 이름 · 웹사이트 · 메모(탭 구분). 알림은 표준 오류
 //                                               --any: 웹사이트나 글자 중 하나만 맞아도 됨(한 번에 찾기)
-//                                               자동 받기: 목록 전에(마지막으로 받은 지 하루가 지났으면) · 거른 목록이 비면(1시간에 한 번까지) 받고
-//                                               15초까지 기다려 결과를 표준 오류 "== 자동 받기 ==" 아래에 낸다(autoPull). with 도 없는 항목이면 같게.
-//                                               거른 목록에 찾는 항목이 이미 있으면 기다리지 않고 뒤에서 받는다
+//                                               자동 받기: Bitwarden 이 연결돼 있으면 목록 전에(마지막 동기화가 하루보다 오래됐으면) ·
+//                                               거른 목록이 비면(1시간에 한 번까지) 동기화하고 15초까지 기다려 결과를 표준 오류 "== 자동 받기 ==" 아래에 낸다(autoPull).
+//                                               with 도 없는 항목이면 같게. 거른 목록에 찾는 항목이 이미 있으면 기다리지 않고 뒤에서 동기화한다
 //   get NAME user|site|memo                    속성 하나. 없으면 종료 코드 44
 //   save [keyring/NAME] [사용자 이름] [웹사이트] [메모]
 //                                               입력창(TUI)을 사용자가 보는 터미널에 띄워 받는다(lib/launch.js). 같은 이름이면 고친다.
 //                                               띄울 터미널이 없으면 종료 코드 3 과 사용자가 직접 실행할 명령
-//   rename OLD NEW · delete NAME               이름 변경 · 삭제(Bitwarden 휴지통)
+//   rename OLD NEW · delete NAME               이름 변경 · 삭제
+//                                               save · rename · delete · import 뒤에는 자동 동기화(Bitwarden 연결 · autoSync 가 false 가 아닐 때)
 //   with NAME[:칸+칸][,NAME...] 명령 [인자...]  고른 칸만 환경 변수(<NAME>_USER · _PW · _URL · _MEMO)로 넣고 명령 하나 실행
-//   sync | sync --notice                        Bitwarden 금고 받기 · 마지막 받기 실패 알림
+//   sync | sync --notice                        Bitwarden 과 양방향 동기화 · 마지막 동기화 실패 알림
 //   setup                                       Bitwarden 셋업 입력창(서버 주소 · API 키 · 마스터 암호)
-//   bitwarden setup | folders | disconnect | unlock | pull | status
-//                                               disconnect: Bitwarden 연결 해지(내부 항목 · 로컬 사본 · 설정을 지움, Bitwarden 금고는 그대로)
+//   bitwarden setup | folders | disconnect | unlock | sync | status
+//                                               disconnect: Bitwarden 연결 해지(내부 항목 · 로컬 사본 · 기준 상태 · 설정을 지움, 바탕 저장소 항목과 금고는 그대로)
 //                                               folders: 동기화할 폴더 선택 창(keyring 폴더는 늘 포함, 다른 폴더는 읽기 전용). unlock: 표준 입력의 마스터 암호로 잠금 해제
 //   tui <요청 파일>                             (내부) 보이는 터미널에서 입력창을 실행
 //   store                                       쓰는 저장소
 //   import [--file 파일]... scan | apply [--remove-source (--backup | --no-backup)] 번호[=이름] ...
-//                                               평문 파일(.env · ~/.netrc · ~/.pgpass · ~/.aws/credentials · ~/.git-credentials)의 값을 Bitwarden 으로 옮김 (lib/importer.js)
-//   migrate [--dry-run]                         2.x 가 바탕 저장소에 둔 keyring/ 항목을 Bitwarden 으로 복사(원본 유지)
+//                                               평문 파일(.env · ~/.netrc · ~/.pgpass · ~/.aws/credentials · ~/.git-credentials)의 값을 옮김 (lib/importer.js)
+//   migrate [--dry-run]                         예전 접두어(aisecrets/ · env/) 항목 옮기기. 리눅스판은 처음부터 keyring/ 만 써서 대상이 없다
 //   update [--check | --notice | --refresh]     업데이트 확인 · 적용 · 알림 (lib/update.js). 목록이 --notice 를 부른다
 // 종료 코드: 0 성공, 1 실패, 2 오프라인 · 사용법 오류, 4 잠금 해제 필요, 5 마스터 암호 틀림, 44 항목 없음
 const fs = require('fs');
@@ -74,22 +75,7 @@ async function cmdList(args) {
   }
   const notice = process.env.KS_NOTICE !== '0';
   const filtered = Boolean(site || match);
-  const read = () => {
-    const store = openStore();
-    let rows;
-    try {
-      rows = store.list();
-    } catch (e) {
-      // Bitwarden 잠금 해제가 필요하면 알림 줄로 내고 빈 목록(macOS kc.js 와 같음)
-      if (e.ksCode !== 4) {
-        throw e;
-      }
-      err(`[agent-keyring 알림] ${e.message}`);
-      return [];
-    }
-    (store.notes || []).forEach(err);
-    return rows.filter((r) => C.listMatches(r, site, match, any));
-  };
+  const read = () => openStore().list().filter((r) => !r.name.startsWith('KS_') && C.listMatches(r, site, match, any));
   let pulled = 0;
   let rows;
   if (!filtered) {
@@ -215,7 +201,7 @@ async function cmdSave(args) {
   out(`웹사이트: ${r.site}`);
   out(`메모: ${r.memo}`);
   out(`암호 길이: ${r.pwLength}`);
-  out(r.updated ? 'Bitwarden 항목을 고쳤습니다.' : 'Bitwarden keyring 폴더에 저장했습니다.');
+  await autoSync();
   return 0;
 }
 
@@ -229,20 +215,41 @@ async function cmdRename(args) {
     out(`이름 규칙에 맞지 않음: ${newName}`);
     return 1;
   }
-  await openStore().rename(oldName, newName);
-  out(`이름을 바꿨습니다: keyring/${oldName} -> keyring/${newName}`);
+  const store = openStore();
+  if (store.get(newName, false)) {
+    out(`이미 있음: ${newName}`);
+    return 1;
+  }
+  const it = oldName.startsWith('KS_') ? null : store.get(oldName, true);
+  if (!it) {
+    out(`없음: ${oldName}`);
+    return 1;
+  }
+  try {
+    store.save(newName, { user: it.user, pw: it.pw, site: it.site, memo: it.memo });
+  } catch (e) {
+    out(`새 이름 저장 실패, 기존 항목 유지: ${e.message}`);
+    return 1;
+  }
+  store.remove(oldName);
+  out(`변경됨: keyring/${oldName} -> keyring/${newName}`);
+  await autoSync();
   return 0;
 }
 
-/** 삭제: Bitwarden 휴지통으로 옮긴다(Bitwarden 앱에서 30일 안에 되살릴 수 있음) */
 async function cmdDelete(args) {
   const name = C.nameOf(args[0]);
   if (!name) {
     out('사용: keyring.js delete NAME');
     return 2;
   }
-  await openStore().trash(name);
-  out(`휴지통으로 옮겼습니다: keyring/${name} (Bitwarden 앱의 휴지통에서 되살릴 수 있음)`);
+  const store = openStore();
+  if (name.startsWith('KS_') || !store.get(name, false)) {
+    return 44;
+  }
+  store.remove(name);
+  out(`삭제됨: keyring/${name}`);
+  await autoSync();
   return 0;
 }
 
@@ -311,7 +318,7 @@ function syncLogFile() {
   return path.join(C.confDir(), 'last-sync.log');
 }
 
-/** 마지막 받기가 실패했으면 알림 줄(macOS sync.sh --notice 와 같음) */
+/** 마지막 동기화가 실패했으면 알림 줄(macOS sync.sh --notice 와 같음) */
 function syncNotice() {
   let lines;
   try {
@@ -324,7 +331,7 @@ function syncNotice() {
     return [];
   }
   const reason = lines.slice(0, -1).reverse().find((l) => l.trim()) || '';
-  return [`[agent-keyring 알림] Bitwarden 금고를 받지 못했습니다 (${m[2]}): ${reason.replace(/^실패: /, '')}`];
+  return [`[agent-keyring 알림] Bitwarden 과 동기화하지 못했습니다 (${m[2]}): ${reason.replace(/^실패: /, '')}`];
 }
 
 /** 업데이트 · 변경 내역 알림(update --notice)을 표준 오류로. 네트워크를 기다리지 않고, 실패해도 목록은 그대로 */
@@ -336,7 +343,7 @@ async function updateNotice() {
   }
 }
 
-/** 받기: Bitwarden 금고를 받아 로컬 사본을 바꾸고 결과를 last-sync.log 에 남긴다 */
+/** 동기화: 바탕 저장소와 Bitwarden 을 양방향으로 맞추고 결과를 last-sync.log 에 남긴다 */
 async function cmdSync(args) {
   if (args[0] === '--notice') {
     syncNotice().forEach(out);
@@ -354,12 +361,12 @@ async function cmdSync(args) {
   const dir = C.ensureDir(C.confDir());
   const lockDir = path.join(dir, 'sync.lock');
   if (!C.lock(lockDir, Number(process.env.KS_SYNC_LOCK_WAIT || 60))) {
-    say(`다른 받기가 진행 중입니다 (${lockDir}). 끝난 뒤 다시 실행하십시오.`);
+    say(`다른 동기화가 진행 중입니다 (${lockDir}). 끝난 뒤 다시 실행하십시오.`);
     return 1;
   }
   let code;
   try {
-    code = await bitwardenPull(say);
+    code = await bitwardenSync(say);
   } catch (e) {
     say(`실패: ${e.message}`);
     code = 1;
@@ -380,6 +387,9 @@ async function cmdSync(args) {
  * @return {Promise<number>} 0 받지 않음 · 3 끝남 · 4 뒤에서 계속
  */
 async function autoPull(mode, noWait) {
+  if (!syncOn()) {
+    return 0;
+  }
   const dir = C.ensureDir(C.confDir());
   if (fs.existsSync(path.join(dir, 'sync.lock'))) {
     return 0;
@@ -434,34 +444,50 @@ async function autoPull(mode, noWait) {
 }
 
 /**
- * Bitwarden 금고 받기(sync 의 Bitwarden 저장소 경로). 오류는 "실패:" 줄로 남겨 목록 알림이 읽게 한다
+ * Bitwarden 동기화(sync 의 본문). 오류는 "실패:" 줄로 남겨 목록 알림이 읽게 한다
  * @return {Promise<number>} 종료 코드
  */
-async function bitwardenPull(say) {
+async function bitwardenSync(say) {
   const bw = require('./lib/bitwarden');
   try {
-    (await bw.pull(require('./lib/store').openBaseStore())).forEach(say);
+    (await bw.sync(openStore())).forEach(say);
     return 0;
   } catch (e) {
     if (!e.ksCode) {
       throw e;
     }
-    say(`실패: ${e.message}`);
+    // 첫 줄이 요약이면 그대로, 아니면 "실패:" 를 붙인다
+    e.message.split('\n').forEach((l, i) => say(i === 0 && !/^동기화했습니다/.test(l) ? `실패: ${l}` : l));
     return e.ksCode;
   }
 }
 
-// ── Bitwarden 저장소 ────────────────────────────────────────
+/** Bitwarden 이 연결돼 있고 자동 동기화를 끄지 않았는지(config.json 의 bitwarden.server · autoSync) */
+function syncOn() {
+  const c = C.readConfig();
+  return Boolean(c.bitwarden && c.bitwarden.server) && c.autoSync !== false;
+}
+
+/** 저장 · 이름 변경 · 삭제 · 옮기기 뒤 자동 동기화. 실패해도 부른 명령의 결과는 바꾸지 않는다 */
+async function autoSync() {
+  if (!syncOn()) {
+    return;
+  }
+  out('== 자동 동기화 ==');
+  await cmdSync([]);
+}
+
+// ── Bitwarden 연결 ────────────────────────────────────────
 
 /**
- * bitwarden setup | unlock | pull | status
+ * bitwarden setup | folders | disconnect | unlock | sync | status
  *   setup: 입력창(서버 주소 · API 키 · 마스터 암호)으로 잠금을 푼다. 값은 입력창 안에서만 쓴다
  *   unlock: 표준 입력의 마스터 암호로 잠금 해제(셋업을 마친 뒤 다시 잠금 해제할 때 · 시험용)
  */
 async function cmdBitwarden(args) {
   const bw = require('./lib/bitwarden');
   const sub = args[0];
-  const base = require('./lib/store').openBaseStore();
+  const base = openStore();
   if (sub === 'setup') {
     const c = C.readConfig();
     const api = base.get('KS_BW_API', false);
@@ -499,7 +525,7 @@ async function cmdBitwarden(args) {
     out(await bw.unlock(base, pw));
     return 0;
   }
-  if (sub === 'pull') {
+  if (sub === 'sync' || sub === 'pull') {
     return cmdSync([]);
   }
   if (sub === 'status') {
@@ -513,11 +539,13 @@ async function cmdBitwarden(args) {
     const unlocked = Boolean(base.get('KS_BW_KEY', false));
     out(`서버: ${(c.bitwarden || {}).server || '-'}`);
     out(`계정: ${v ? v.email : '-'}`);
+    const n = bw.syncedCount();
     out(`잠금 해제: ${unlocked ? '됨' : '안 됨'}`);
+    out(`동기화한 항목: ${n === null ? '-' : n}`);
     out(`마지막으로 받은 시각: ${v ? v.fetched : '-'}`);
     return 0;
   }
-  out('사용: keyring.js bitwarden setup | folders | disconnect | unlock | pull | status');
+  out('사용: keyring.js bitwarden setup | folders | disconnect | unlock | sync | status');
   return 2;
 }
 
@@ -561,17 +589,19 @@ async function cmdTui(args) {
 
 async function cmdImport(args) {
   const r = await require('./lib/importer').runImport(args, openStore(), out);
+  if (r.moved) {
+    await autoSync();
+  }
   return r.code;
 }
 
-/** 2.x 가 바탕 저장소에 둔 keyring/ 항목을 Bitwarden 으로 복사(macOS migrate.sh 와 같음). 원본은 지우지 않는다 */
-async function cmdMigrate(args) {
+function cmdMigrate(args) {
   if (args.length > 1 || (args[0] && args[0] !== '--dry-run')) {
     out('사용: keyring.js migrate [--dry-run]');
     return 2;
   }
-  const bw = require('./lib/bitwarden');
-  (await bw.fromBase(require('./lib/store').openBaseStore(), args[0] === '--dry-run')).forEach(out);
+  openStore().list();
+  out('옮길 예전 접두어 항목 없음');
   return 0;
 }
 

@@ -66,11 +66,11 @@ async function saveScreen(req, store, term) {
             return { message: [{ text: err, style: 'err' }], focus: !item.user ? 'user' : !item.pw ? 'pw' : undefined };
           }
           try {
-            const updated = await store.put(name, item);
-            return { done: { status: 'saved', updated, title, user: item.user, site: item.site, memo: item.memo, pwLength: Array.from(pw).length } };
+            store.save(name, item);
           } catch (e) {
             return { message: [{ text: e.message, style: 'err' }] };
           }
+          return { done: { status: 'saved', title, user: item.user, site: item.site, memo: item.memo, pwLength: Array.from(pw).length } };
         },
       },
       { label: '취소', action: () => ({ done: { status: 'cancel' } }) },
@@ -85,7 +85,7 @@ async function saveScreen(req, store, term) {
  */
 async function bitwardenScreen(req, store, term) {
   const bw = require('./bitwarden');
-  const base = store.base || store;
+  const base = store;
   const old = base.get('KS_BW_API', false);
   const fields = [
     new Field({ key: 'server', label: '서버 주소', value: req.server || 'https://vault.bitwarden.com' }),
@@ -137,7 +137,7 @@ async function bitwardenScreen(req, store, term) {
  */
 async function foldersScreen(req, store, term) {
   const bw = require('./bitwarden');
-  const base = store.base || store;
+  const base = store;
   const choices = await bw.folderChoices(base);
   if (!choices.names.length) {
     return { status: 'saved', message: `${choices.primary} 폴더 밖의 폴더가 없습니다.` };
