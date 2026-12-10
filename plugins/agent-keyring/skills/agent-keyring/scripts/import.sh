@@ -1,5 +1,5 @@
 #!/bin/zsh
-# 평문 파일에 적힌 비밀 값을 Bitwarden 금고 keyring 폴더의 keyring/<NAME> 항목으로 옮긴다 (macOS). 값은 출력하지 않는다. 옮기기(apply)는 온라인에서만 된다
+# 평문 파일에 적힌 비밀 값을 키체인 keyring/<NAME> 항목으로 옮긴다 (macOS). 값은 출력하지 않는다
 #   대상: .env(.env.*) · ~/.netrc · ~/.pgpass · ~/.aws/credentials · ~/.git-credentials. 종류는 파일 이름으로 가른다
 # 사용:
 #   import.sh [--file 파일]... scan
@@ -12,6 +12,8 @@
 # windows/import.ps1 과 같은 규칙
 set -u
 dir=${0:A:h}
+source "$dir/pw.zsh"
+source "$dir/autosync.zsh"
 : ${USER:=$(id -un)}
 
 files=()
@@ -241,11 +243,7 @@ for (( n = 1; n <= ${#c_name}; n++ )); do
   seen[$c_name[n]]=1
 done
 
-# Bitwarden 에 이미 있는 이름(로컬 사본). apply 는 먼저 금고를 받아 최신으로 맞춘다
-[[ $cmd == apply ]] && { osascript -l JavaScript "$dir/bw.js" pull > /dev/null || { print 'Bitwarden 금고를 받지 못해 옮기지 않음 (오프라인 · 잠금 해제 필요 등)'; unset c_val; exit 1; }; }
-typeset -A have
-for nm in ${(f)"$(KS_NOTICE=0 osascript -l JavaScript "$dir/kc.js" list 2> /dev/null | cut -f1)"}; do have[$nm]=1; done
-exists() { (( ${+have[$1]} )); }
+exists() { security find-generic-password -s "keyring/$1" ${KS_KEYCHAIN:+"$KS_KEYCHAIN"} > /dev/null 2>&1; }
 
 if [[ $cmd == scan ]]; then
   if (( ${#c_name} == 0 )); then print '옮길 값 없음'; unset c_val; exit 0; fi
@@ -285,7 +283,7 @@ for s in $sel; do
   if exists "$nm"; then print "건너뜀: $n (keyring/$nm 이 이미 있음. 다른 이름으로: $n=새이름)"; failed=1; continue; fi
   site=$c_site[n]
   (( $(print -rn -- "$site" | wc -c) > 256 )) && site=
-  if print -rn -- "keyring/$nm"$'\n'"${c_user[n]:-$USER}"$'\n'"$site"$'\n'"$c_memo[n]"$'\n'"$c_val[n]" | osascript -l JavaScript "$dir/bw.js" put > /dev/null; then
+  if ks_pw_write "keyring/$nm" "${c_user[n]:-$USER}" "$site" "$c_memo[n]" "$c_val[n]"; then
     print "옮김: $(ks_short_path "$c_file[n]"):$c_line[n] -> keyring/$nm (길이 ${#c_val[n]})"
     moved=$(( moved + 1 ))
     case $c_rm[n] in
@@ -330,4 +328,5 @@ if $remove && (( ${#rm_lines} > 0 )); then
 elif ! $remove && (( moved > 0 )); then
   print '원본 파일의 값은 그대로 남아 있음. 지우려면 --remove-source 로 다시 실행'
 fi
+(( moved > 0 )) && ks_autosync
 exit $failed
