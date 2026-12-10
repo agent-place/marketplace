@@ -1,9 +1,8 @@
-// Bitwarden 저장소(config.json 의 store 가 "bitwarden")의 항목을 읽는다. macOS 기본 JXA 와 CommonCrypto · curl 만 쓴다(노드 · bw CLI 불필요).
+// agent-keyring 저장소 (macOS). Bitwarden 금고의 항목을 읽고 쓴다. macOS 기본 JXA 와 CommonCrypto · curl 만 쓴다(노드 · bw CLI 불필요).
 // 금고의 keyring 폴더 항목만 다룬다. 서버가 준 암호문을 설정 폴더의 bitwarden/vault.json 에 그대로 두고(평문 저장 없음), 읽을 때 필요한 칸만 복호화한다.
 // 키체인에는 개인 API 키(keyring/KS_BW_API, 계정 = client_id, 암호 = client_secret)와 복호화한 사용자 키(keyring/KS_BW_KEY)만 둔다. 마스터 암호는 저장하지 않는다.
 // 사용:
-//   osascript -l JavaScript bw.js setup           셋업 창(서버 주소 · API 키 · 마스터 암호)으로 잠금을 풀고 저장소를 Bitwarden 으로 바꾼다
-//   osascript -l JavaScript bw.js off             저장소를 키체인으로 되돌린다
+//   osascript -l JavaScript bw.js setup           셋업 창(서버 주소 · API 키 · 마스터 암호)으로 잠금을 푼다
 //   osascript -l JavaScript bw.js unlock          표준 입력의 마스터 암호로 사용자 키를 풀어 키체인에 두고 금고를 받는다
 //   osascript -l JavaScript bw.js pull            금고를 받아 로컬 사본을 바꾼다. 오프라인이면 종료 코드 2, 잠금 해제가 필요하면 4
 //   osascript -l JavaScript bw.js list [--site 주소] [--match 단어] [--any]
@@ -1175,16 +1174,8 @@ function updateConfig(fn) {
   writePrivate(path, JSON.stringify(conf, null, 2) + '\n');
 }
 
-/** 키체인 모드로 되돌린다. Bitwarden API 키 · 사용자 키는 지우지 않는다(다시 켤 때 씀) */
-function cmdOff() {
-  updateConfig((c) => {
-    c.store = 'keychain';
-  });
-  return '저장소를 키체인으로 바꿨습니다. Bitwarden 항목은 쓰지 않습니다.';
-}
-
 /**
- * 셋업 창: 서버 주소 · API 키 · 마스터 암호를 받아 잠금을 풀고 저장소를 Bitwarden 으로 바꾼다.
+ * 셋업 창: 서버 주소 · API 키 · 마스터 암호를 받아 잠금을 푼다.
  * 값은 이 프로세스 안에서만 쓰고 출력하지 않는다(API 키는 키체인, 마스터 암호는 버림). 실패하면 이유를 창에 보여 주고 다시 받는다
  */
 function cmdSetup() {
@@ -1217,11 +1208,7 @@ function cmdSetup() {
       updateConfig((c) => {
         c.bitwarden = Object.assign({}, c.bitwarden, { server: values.server.trim().replace(/\/+$/, '') });
       });
-      const res = unlock(values.pw);
-      updateConfig((c) => {
-        c.store = 'bitwarden';
-      });
-      return `${res}\n저장소를 Bitwarden 으로 바꿨습니다.`;
+      return unlock(values.pw);
     } catch (e) {
       if (!(e instanceof KsError)) {
         throw e;
@@ -1324,9 +1311,6 @@ function main(argv) {
   if (cmd === 'setup') {
     return cmdSetup();
   }
-  if (cmd === 'off') {
-    return cmdOff();
-  }
   if (cmd === 'from-keychain') {
     return cmdFromKeychain(rest);
   }
@@ -1339,7 +1323,7 @@ function main(argv) {
   if (cmd === 'delete') {
     return cmdDelete(rest);
   }
-  throw new KsError('사용: bw.js setup | off | unlock | pull | put | rename OLD NEW | delete NAME | list [--site 주소] [--match 단어] [--any] | get NAME user|site|memo | has NAME... | env NAME[:칸+칸] (with-keyring.sh 전용) | status', 2);
+  throw new KsError('사용: bw.js setup | unlock | pull | put | rename OLD NEW | delete NAME | list [--site 주소] [--match 단어] [--any] | get NAME user|site|memo | has NAME... | env NAME[:칸+칸] (with-keyring.sh 전용) | status', 2);
 }
 
 /**
