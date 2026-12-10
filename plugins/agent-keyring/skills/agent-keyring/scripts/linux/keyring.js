@@ -5,6 +5,8 @@
 // 명령은 macOS 스크립트와 같은 이름 · 같은 출력이다. 비밀 값은 출력 · 인자 · 로그에 남기지 않는다
 //   list [--site 주소] [--match 단어] [--any] [단어]   이름 · 사용자 이름 · 웹사이트 · 메모(탭 구분). 알림은 표준 오류
 //                                               --any: 웹사이트나 글자 중 하나만 맞아도 됨(한 번에 찾기)
+//   list --query "자연어 요청" [--top N] [--site 주소] [--match 단어] [--any]
+//                                               순위 검색(../search.js, BM25, macOS kc.js 와 같음). 단어(한글은 두 글자씩)가 많이 맞는 순서로 최대 N개(기본 10)
 //                                               자동 받기: Bitwarden 이 연결돼 있으면 목록 전에(마지막 동기화가 하루보다 오래됐으면) ·
 //                                               거른 목록이 비면(1시간에 한 번까지) 동기화하고 15초까지 기다려 결과를 표준 오류 "== 자동 받기 ==" 아래에 낸다(autoPull).
 //                                               with 도 없는 항목이면 같게. 거른 목록에 찾는 항목이 이미 있으면 기다리지 않고 뒤에서 동기화한다
@@ -57,9 +59,15 @@ async function cmdList(args) {
   let site = '';
   let match = '';
   let any = false;
+  let query = '';
+  let top = 10;
   for (let i = 0; i < args.length; i++) {
     if (args[i] === '--any') {
       any = true;
+    } else if (args[i] === '--query' && i + 1 < args.length) {
+      query = args[++i];
+    } else if (args[i] === '--top' && i + 1 < args.length && /^[1-9][0-9]*$/.test(args[i + 1])) {
+      top = Number(args[++i]);
     } else if ((args[i] === '--site' || args[i] === '--match') && i + 1 < args.length) {
       if (args[i] === '--site') {
         site = args[++i];
@@ -69,13 +77,16 @@ async function cmdList(args) {
     } else if (!args[i].startsWith('-') && !match) {
       match = args[i];
     } else {
-      out('사용: keyring.js list [--site 주소] [--match 단어] [--any]');
+      out('사용: keyring.js list [--query 요청 [--top N]] [--site 주소] [--match 단어] [--any]');
       return 2;
     }
   }
   const notice = process.env.KS_NOTICE !== '0';
-  const filtered = Boolean(site || match);
-  const read = () => openStore().list().filter((r) => !r.name.startsWith('KS_') && C.listMatches(r, site, match, any));
+  const filtered = Boolean(site || match || query);
+  const read = () => {
+    const all = openStore().list().filter((r) => !r.name.startsWith('KS_'));
+    return query ? rankRows(all, query, site, match, any, top) : all.filter((r) => C.listMatches(r, site, match, any));
+  };
   let pulled = 0;
   let rows;
   if (!filtered) {
@@ -104,7 +115,22 @@ async function cmdList(args) {
     C.expiryNotes(rows).forEach(err);
   }
   rows.forEach((r) => out([r.name, r.user, r.site, r.memo].join('\t')));
-  return (site || match) && !rows.length ? 1 : 0;
+  return filtered && !rows.length ? 1 : 0;
+}
+
+/**
+ * 순위 검색(macOS kc.js rankNames 와 같음). --match 로 거르고, --site 는 거르기(any 면 웹사이트가 맞는 항목을 앞에). 점수 순으로 최대 top 개
+ * @return {Object[]}
+ */
+function rankRows(all, query, site, match, any, top) {
+  const items = all.filter((r) => C.listMatches(r, any ? '' : site, match));
+  const ranked = require('../search.js').ksSearchRank(items, query).map((x) => x.item);
+  let rows = ranked;
+  if (any && site) {
+    const bySite = (r) => C.listMatches(r, site, '');
+    rows = ranked.filter(bySite).concat(items.filter((r) => bySite(r) && !ranked.includes(r)), ranked.filter((r) => !bySite(r)));
+  }
+  return rows.slice(0, top);
 }
 
 function cmdGet(args) {

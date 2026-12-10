@@ -14,6 +14,9 @@
 //                                                    --match: 이름 · 사용자 이름 · 웹사이트 · 메모에 든 글자(대소문자 무시). 맞는 항목이 없으면 종료 코드 1
 //                                                    (list 단어 = list --match 단어. 만료 알림은 거른 항목만)
 //                                                    --any: 웹사이트나 글자 중 하나만 맞아도 됨(한 번에 찾기)
+//   osascript -l JavaScript kc.js list --query "자연어 요청" [--top N] [--site 주소] [--match 단어] [--any]
+//                                                    순위 검색(search.js, BM25). 이름 · 사용자 이름 · 웹사이트 · 메모의 단어(한글은 두 글자씩)가 많이 맞는 순서로
+//                                                    최대 N개(기본 10). --site · --match 는 거르기, --any 와 --site 를 함께 주면 웹사이트가 맞는 항목을 앞에 둔다
 //   osascript -l JavaScript kc.js get NAME FIELD     한 항목의 속성 하나 출력 (FIELD: user | site | memo). 항목이 없으면 종료 코드 44
 //   osascript -l JavaScript kc.js svc NAME           그 항목이 실제로 저장된 서비스 이름(keyring/NAME, 없으면 예전 접두어). 없으면 종료 코드 44
 //   osascript -l JavaScript kc.js legacy             아직 예전 접두어로만 있는 항목. 이름 · 서비스 이름을 탭으로 구분(옮길 대상)
@@ -138,6 +141,41 @@ function listMatches(it, site, match, any) {
     }
   }
   return true;
+}
+
+/** 이 스크립트가 있는 폴더 */
+function selfDir() {
+  const path = ObjC.deepUnwrap($.NSProcessInfo.processInfo.arguments).find((x) => /(^|\/)kc\.js$/.test(x)) || '';
+  return path.replace(/\/?kc\.js$/, '') || '.';
+}
+
+/**
+ * 순위 검색(search.js 의 ksSearchRank). 처음 쓸 때 불러온다
+ * @return {function(Array, string): Array<{item: Object, score: number}>}
+ */
+function searchRank() {
+  const src = $.NSString.stringWithContentsOfFileEncodingError(`${selfDir()}/search.js`, $.NSUTF8StringEncoding, null);
+  if (src.isNil()) {
+    throw new Error('search.js 를 찾지 못했습니다');
+  }
+  return (0, eval)(`(function () {${src.js}\nreturn ksSearchRank;\n})()`);
+}
+
+/**
+ * 순위 검색으로 고른 이름(점수 순). --match 로 거르고, --site 는 거르기(any 면 웹사이트가 맞는 항목을 앞에)
+ * @param {Object} rows 이름 -> 속성
+ * @return {string[]}
+ */
+function rankNames(rows, query, site, match, any, top) {
+  const items = Object.keys(rows).sort().map((n) => Object.assign({ name: n }, rows[n])).filter((it) => listMatches(it, any ? '' : site, match));
+  const ranked = searchRank()(items, query).map((r) => r.item.name);
+  let names = ranked;
+  if (any && site) {
+    const bySite = new Set(items.filter((it) => listMatches(it, site, '')).map((it) => it.name));
+    names = ranked.filter((n) => bySite.has(n)).concat(items.map((it) => it.name).filter((n) => bySite.has(n) && !ranked.includes(n)),
+      ranked.filter((n) => !bySite.has(n)));
+  }
+  return names.slice(0, top);
 }
 
 /**
@@ -275,14 +313,20 @@ function readRows() {
  * @return {string} 출력할 문자열
  */
 function main(argv) {
-  const usage = '사용: kc.js list [--site 주소] [--match 단어] [--any] | kc.js get NAME user|site|memo | kc.js svc NAME | kc.js legacy';
+  const usage = '사용: kc.js list [--query 요청 [--top N]] [--site 주소] [--match 단어] [--any] | kc.js get NAME user|site|memo | kc.js svc NAME | kc.js legacy';
   if (argv[0] === 'list' || argv[0] === 'legacy') {
     let site = '';
     let match = '';
     let any = false;
+    let query = '';
+    let top = 10;
     for (let i = 1; argv[0] === 'list' && i < argv.length; i++) {
       if (argv[i] === '--any') {
         any = true;
+      } else if (argv[i] === '--query' && i + 1 < argv.length) {
+        query = argv[++i];
+      } else if (argv[i] === '--top' && i + 1 < argv.length && /^[1-9][0-9]*$/.test(argv[i + 1])) {
+        top = Number(argv[++i]);
       } else if ((argv[i] === '--site' || argv[i] === '--match') && i + 1 < argv.length) {
         if (argv[i] === '--site') {
           site = argv[++i];
@@ -296,14 +340,15 @@ function main(argv) {
         $.exit(2);
       }
     }
-    const filtered = Boolean(site || match);
+    const filtered = Boolean(site || match || query);
     // 자동 받기: 다른 PC 가 올린 항목을 목록 전에 받음. 거른 목록은 이 PC 에서 먼저 찾는다
     let pulled = argv[0] === 'list' && !filtered ? pull('list') : 0;
     let rows = readRows();
     if (argv[0] === 'legacy') {
       return Object.keys(rows).filter((n) => rows[n].prefix !== PREFIX).sort().map((n) => `${n}\t${rows[n].prefix}${n}`).join('\n');
     }
-    const filter = () => Object.keys(rows).sort().filter((n) => listMatches(Object.assign({ name: n }, rows[n]), site, match, any));
+    const filter = () => (query ? rankNames(rows, query, site, match, any, top)
+      : Object.keys(rows).sort().filter((n) => listMatches(Object.assign({ name: n }, rows[n]), site, match, any)));
     let names = filter();
     if (filtered && names.length) {
       // 찾는 항목이 있으면 받기(하루 주기)를 기다리지 않고 뒤에서 돌림
@@ -320,7 +365,7 @@ function main(argv) {
     if (!noticeOff()) {
       expiryNotes(names.map((n) => ({ name: n, memo: rows[n].memo }))).forEach((l) => console.log(l));
     }
-    if ((site || match) && !names.length) {
+    if (filtered && !names.length) {
       $.exit(1);
     }
     return names.map((n) => rows[n].line).join('\n');

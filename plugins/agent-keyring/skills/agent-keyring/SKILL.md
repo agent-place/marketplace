@@ -77,8 +77,16 @@ $PS $D/windows/kc.ps1 list                   # Windows
 osascript -l JavaScript $D/kc.js list --site jira.example.com --match jira --any   # 한 번에 찾기(macOS)
 $PS $D/windows/kc.ps1 list -Site jira.example.com -Match jira -Any                # 한 번에 찾기(Windows)
 node $D/linux/keyring.js list --site jira.example.com --match jira --any          # 한 번에 찾기(리눅스)
+osascript -l JavaScript $D/kc.js list --query "사내 젠킨스 jenkins 배포 계정"     # 순위 검색(macOS)
+$PS $D/windows/kc.ps1 list -Query "사내 젠킨스 jenkins 배포 계정"                  # 순위 검색(Windows)
+node $D/linux/keyring.js list --query "사내 젠킨스 jenkins 배포 계정"              # 순위 검색(리눅스)
 ```
 - 항목을 고를 때는 거른 목록부터 본다(작업과 무관한 항목 정보를 대화에 들이지 않기 위해)
+- **주소나 정확한 이름을 모르고 사용자 요청이 문장일 때**는 `--query`(Windows `-Query`)에 요청의 핵심 단어를 넘긴다.
+  이름 · 사용자 이름 · 웹사이트 · 메모와 많이 맞는 순서로 최대 10개(`--top N`, Windows `-Top N`)가 나온다. 첫 줄부터 확인한다
+  - 영문은 단어 단위, 한글은 두 글자씩 비교한다. 영문 세 글자 이상은 앞부분만 맞아도 된다(`jenk` → `jenkins`)
+  - 한글 음차와 영문 이름은 서로 맞지 않는다("지라"와 `JIRA`). 서비스 이름은 한글과 영문을 함께 넣는다(예: `"지라 jira 토큰"`)
+  - `--site` · `--match` 와 함께 주면 그 조건으로 거른 뒤 순위를 매긴다. `--site` 에 `--any` 를 더하면 웹사이트가 맞는 항목을 앞에 둔다
 - **목록은 한 번만 부른다.** 대상 주소(`--site`, 호스트 · 하위 도메인)와 서비스 이름(`--match`, 이름 · 사용자 이름 · 웹사이트 · 메모에 든 글자)을
   함께 주고 `--any`(Windows `-Any`)를 붙인다. 둘 중 하나만 맞아도 나온다. 웹사이트 칸이 빈 항목도 `--match` 로 찾힌다.
   주소와 이름을 나눠 두 번 부르지 않는다(부를 때마다 셸 시작 · 자동 받기 비용이 듦). 하나만 알면 그것만 준다
