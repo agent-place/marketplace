@@ -264,7 +264,10 @@ class FileStore {
   }
 }
 
-/** 쓸 저장소. 설정 파일에 적힌 것, 없으면 Secret Service 가 되면 secret, 아니면 file 로 정해 적어 둔다 */
+/**
+ * 쓸 저장소(작업 저장소). 설정 파일에 적힌 것, 없으면 Secret Service 가 되면 secret, 아니면 file 로 정해 적어 둔다.
+ * Bitwarden 은 이 저장소와 양방향으로 동기화한다(lib/bitwarden.js sync)
+ */
 function openStore() {
   let kind = process.env.KS_STORE || '';
   if (!kind) {

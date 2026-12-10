@@ -1,4 +1,4 @@
-// 키체인 저장용 입력창. 암호 앱의 새 암호 창처럼 제목 · 사용자 이름 · 암호 · 웹사이트 · 메모를 한 창에서 받는다.
+// 저장 입력창(Bitwarden). 암호 앱의 새 암호 창처럼 제목 · 사용자 이름 · 암호 · 웹사이트 · 메모를 한 창에서 받는다.
 // 사용: osascript -l JavaScript prompt.js [제목] [사용자 이름] [웹사이트] [메모]
 // 저장을 누르면 stdout 에 제목 · 사용자 이름 · 웹사이트 · 메모 · 암호를 한 줄씩 쓰고 종료 코드 0.
 // 암호를 마지막 줄에 두어 앞 칸에 무엇이 들어가도 암호 줄 위치가 바뀌지 않게 함. 취소하면 출력 없이 종료 코드 1
@@ -121,7 +121,7 @@ function run(argv) {
  */
 function ask(app, controller, setupResponse, values, info) {
   const alert = $.NSAlert.alloc.init;
-  alert.messageText = '키체인 저장';
+  alert.messageText = 'Bitwarden 에 저장';
   alert.informativeText = info;
   alert.addButtonWithTitle('저장');
   alert.addButtonWithTitle('취소');
@@ -148,7 +148,7 @@ function ask(app, controller, setupResponse, values, info) {
     ? $.NSButton.buttonWithImageTargetAction(gear, controller, 'openSetup:')
     : $.NSButton.buttonWithTitleTargetAction('셋업', controller, 'openSetup:');
   setupButton.bezelStyle = $.NSBezelStyleRecessed;
-  setupButton.toolTip = '셋업 (동기화 방식)';
+  setupButton.toolTip = 'Bitwarden 셋업 (서버 · API 키 · 잠금 해제)';
   setupButton.frame = $.NSMakeRect(labelWidth + inputWidth - 30, row * fields.length + 2, 28, 24);
   view.addSubview(setupButton);
 

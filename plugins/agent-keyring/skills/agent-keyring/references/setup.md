@@ -1,56 +1,55 @@
-# 셋업 · GitHub 로그인
+# Bitwarden 셋업
 
 `$D` 는 스킬 폴더의 `scripts/`, `$PS` 는 `powershell.exe -NoProfile -ExecutionPolicy Bypass -File` 이다(SKILL.md 첫머리). 비밀 값은 출력 · 기록하지 않는다.
 
-## 셋업
-"셋업해줘", "동기화 설정" 같은 요청에 셋업 창을 띄운다. 창이 받는 비밀 값은 git 동기화 토큰뿐이고(가린 입력칸), 대화로는 받지 않는다. timeout 을 넉넉히(300000) 준다.
-```bash
-$D/settings.sh                       # macOS
-$PS $D/windows/settings.ps1          # Windows
-```
-- 저장 입력창 상단 오른쪽의 톱니바퀴 버튼으로도 셋업 창에 들어간다. 셋업을 마치면 입력하던 제목 · 사용자 이름 · 웹사이트 · 메모로 입력창이 다시 열리고, 암호는 다시 입력한다
-- 셸 연동은 2.2.0 에서 없어졌다. 셋업은 `~/.zshrc` · PowerShell 프로필을 고치지 않는다
-    - 2.1.x 이하가 넣은 셸 연동 코드가 남아 있으면 출력에 파일 · 줄이 나온다. `references/maintenance.md` 의 "예전 셸 로드 줄 정리" 대로 사용자에게 물어 지운다
-- 동기화 방식: 사용 안 함 · 비공개 git · 폴더 동기화. 고른 방식에 맞는 입력칸만 보인다
-    - git: 저장소 · 브랜치 · git 인증 방식 두 가지
-        - GitHub 로그인(처음 설치 기본값): 브라우저에서 승인하는 OAuth. 고르면 GitHub 계정 행(로그인 상태 · 로그인 버튼)이 나온다.
-          로그인 버튼이나 저장으로 로그인을 진행한다(gh 가 없으면 자동 설치 → 터미널 창에서 `gh auth login --web`).
-          이 PC 에 로그인된 gh 계정은 쓰지 않고, 창에서 로그인한 계정의 토큰만 `keyring/KS_GH_TOKEN`(내부 항목)에 둔다. 로그인돼 있으면 버튼이 "다시 로그인"(계정 바꾸기)
-          GitHub 만 되고, 저장소 주소는 `https://` 만 쓴다(`references/setup.md` 의 "GitHub 로그인")
-        - 토큰 입력: 사용자 이름(비우면 `oauth2`) · 액세스 토큰을 창에 넣는다. GitHub · GitLab · 사내 git 등 어느 git 호스트든 된다.
-          토큰은 이 PC 의 `keyring/KS_GIT_TOKEN`(내부 항목. 동기화 · 환경 변수 대상 아님)에 저장되고, 저장돼 있으면 칸을 비워 둬도 그대로 쓴다.
-          PC 마다 한 번 넣는다. 그 저장소 하나에 읽기 · 쓰기만 주는 토큰(GitHub fine-grained token · GitLab project access token)을 권한다
-        - 예전 설정의 "keyring/ 항목의 토큰" · "이 PC 의 git 설정" 은 창에서 "토큰 입력" 으로 보이고, 토큰을 새로 넣지 않으면 그대로 동작한다
-- 창의 버튼: 왼쪽부터 동기화 · 저장 · 취소. 동기화를 켠 채 저장해도 "동기화" 와 같이 저장한 뒤 바로 동기화하고 그 결과까지 출력한다
-  (`references/sync.md` 의 "동기화"의 출력 규칙을 따른다. 새 PC 면 `동기화 승인 대기` 끝 안내로 끝남). timeout 을 넉넉히(400000) 준다
-    - 폴더 동기화: 구글 드라이브 · iCloud Drive 데스크톱 앱이 만든 로컬 폴더. 감지한 폴더가 목록에 나오고 직접 입력도 된다. 예전 설정 값 `gdrive` · `icloud` 는 폴더 동기화로 읽는다
-- 자동 동기화: 저장 · 이름 변경 · 삭제할 때 자동으로 올릴지 (동기화를 켰을 때만 보인다)
-- age(동기화) · gh(GitHub 로그인)는 필요할 때 자동으로 설치한다: macOS `brew install age` · `brew install gh`(Homebrew 필요),
-  Windows `winget install FiloSottile.age` · `winget install GitHub.cli`. 설치에 1~2분 걸릴 수 있으니 timeout 을 넉넉히 준다
-  - 설치가 안 되면(Homebrew · winget 없음 등) 출력의 "실패:" · 안내대로 사용자에게 알린다
-- 동기화를 켜면 이 PC 의 age 키를 만든다. 비밀 키는 `keyring/KS_AGE_KEY`, 공개 키는 설정 파일에 둔다.
-  동기화(자동 동기화 포함)도 키가 없거나 예전 형식이면 같은 방법으로 새 키를 만든 뒤 진행한다(셋업을 다시 열지 않아도 됨)
-  - 양자 내성 키(`AGE-SECRET-KEY-PQ-1…` · `age1pq1…`, age 1.3 이상)만 쓴다. age 가 낮으면 업그레이드하고, 예전 형식(X25519) 키는 새 키로 바꾼다
-  - 동기화 출력의 "예전 형식(X25519)" 줄은 사용자에게 그대로 알린다. 예전 형식 동기화 파일은 동기화가 버리고 다시 만든다(`references/sync.md`). 그 밖의 원격 데이터는 사용자 확인 없이 지우지 않는다
-- 설정 파일(비밀 없음): macOS `~/.config/agent-keyring/config.json`, Windows `%APPDATA%\agent-keyring\config.json`
-- `KS_` 로 시작하는 이름은 스킬 내부용이다. 환경 변수 · 동기화 대상이 아니고, 사용자 항목 이름으로 쓰지 않는다
+Bitwarden 연결은 선택이다. 연결하지 않으면 키링은 OS 저장소만 쓰고 동기화하지 않는다.
+연결하면 OS 저장소와 Bitwarden 금고의 `keyring` 폴더를 양방향으로 맞춘다(`references/sync.md`). 무료 계정 · 유료 계정 · 자체 호스팅(Vaultwarden 등) 모두 쓸 수 있다.
 
-## GitHub 로그인 (git 동기화 인증 방식 gh)
-셋업 창의 로그인 버튼 · 저장이 실행한다. "GitHub 로그인해줘", 동기화가 "GitHub 로그인 필요" 로 멈췄을 때도 실행한다. timeout 을 넉넉히(400000) 준다.
+## 셋업 창
+"셋업해줘", "Bitwarden 연결해줘", "동기화 설정" 같은 요청에 셋업 창을 띄운다. 창이 받는 값은 대화로 받지 않는다. timeout 을 넉넉히(300000) 준다.
 ```bash
-$D/gh-login.sh --check                          # macOS: 확인만
-$D/gh-login.sh                                  # macOS: 로그인돼 있지 않으면 터미널 창에서 로그인
-$D/gh-login.sh --relogin                        # macOS: 다른 계정으로 새로 로그인
-$PS $D/windows/gh-login.ps1 -Check              # Windows: 확인만
-$PS $D/windows/gh-login.ps1                     # Windows: 로그인돼 있지 않으면 PowerShell 창에서 로그인
-$PS $D/windows/gh-login.ps1 -Relogin            # Windows: 다른 계정으로 새로 로그인
+osascript -l JavaScript $D/bw.js setup           # macOS
+$PS $D/windows/kc.ps1 setup                      # Windows
+node $D/linux/keyring.js setup                   # 리눅스 (터미널 화면 입력창, references/linux.md)
 ```
-- 이 PC 에 로그인된 gh 계정은 쓰지도 바꾸지도 않는다. agent-keyring 전용 gh 설정 폴더(설정 폴더의 `gh-login`)에서 로그인하고,
-  받은 토큰을 `keyring/KS_GH_TOKEN`(사용자 이름 = GitHub 계정, 웹사이트 = `https://<호스트>`)으로 옮긴 뒤 그 폴더를 지운다. 스킬은 토큰을 출력하지 않는다
-- gh(GitHub CLI)는 로그인할 때만 쓴다. 없으면 설치한다: macOS `brew install gh`, Windows `winget install GitHub.cli`
-- 로그인돼 있지 않으면 새 터미널(PowerShell) 창에서 `gh auth login --web` 을 실행하고 로그인될 때까지(기본 5분) 기다린다.
-  실행 전에 사용자에게 "새 창에서 Enter 로 브라우저를 열고, 창에 나온 일회용 코드를 입력해 승인" 하라고 알린다. 로그인하면 창은 닫힌다
-- 출력 마지막 줄: `gh=ok user=<계정>` · `gh=login-needed`(확인만에서 로그인 안 됨) · `gh=missing`(gh 없음 · 설치 실패) · `gh=timeout` · `gh=failed`(창을 열지 못함, 출력의 명령을 사용자가 직접 실행)
-- 동기화 때 git 이 요청하면 `git-cred.sh` · `git-cred.ps1` 이 `keyring/KS_GH_TOKEN` 을 꺼내 준다. 동기화에는 gh 가 필요 없다
-- 로그인 토큰은 계정의 모든 저장소에 접근할 수 있다(`repo` 권한). 동기화 저장소 하나로 좁히려면 셋업에서 "토큰 입력" 을 고르고 그 저장소만 허용한 fine-grained 토큰을 넣게 안내한다
-- 동기화 · 자동 동기화는 로그인 창을 띄우지 않는다. 로그인하지 않았거나 저장소 호스트가 다르면 "GitHub 로그인 필요" 로 멈춘다
+- 저장 입력창 상단 오른쪽의 톱니바퀴 버튼으로도 셋업 창에 들어간다
+- 창의 칸
+  - 서버 주소: 기본 `https://vault.bitwarden.com`. 유럽 서버는 `https://vault.bitwarden.eu`, 자체 호스팅은 그 주소(`https://` 만)
+  - client_id · client_secret: Bitwarden 웹 금고의 설정 > 보안 > 키 > API 키 보기에서 받는 개인 API 키. macOS 창은 그 화면 링크를 보여 준다. 다른 OS 는 사용자에게 그 경로를 안내한다
+  - 마스터 암호: 사용자 키를 풀 때만 쓰고 저장하지 않는다
+- 저장하면 잠금을 풀고 금고를 받은 뒤 폴더 선택 창으로 이어진다. 그 다음 "동기화해줘" 와 같이 `references/sync.md` 의 동기화를 실행해 처음 동기화를 마친다
+- 결과 줄 `잠금 해제했습니다: <계정> (keyring 폴더 항목 N개)` 를 사용자에게 알린다
+- "마스터 암호가 맞지 않습니다"(종료 코드 5), "Bitwarden 로그인에 실패했습니다"(API 키 오류)는 그대로 알리고 창을 다시 띄운다
+- 셋업 창의 "연결 해지" 버튼은 이 PC 의 연결만 끊는다(`references/sync.md` 의 "상태 · 폴더 · 연결 해지")
+
+## 폴더 선택
+셋업에 이어 뜨고, "동기화할 폴더 바꿔줘" 요청에도 띄운다.
+```bash
+osascript -l JavaScript $D/bw.js folders         # macOS
+$PS $D/windows/kc.ps1 folders                    # Windows
+node $D/linux/keyring.js bitwarden folders       # 리눅스
+```
+- `keyring` 폴더는 늘 동기화한다(읽기 · 쓰기). 고른 다른 폴더는 읽기 전용 사본이다(`references/sync.md` 의 "다른 폴더")
+- 고른 폴더는 설정 파일의 `bitwarden.extraFolders` 에 적힌다. 바꾼 뒤 동기화하면 반영된다
+
+## 저장하는 값과 위치
+| 값 | 위치 |
+|---|---|
+| 개인 API 키 | OS 저장소 `keyring/KS_BW_API` (사용자 이름 = client_id, 암호 = client_secret) |
+| 사용자 키(마스터 암호로 푼 금고 키) | OS 저장소 `keyring/KS_BW_KEY` |
+| 접근 토큰(만료 전까지) | OS 저장소 `keyring/KS_BW_TOKEN` |
+| 서버 주소 · 기기 ID · 고른 폴더 | 설정 파일 `bitwarden` 부분 |
+| 금고 사본(암호문 그대로) · 동기화 기준(ID · 수정 시각 · 값 해시) | 설정 폴더 `bitwarden/vault.json` · `base.json` |
+
+- 마스터 암호는 저장하지 않는다. 마스터 암호를 바꿔도 사용자 키는 같으므로 다시 잠금을 풀 필요가 없다
+  - 계정 암호화 키를 교체(Rotate)하면 다음 동기화가 "저장된 사용자 키로 금고를 풀지 못했습니다"(종료 코드 4)로 멈춘다. 셋업 창에서 다시 잠금을 푼다
+  - API 키를 교체하면 "Bitwarden 로그인에 실패했습니다" 로 멈춘다. 셋업 창에 새 API 키를 넣는다
+- `KS_` 로 시작하는 이름은 스킬 내부용이다. 목록 · 환경 변수 · 동기화 대상이 아니고, 사용자 항목 이름으로 쓰지 않는다
+- 설정 파일(비밀 없음): macOS · 리눅스 `~/.config/agent-keyring/config.json`, Windows `%APPDATA%\agent-keyring\config.json`
+
+## 지원 범위
+- 공식 `bw` CLI 와 노드를 쓰지 않는다. macOS 는 JXA(CommonCrypto · URLSession), Windows 는 PowerShell 과 처음 실행 때 컴파일해 두는 `ks.cs`, 리눅스는 node 로 직접 통신한다
+- 암호화: Bitwarden 의 예전 형식(AES-256-CBC + HMAC-SHA256)과 v2 형식(COSE, XAES-256-GCM)을 모두 읽고 쓴다
+- KDF: PBKDF2-SHA256 · Argon2id. Argon2id 잠금 해제는 수 초 걸린다(macOS 약 2.5초, 실측)
+- 개인 금고만 다룬다. 조직(Organization) 항목은 동기화하지 않는다
+- 셋업 · 동기화에는 네트워크가 필요하다. 목록 · 저장 · 사용은 오프라인에서도 OS 저장소로 된다

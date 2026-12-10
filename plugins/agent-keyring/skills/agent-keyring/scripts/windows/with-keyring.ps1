@@ -21,12 +21,12 @@ try {
     [void](Resolve-KsNames $names)
 } catch {
     [Console]::Error.WriteLine($_.Exception.Message)
-    exit 44
+    exit (Get-KsErrorCode $_)
 }
 try {
     Invoke-WithKeyring $names { & $command @rest }
 } catch {
     [Console]::Error.WriteLine($_.Exception.Message)
-    exit 44
+    exit (Get-KsErrorCode $_)
 }
 exit $LASTEXITCODE

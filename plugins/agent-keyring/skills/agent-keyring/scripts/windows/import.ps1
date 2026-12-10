@@ -290,7 +290,7 @@ foreach ($s in $sel) {
     if ([Text.Encoding]::UTF8.GetByteCount($site) -gt 256) { $site = '' }
     $user = if ($c.User) { $c.User } else { $env:USERNAME }
     try {
-        Save-KsItem $nm $user $c.Value $site $c.Memo
+        [void](Save-KsItem $nm $user $c.Value $site $c.Memo)
         if (-not (Get-KsItem $nm)) { throw '저장을 확인하지 못함' }
     } catch {
         "실패: $n $($_.Exception.Message) (원본 유지)"; $failed = 1; continue

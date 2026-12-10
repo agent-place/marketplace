@@ -29,7 +29,7 @@ async function saveScreen(req, store, term) {
     buttons: [
       {
         label: '저장',
-        action: () => {
+        action: async () => {
           let title = f('title').value.trim().replace(/^(env|aisecrets)\//, 'keyring/');
           if (!/^keyring\//.test(title) && /^[A-Za-z0-9_]+$/.test(title)) {
             title = `keyring/${title}`;
@@ -65,10 +65,91 @@ async function saveScreen(req, store, term) {
           if (err) {
             return { message: [{ text: err, style: 'err' }], focus: !item.user ? 'user' : !item.pw ? 'pw' : undefined };
           }
-          store.save(name, item);
+          try {
+            store.save(name, item);
+          } catch (e) {
+            return { message: [{ text: e.message, style: 'err' }] };
+          }
           return { done: { status: 'saved', title, user: item.user, site: item.site, memo: item.memo, pwLength: Array.from(pw).length } };
         },
       },
+      { label: '취소', action: () => ({ done: { status: 'cancel' } }) },
+    ],
+  }, term);
+  return result || { status: 'cancel' };
+}
+
+/**
+ * Bitwarden 셋업 입력창: 서버 주소 · API 키 · 마스터 암호로 잠금을 푼다.
+ * 값은 이 창 안에서만 쓴다(API 키는 바탕 저장소, 마스터 암호는 버림). 끝나면 {status: 'saved', message}, 취소하면 {status: 'cancel'}
+ */
+async function bitwardenScreen(req, store, term) {
+  const bw = require('./bitwarden');
+  const base = store;
+  const old = base.get('KS_BW_API', false);
+  const fields = [
+    new Field({ key: 'server', label: '서버 주소', value: req.server || 'https://vault.bitwarden.com' }),
+    new Field({ key: 'id', label: 'client_id', value: req.clientId || '', placeholder: 'user.xxxxxxxx-...' }),
+    new Field({ key: 'secret', label: 'client_secret', secret: true, placeholder: old ? '비워 두면 저장된 값 사용' : '붙여 넣기 가능 (화면에는 * 로)' }),
+    new Field({ key: 'pw', label: '마스터 암호', secret: true, placeholder: '저장하지 않음' }),
+  ];
+  const f = (k) => fields.find((x) => x.key === k);
+  let confirmDisconnect = false;
+  const result = await runForm({
+    title: 'agent-keyring  Bitwarden 저장소',
+    items: fields,
+    start: req.clientId ? (old ? 'pw' : 'secret') : 'id',
+    info: [{ text: 'API 키: Bitwarden 웹 금고 > 설정 > 보안 > 키 > API 키 보기. 항목은 금고의 keyring 폴더에서만 읽음. 값은 이 창에서만 쓰고 AI 에게 가지 않음', style: 'dim' }],
+    help: 'Tab 다음 칸  Enter 다음/잠금 해제  Ctrl+S 잠금 해제  Esc 취소',
+    buttons: [
+      {
+        label: '잠금 해제',
+        action: async () => {
+          try {
+            bw.saveSetup(base, f('server').value, f('id').value.trim(), f('secret').value.trim());
+            const message = await bw.unlock(base, f('pw').value);
+            return { done: { status: 'saved', message, next: 'folders' } };
+          } catch (e) {
+            f('pw').value = '';
+            const focus = /client_id/.test(e.message) ? 'id' : /client_secret|API 키/.test(e.message) ? 'secret' : /서버/.test(e.message) ? 'server' : 'pw';
+            return { message: [{ text: e.message, style: 'err' }], focus };
+          }
+        },
+      },
+      { label: '취소', action: () => ({ done: { status: 'cancel' } }) },
+    ].concat(old || req.connected ? [{
+      // 연결 해지: 실수로 누르지 않게 두 번 눌러야 한다
+      label: '연결 해지',
+      action: () => {
+        if (!confirmDisconnect) {
+          confirmDisconnect = true;
+          return { message: [{ text: '이 기기의 API 키 · 사용자 키 · 로컬 사본을 지웁니다(Bitwarden 금고는 그대로). 해지하려면 연결 해지를 한 번 더 누르십시오', style: 'warn' }] };
+        }
+        return { done: { status: 'saved', message: bw.disconnect(base).join('\n'), disconnected: true } };
+      },
+    }] : []),
+  }, term);
+  return result || { status: 'cancel' };
+}
+
+/**
+ * 동기화할 Bitwarden 폴더 선택 창. keyring 폴더는 늘 포함, 다른 폴더는 체크로 고른다(읽기 전용). 끝나면 {status: 'saved', message}
+ */
+async function foldersScreen(req, store, term) {
+  const bw = require('./bitwarden');
+  const base = store;
+  const choices = await bw.folderChoices(base);
+  if (!choices.names.length) {
+    return { status: 'saved', message: `${choices.primary} 폴더 밖의 폴더가 없습니다.` };
+  }
+  const checks = choices.names.map((n, i) => new Check({ key: `f${i}`, label: n, value: choices.selected.includes(n) }));
+  const result = await runForm({
+    title: 'agent-keyring  동기화할 Bitwarden 폴더',
+    items: checks,
+    info: [{ text: `${choices.primary} 폴더는 늘 포함하고 키링으로 저장 · 변경 · 삭제합니다. 다른 폴더는 읽기와 with 에만 쓰고, 이름은 대문자와 _ 로 바꾸며(github.com -> GITHUB_COM) 겹치면 _2, _3 을 붙입니다`, style: 'dim' }],
+    help: 'Space 선택  Tab 다음  Enter 저장  Esc 취소',
+    buttons: [
+      { label: '저장', action: () => ({ done: { status: 'saved', message: bw.applyFolders(choices, choices.names.filter((n, i) => checks[i].value)) } }) },
       { label: '취소', action: () => ({ done: { status: 'cancel' } }) },
     ],
   }, term);
@@ -81,98 +162,4 @@ function expandHome(p) {
   return s === '~' ? home() : s.startsWith('~/') ? path.join(home(), s.slice(2)) : s;
 }
 
-/**
- * 셋업 입력창. 저장하면 설정 파일을 쓰고(토큰은 저장소 keyring/KS_GIT_TOKEN) {status: 'saved', tokenNote} 를 돌려준다
- */
-async function setupScreen(req, store, term) {
-  const c = readConfig();
-  const sync = c.sync || {};
-  const git = sync.git || {};
-  const tokenItem = store.get('KS_GIT_TOKEN', false);
-  const method = new Choice({
-    key: 'method', label: '동기화 방식', value: ['git', 'folder'].includes(sync.method) ? sync.method : 'none',
-    options: [{ value: 'none', label: '사용 안 함' }, { value: 'git', label: '비공개 git' }, { value: 'folder', label: '폴더' }],
-  });
-  const isGit = () => method.value === 'git';
-  const auth = new Choice({
-    key: 'auth', label: '인증', value: git.auth === 'token' ? 'token' : 'gh', show: isGit,
-    options: [{ value: 'gh', label: 'GitHub 로그인' }, { value: 'token', label: '토큰 입력' }],
-  });
-  const isToken = () => isGit() && auth.value === 'token';
-  const items = [
-    method,
-    new Field({ key: 'url', label: '저장소 주소', value: git.url || '', show: isGit, placeholder: 'https://github.com/<계정>/<저장소>.git' }),
-    new Field({ key: 'branch', label: '브랜치', value: git.branch || 'main', show: isGit }),
-    auth,
-    new Field({ key: 'tokenUser', label: '토큰 사용자 이름', value: tokenItem ? tokenItem.user : '', show: isToken, placeholder: '저장소 계정 (GitHub 는 아무 값)' }),
-    new Field({ key: 'token', label: '토큰', secret: true, show: isToken, placeholder: tokenItem ? '저장됨 (비우면 그대로)' : '저장소 읽기, 쓰기 권한의 액세스 토큰' }),
-    new Field({ key: 'folder', label: '동기화 폴더', value: sync.folder || '', show: () => method.value === 'folder', placeholder: '예: ~/Sync/agent-keyring (Syncthing, rclone 등)' }),
-    new Check({ key: 'autoPush', label: '자동 동기화', text: '저장, 이름 변경, 삭제할 때 자동으로 맞춤', value: sync.autoPush !== false, show: () => method.value !== 'none' }),
-  ];
-  const v = (k) => items.find((x) => x.key === k).value;
-  const info = [{ text: `저장소: ${describeStore(store)}`, style: 'dim' }];
-  if (!req.hasAge) {
-    info.push({ text: '동기화에는 age 1.3 이상이 필요함 (Termux: pkg install age, 그 밖: github.com/FiloSottile/age/releases)', style: 'warn' });
-  }
-  const result = await runForm({
-    title: 'agent-keyring  셋업',
-    items,
-    start: 'method',
-    info,
-    help: 'Tab 다음 칸  좌우/Space 고르기  Ctrl+S 저장  Esc 취소',
-    buttons: [
-      {
-        label: '저장',
-        action: () => {
-          const m = method.value;
-          const url = v('url').trim();
-          const folder = expandHome(v('folder'));
-          if (m === 'git' && !url) {
-            return { message: [{ text: 'git 저장소 주소를 입력', style: 'err' }], focus: 'url' };
-          }
-          if (m === 'git' && auth.value === 'gh' && !/^https:\/\//.test(url)) {
-            return { message: [{ text: 'GitHub 로그인 방식은 https 주소만 씀 (https://github.com/<계정>/<저장소>.git)', style: 'err' }], focus: 'url' };
-          }
-          if (m === 'folder' && !folder) {
-            return { message: [{ text: '동기화 폴더를 입력', style: 'err' }], focus: 'folder' };
-          }
-          let tokenNote = '';
-          if (m === 'git' && auth.value === 'token') {
-            const token = v('token');
-            const tokenUser = v('tokenUser').trim() || 'oauth2';
-            const site = url.length <= 256 && !/[\r\n]/.test(url) ? url : '';
-            const memo = 'agent-keyring git 동기화 토큰. 환경 변수, 동기화 대상 아님';
-            if (token) {
-              store.save('KS_GIT_TOKEN', { user: tokenUser, pw: token, site, memo });
-              tokenNote = '새 토큰 저장함';
-            } else if (tokenItem) {
-              if (tokenItem.user !== tokenUser) {
-                const old = store.get('KS_GIT_TOKEN', true);
-                store.save('KS_GIT_TOKEN', { user: tokenUser, pw: old.pw, site, memo });
-                tokenNote = '저장된 토큰 사용, 사용자 이름 바꿈';
-              } else {
-                tokenNote = '저장된 토큰 사용';
-              }
-            } else {
-              return { message: [{ text: '토큰을 입력 (저장소 읽기, 쓰기 권한의 액세스 토큰)', style: 'err' }], focus: 'token' };
-            }
-          }
-          const next = readConfig();
-          next.version = 1;
-          next.sync = {
-            method: m,
-            git: { url, branch: v('branch').trim() || 'main', auth: auth.value, credential: '' },
-            folder,
-            autoPush: v('autoPush'),
-          };
-          writeConfig(next);
-          return { done: { status: 'saved', tokenNote } };
-        },
-      },
-      { label: '취소', action: () => ({ done: { status: 'cancel' } }) },
-    ],
-  }, term);
-  return result || { status: 'cancel' };
-}
-
-module.exports = { saveScreen, setupScreen, expandHome };
+module.exports = { saveScreen, bitwardenScreen, foldersScreen, expandHome };

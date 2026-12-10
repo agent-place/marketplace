@@ -14,7 +14,7 @@ dry=false
 
 # 한 서비스의 속성 하나 (acct · gena · icmt). 없으면 빈 문자열
 attr() {
-  security find-generic-password -a "$1" -s "$2" 2>/dev/null | osascript -l JavaScript -e '
+  security find-generic-password -a "$1" -s "$2" ${KS_KEYCHAIN:+"$KS_KEYCHAIN"} 2>/dev/null | osascript -l JavaScript -e '
     function run(a) {
       ObjC.import("Foundation");
       const d = $.NSFileHandle.fileHandleWithStandardInput.readDataToEndOfFile;
@@ -50,13 +50,13 @@ for row in $rows; do
   memo=$(attr "$user" "$old" icmt)
   ks_pw_read "$old" "$user" || { print "건너뜀: $old (암호를 읽지 못함)"; failed=1; continue; }
   pw=$REPLY
-  if security find-generic-password -s "$new" > /dev/null 2>&1; then
+  if security find-generic-password -s "$new" ${KS_KEYCHAIN:+"$KS_KEYCHAIN"} > /dev/null 2>&1; then
     # 이미 있으면 값이 같을 때만 예전 항목을 지움
     nuser=$(ks_acct "$new")
     npw=
     ks_pw_read "$new" "$nuser" && npw=$REPLY
     if [[ $nuser == "$user" && $npw == "$pw" && $(attr "$nuser" "$new" gena) == "$site" && $(attr "$nuser" "$new" icmt) == "$memo" ]]; then
-      security delete-generic-password -a "$user" -s "$old" > /dev/null 2>&1
+      security delete-generic-password -a "$user" -s "$old" ${KS_KEYCHAIN:+"$KS_KEYCHAIN"} > /dev/null 2>&1
       print "정리: $new 가 이미 같은 값이라 $old 만 지움"
     else
       print "건너뜀: $new 가 이미 있고 값이 다름. 둘 중 무엇을 남길지 정한 뒤 다시 실행"; failed=1
@@ -70,7 +70,7 @@ for row in $rows; do
   fi
   # ks_pw_write 는 저장한 값을 다시 읽어 같을 때만 성공
   if ks_pw_write "$new" "$user" "$site" "$memo" "$pw"; then
-    security delete-generic-password -a "$user" -s "$old" > /dev/null 2>&1
+    security delete-generic-password -a "$user" -s "$old" ${KS_KEYCHAIN:+"$KS_KEYCHAIN"} > /dev/null 2>&1
     print "옮김: $old -> $new"
     moved=$((moved + 1))
   else

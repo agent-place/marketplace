@@ -1,6 +1,6 @@
 ---
 name: agent-keyring
-description: 에이전트 키링. 로그인 자동화(터미널 DB 접속 · API 호출 · git, 브라우저 아이디 · 암호 칸, 앱 로그인)에서 그 도구 · 에이전트의 기본 인증(브라우저 암호 관리자 자동 채우기 · 로그인된 세션 · SSO · gh auth · git 자격 증명 · SSH 키 등)이 없거나 실패했을 때, 또는 사용자가 키링을 쓰라고 할 때 아이디 · 암호 · 토큰을 대화에 드러내지 않고 꺼내 쓴다. 또 그 값을 OS 저장소(macOS 키체인 · Windows 자격 증명 관리자 · 리눅스 Secret Service)에 저장 · 조회 · 이름 변경 · 삭제 · PC 간 동기화하고, .env · .netrc 등 평문 파일의 비밀 값을 저장소로 옮길 때. "에이전트 키링", "키링", "키링에 저장해줘", "토큰 저장해줘", "키링 목록", "비밀 값 지워줘", ".env 비밀 값 옮겨줘", 다른 인증 방법으로 로그인이 안 되는 Jira · GitHub · DB · 사내 시스템 작업 포함
+description: 에이전트 키링. 로그인 자동화(터미널 DB 접속 · API 호출 · git, 브라우저 아이디 · 암호 칸, 앱 로그인)에서 그 도구 · 에이전트의 기본 인증(브라우저 암호 관리자 자동 채우기 · 로그인된 세션 · SSO · gh auth · git 자격 증명 · SSH 키 등)이 없거나 실패했을 때, 또는 사용자가 키링을 쓰라고 할 때 아이디 · 암호 · 토큰을 대화에 드러내지 않고 꺼내 쓴다. 또 그 값을 OS 저장소(macOS 키체인 · Windows 자격 증명 관리자 · 리눅스 Secret Service)에 저장 · 조회 · 이름 변경 · 삭제하고 Bitwarden 과 동기화(선택, PC · 폰 간 전달)하고, .env · .netrc 등 평문 파일의 비밀 값을 저장소로 옮길 때. "에이전트 키링", "키링", "키링에 저장해줘", "토큰 저장해줘", "키링 목록", "비밀 값 지워줘", ".env 비밀 값 옮겨줘", 다른 인증 방법으로 로그인이 안 되는 Jira · GitHub · DB · 사내 시스템 작업 포함
 ---
 
 # agent-keyring (에이전트 키링)
@@ -23,7 +23,8 @@ description: 에이전트 키링. 로그인 자동화(터미널 DB 접속 · API
 다른 방법을 쓸지 사용자에게 묻지 않는다. 먼저 시도하고, 안 되면 키링으로 넘어가며 한 줄로 알린다
 (예: "Chrome 암호 관리자에 저장된 값이 없어 키링 항목 JIRA 를 씀"). 키링에도 맞는 항목이 없으면 아래 "필요할 때 저장" 을 따른다.
 
-비밀 값은 OS 저장소에만 저장한다. macOS 는 로그인 키체인의 일반 암호 항목, Windows 는 자격 증명 관리자의 일반 자격 증명이다.
+비밀 값은 OS 저장소에 저장한다. macOS 는 로그인 키체인의 일반 암호 항목, Windows 는 자격 증명 관리자의 일반 자격 증명이다.
+Bitwarden 을 연결하면 같은 항목이 Bitwarden 금고의 `keyring` 폴더에도 암호화된 채로 동기화된다(`references/sync.md`).
 셸 설정 · 파일에 값을 적지 않는다. 셸 시작 때 환경 변수로 올리지도 않는다(2.2.0~).
 비밀 값이 필요한 명령을 실행할 때만, 그 작업에 필요한 항목만 저장소에서 읽어 그 명령 하나에 환경 변수로 넣는다(아래 사용 절). 명령이 끝나면 사라진다.
 
@@ -59,32 +60,40 @@ Windows 의 PowerShell 스크립트는 `powershell.exe -NoProfile -ExecutionPoli
 
 | 요청 · 상황 | 문서 |
 |---|---|
-| "셋업해줘", "동기화 설정", "GitHub 로그인해줘", 동기화가 "GitHub 로그인 필요" 로 멈춤 | `references/setup.md` |
-| "동기화해줘", 새 PC 승인 · 거절 · 승인 취소, 동기화 출력 · 목록 알림에 "동기화 승인 대기" · "동기화 승인 요청" · "동기화하지 못했습니다" | `references/sync.md` |
+| "셋업해줘", "Bitwarden 연결해줘", "동기화 설정", "동기화할 폴더 바꿔줘", 동기화가 "잠금 해제가 필요합니다" · "로그인에 실패했습니다" 로 멈춤 | `references/setup.md` |
+| "동기화해줘", "Bitwarden 연결 해지해줘", 동기화 · 자동 동기화 · 자동 받기 출력, 목록 알림 "Bitwarden 과 동기화하지 못했습니다", 2.x(age · git) 동기화에서 옮기기 | `references/sync.md` |
 | "업데이트 확인해줘" · "스킬 업데이트해줘", 셸 로드 줄 정리, 예전 이름 · 접두어(`aisecrets/` · `env/`) 항목 옮기기 | `references/maintenance.md` |
 | ".env 비밀 값 옮겨줘", "평문 비밀 정리해줘", 작업 중 `.env` · `.netrc` · `.pgpass` · `~/.aws/credentials` · `~/.git-credentials` 에 비밀 값이 평문으로 있는 것을 봄 | `references/import.md` |
 
 - 목록 출력 끝에 `[agent-keyring 알림]` 으로 시작하는 줄이 있으면 하던 작업을 마친 뒤 사용자에게 짧게 전한다. 새 버전 알림이면 설치 방법 대신 "지금 이 세션에서 업데이트할까요?" 라고 묻고, 동의하면 적용 명령을 실행한다. 업데이트는 사용자 동의 없이 적용하지 않는다(`references/maintenance.md`)
-- 동기화 · 셋업 · 승인 출력의 "충돌", "받지 못했습니다", "안전 병합", "실패:", "예전 형식(X25519)" 줄은 사용자에게 그대로 알린다. 새 PC 승인 · 원격 데이터 삭제는 AI 가 스스로 하지 않는다
-- 동기화 출력 끝의 끝 안내(`동기화 승인 대기` · `동기화 승인 요청`)는 그대로 보여 주고, 마지막 줄의 질문을 사용자에게 묻는다(`references/sync.md` 의 "출력과 질문")
-- 설정 파일(비밀 없음): macOS `~/.config/agent-keyring/config.json`, Windows `%APPDATA%\agent-keyring\config.json`. `KS_` 로 시작하는 이름은 스킬 내부용(동기화 · 명령 주입 대상 아님)이다
+- Bitwarden 연결은 선택이다. 연결하지 않으면 OS 저장소만 쓰고, 아래 모든 절이 그대로 동작한다
+- 동기화 출력의 "충돌:", "되돌렸습니다", "다시 올렸습니다", "다시 받았습니다", "실패:" 줄은 사용자에게 그대로 알린다. 연결 해지 · Bitwarden 항목 정리는 AI 가 스스로 하지 않는다
+- 설정 파일(비밀 없음): macOS · 리눅스 `~/.config/agent-keyring/config.json`, Windows `%APPDATA%\agent-keyring\config.json`. `KS_` 로 시작하는 이름은 스킬 내부용(목록 · 동기화 · 명령 주입 대상 아님)이다
 
 ## 목록
 이름 · 사용자 이름 · 웹사이트 · 메모를 탭으로 구분해 보여 준다. 암호는 읽지 않는다.
 ```bash
 osascript -l JavaScript $D/kc.js list        # macOS
 $PS $D/windows/kc.ps1 list                   # Windows
-osascript -l JavaScript $D/kc.js list --site jira.example.com --match jira --any   # 한 번에 찾기(macOS)
-$PS $D/windows/kc.ps1 list -Site jira.example.com -Match jira -Any                # 한 번에 찾기(Windows)
-node $D/linux/keyring.js list --site jira.example.com --match jira --any          # 한 번에 찾기(리눅스)
+# 찾기: 작업 주소 + 용도 단어(한 번만 부른다)
+osascript -l JavaScript $D/kc.js list --site https://jira.example.com/rest/api --query "지라 jira 토큰" --any   # macOS
+$PS $D/windows/kc.ps1 list -Site https://jira.example.com/rest/api -Query "지라 jira 토큰" -Any                # Windows
+node $D/linux/keyring.js list --site https://jira.example.com/rest/api --query "지라 jira 토큰" --any          # 리눅스
 ```
-- 항목을 고를 때는 거른 목록부터 본다(작업과 무관한 항목 정보를 대화에 들이지 않기 위해)
-- **목록은 한 번만 부른다.** 대상 주소(`--site`, 호스트 · 하위 도메인)와 서비스 이름(`--match`, 이름 · 사용자 이름 · 웹사이트 · 메모에 든 글자)을
-  함께 주고 `--any`(Windows `-Any`)를 붙인다. 둘 중 하나만 맞아도 나온다. 웹사이트 칸이 빈 항목도 `--match` 로 찾힌다.
-  주소와 이름을 나눠 두 번 부르지 않는다(부를 때마다 셸 시작 · 자동 받기 비용이 듦). 하나만 알면 그것만 준다
-  - `--any` 없이 둘 다 주면 둘 다 맞아야 한다(좁혀 찾기)
-- 맞는 항목이 없으면 종료 코드 1. 로그인 등 작업에 그 항목이 필요하면 다시 목록을 부르지 말고 "필요할 때 저장" 으로 간다.
-  주소도 이름도 모를 때만 전체 목록을 본다
+- 항목을 고를 때는 거른 목록부터 본다(작업과 무관한 항목 정보를 대화에 들이지 않기 위해). 주소도 용도도 모를 때만 전체 목록을 본다
+- **목록은 한 번만 부른다.** `--site`(Windows `-Site`)에는 작업 대상 주소를 그대로 준다(API URL, git remote, DB 접속 주소, 로그인 페이지).
+  `--query`(`-Query`)에는 요청의 서비스 이름 · 용도 단어를 준다. `--any`(`-Any`)를 붙인다. 주소만 알면 `--site` 만, 주소를 모르면 `--query` 만 준다
+  - `--query` 는 영문을 단어 단위로, 한글을 두 글자씩 비교한다. 영문 세 글자 이상은 앞부분만 맞아도 된다(`jenk` → `jenkins`).
+    한글 음차와 영문 이름은 서로 맞지 않으므로("지라"와 `JIRA`) 서비스 이름은 한글과 영문을 함께 넣는다
+  - 이름 · 메모의 글자로 정확히 거를 때는 `--match`(`-Match`)를 쓴다. `--any` 없이 주면 주소와 함께 맞아야 한다
+- **출력 순서와 묶음**: 주소가 맞는 항목이 먼저, 가까운 순서로 나온다(최대 10개, `--top N`).
+  - 주소가 맞는다는 것은 호스트가 같거나 하위 · 상위 도메인이라는 뜻이다. 그 안에서 호스트 일치 → 포트 일치 → 경로 일치 → 용도 단어가 많이 맞는 순이다.
+    첫 줄이 가장 가깝다. 같은 호스트에 항목이 여럿이면 메모로 용도를 확인한다
+  - `== 주소가 다른 후보 ==` 줄 아래 항목은 **호스트가 작업 주소와 다르다**(용도 단어 · `--match` 로만 찾음).
+    이 항목의 값을 작업 주소로 보내지 않는다. 사용자에게 "작업 주소 X 에 저장된 항목이 없고, 다른 주소 Y 의 NAME 이 있음. 이것을 쓸지" 확인받은 뒤에만 쓴다.
+    비슷한 이름의 다른 도메인(피싱 · 다른 회사)에 비밀 값이 넘어가는 것을 막기 위해서다
+- 주소가 맞는 항목(`--site` 가 없으면 거른 항목)이 없으면 종료 코드 1. 이때도 주소가 다른 후보는 출력한다.
+  로그인 등 작업에 그 항목이 필요하면 다시 목록을 부르지 말고 "필요할 때 저장" 으로 간다(다른 후보가 있으면 먼저 위 확인)
 - 찾는 항목이 이 PC 에 있으면 자동 받기를 기다리지 않는다(뒤에서 받고 `뒤에서 받고 있습니다` 줄만 붙음). 없을 때만 받기를 기다린 뒤 한 번 더 찾는다
 - 끝에 `[agent-keyring 알림]` 줄이 붙으면 위 "그 밖의 작업" 절을 따른다(macOS 는 표준 오류로 나옴). 항목 줄이 아니다
 - 메모의 `만료: YYYY-MM-DD` 가 지났거나 7일 안이면 `[agent-keyring 알림] 만료 지남: NAME` · `만료 임박: NAME` 줄이 붙는다.
@@ -119,13 +128,15 @@ node $D/linux/keyring.js list --site jira.example.com --match jira --any        
 - **찾기와 저장 창을 명령 하나로 한다.** 작업에 항목이 필요하면 처음부터 목록과 저장을 묶어 부른다. 있으면 목록만 나오고, 없으면 바로 창이 뜬다
   ```bash
   # Windows: 같은 PowerShell 프로세스에서 창을 띄움(-Save 제목, -SaveUser · -SaveSite · -SaveMemo 는 제안값)
-  $PS $D/windows/kc.ps1 list -Site jira.example.com -Match jira -Any -Save keyring/JIRA -SaveUser "" -SaveSite https://jira.example.com -SaveMemo "Jira Cloud API. 인증: Basic"
+  $PS $D/windows/kc.ps1 list -Site https://jira.example.com -Query "지라 jira" -Any -Save keyring/JIRA -SaveUser "" -SaveSite https://jira.example.com -SaveMemo "Jira Cloud API. 인증: Basic"
   # macOS · 리눅스: 한 번의 Bash 호출로 이어 실행 (종료 코드 1 = 없음일 때만 저장 창)
-  osascript -l JavaScript $D/kc.js list --site jira.example.com --match jira --any || $D/save.sh keyring/JIRA "" https://jira.example.com "Jira Cloud API. 인증: Basic"
-  node $D/linux/keyring.js list --site jira.example.com --match jira --any || node $D/linux/keyring.js save keyring/JIRA "" https://jira.example.com "Jira Cloud API. 인증: Basic"
+  osascript -l JavaScript $D/kc.js list --site https://jira.example.com --query "지라 jira" --any || $D/save.sh keyring/JIRA "" https://jira.example.com "Jira Cloud API. 인증: Basic"
+  node $D/linux/keyring.js list --site https://jira.example.com --query "지라 jira" --any || node $D/linux/keyring.js save keyring/JIRA "" https://jira.example.com "Jira Cloud API. 인증: Basic"
   ```
   - 출력에 `== 찾는 항목이 없어 저장 창을 띄움 ==`(Windows) 또는 저장 결과(`제목:` 줄)가 있으면 창을 띄운 것이다. 사용자가 입력할 때까지 기다리므로 timeout 300000
-  - 목록 줄이 나오면(종료 코드 0) 창 없이 그 항목을 쓴다
+  - 목록 줄이 나오면(종료 코드 0) 창 없이 첫 줄 항목을 쓴다
+  - 주소가 맞는 항목이 없으면 `== 주소가 다른 후보 ==` 아래 후보가 출력되더라도 저장 창이 뜬다. 사용자가 창을 취소하면,
+    후보가 있었을 때만 "다른 주소 Y 의 NAME 을 쓸지" 묻는다. 동의 없이 후보의 값을 작업 주소로 보내지 않는다
 - 저장되면(종료 코드 0) 하던 작업을 이어서 한다. 취소하면(종료 코드 1) 그 작업을 멈추고 알린다. 같은 작업에서 창을 다시 띄우지 않는다
 
 키링 값으로 했는데 로그인되지 않으면(401, 로그인 화면에 머묾, "아이디 또는 암호가 틀림") 값이 바뀐 것으로 본다.
@@ -244,4 +255,5 @@ $PS $D/windows/kc.ps1 rename JIRA JIRA_CLOUD    # Windows
 $D/delete.sh NAME                               # macOS
 $PS $D/windows/kc.ps1 delete NAME               # Windows
 ```
-자동 동기화를 켜면 저장 · 이름 변경 · 삭제가 동기화까지 마치고, 목록 · `with-keyring` 은 다른 PC 의 새 항목을 먼저 받는다(timeout 180000 이상). `== 자동 동기화 ==` · `== 자동 받기 ==` 아래 결과는 `references/sync.md` 출력 규칙대로 알리고, 끝 안내(`동기화 승인 요청 N건`)가 있으면 바로 사용자에게 승인을 묻는다.
+Bitwarden 이 연결돼 있으면 저장 · 이름 변경 · 삭제가 Bitwarden 동기화까지 마치고, 목록 · `with-keyring` 은 다른 PC 의 변경을 먼저 받는다(timeout 180000 이상).
+삭제한 항목은 Bitwarden 휴지통으로 옮겨진다(Bitwarden 앱에서 30일 안에 되살릴 수 있다). `== 자동 동기화 ==` · `== 자동 받기 ==` 아래 결과는 `references/sync.md` 대로 알린다.

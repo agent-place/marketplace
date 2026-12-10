@@ -243,7 +243,7 @@ for (( n = 1; n <= ${#c_name}; n++ )); do
   seen[$c_name[n]]=1
 done
 
-exists() { security find-generic-password -s "keyring/$1" > /dev/null 2>&1; }
+exists() { security find-generic-password -s "keyring/$1" ${KS_KEYCHAIN:+"$KS_KEYCHAIN"} > /dev/null 2>&1; }
 
 if [[ $cmd == scan ]]; then
   if (( ${#c_name} == 0 )); then print '옮길 값 없음'; unset c_val; exit 0; fi

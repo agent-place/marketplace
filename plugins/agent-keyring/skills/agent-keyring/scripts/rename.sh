@@ -22,7 +22,7 @@ new_svc=keyring/$new
 # ks_pw_write 는 저장한 값을 다시 읽어 같을 때만 성공. 그 뒤에만 기존 항목(나눠 저장한 조각 포함)을 지움
 ks_pw_write "$new_svc" "$user" "$site" "$memo" "$REPLY" || { unset REPLY; print "새 이름 저장 실패, 기존 항목 유지"; exit 1; }
 unset REPLY
-security delete-generic-password -a "$user" -s "$old_svc" > /dev/null 2>&1
+security delete-generic-password -a "$user" -s "$old_svc" ${KS_KEYCHAIN:+"$KS_KEYCHAIN"} > /dev/null 2>&1
 ks_pw_delete_parts "$old_svc"
 print "변경됨: $old_svc -> $new_svc (사용자 이름 $user)"
 ks_autosync

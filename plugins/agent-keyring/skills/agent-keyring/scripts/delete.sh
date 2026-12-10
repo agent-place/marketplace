@@ -9,8 +9,8 @@ source "$dir/pw.zsh"
 name=${1:?NAME 필요}
 osascript -l JavaScript "$dir/kc.js" svc "$name" > /dev/null 2>&1 || { print "없음: keyring/$name"; exit 44; }
 for svc in "keyring/$name" "aisecrets/$name" "env/$name"; do
-  while security find-generic-password -s "$svc" > /dev/null 2>&1; do
-    security delete-generic-password -s "$svc" > /dev/null 2>&1 || break
+  while security find-generic-password -s "$svc" ${KS_KEYCHAIN:+"$KS_KEYCHAIN"} > /dev/null 2>&1; do
+    security delete-generic-password -s "$svc" ${KS_KEYCHAIN:+"$KS_KEYCHAIN"} > /dev/null 2>&1 || break
     print "삭제됨: $svc"
   done
   # 나눠 저장한 조각(<서비스>~2 …)

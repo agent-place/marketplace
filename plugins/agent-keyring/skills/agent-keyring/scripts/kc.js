@@ -14,6 +14,11 @@
 //                                                    --match: 이름 · 사용자 이름 · 웹사이트 · 메모에 든 글자(대소문자 무시). 맞는 항목이 없으면 종료 코드 1
 //                                                    (list 단어 = list --match 단어. 만료 알림은 거른 항목만)
 //                                                    --any: 웹사이트나 글자 중 하나만 맞아도 됨(한 번에 찾기)
+//   osascript -l JavaScript kc.js list [--site 주소] [--query "요청 단어"] [--match 단어] [--any] [--top N]
+//                                                    순위 목록(search.js). --site: 호스트가 같거나 하위 · 상위 도메인인 항목만, 주소 근접도(호스트 · 포트 · 경로)
+//                                                    다음 요청 단어 · 주소 토큰의 BM25 순. --any: 그 뒤에 "== 주소가 다른 후보 ==" 줄과 요청 단어 · --match 로만 찾은 항목.
+//                                                    --query 만: 단어(한글은 두 글자씩)가 많이 맞는 순. 최대 N개(--top, 기본 10, --query · --site 를 줄 때)
+//                                                    주소가 맞는 항목(--site 가 없으면 거른 항목)이 없으면 종료 코드 1(다른 후보는 출력함)
 //   osascript -l JavaScript kc.js get NAME FIELD     한 항목의 속성 하나 출력 (FIELD: user | site | memo). 항목이 없으면 종료 코드 44
 //   osascript -l JavaScript kc.js svc NAME           그 항목이 실제로 저장된 서비스 이름(keyring/NAME, 없으면 예전 접두어). 없으면 종료 코드 44
 //   osascript -l JavaScript kc.js legacy             아직 예전 접두어로만 있는 항목. 이름 · 서비스 이름을 탭으로 구분(옮길 대상)
@@ -22,12 +27,23 @@ ObjC.import('Foundation');
 ObjC.import('stdlib');
 
 const PREFIX = 'keyring/';
+// 거른 목록에서 주소가 다른 후보 앞에 넣는 줄(search.js ksSearchList 의 others)
+const OTHERS_LINE = '== 주소가 다른 후보 ==';
 const LEGACY_PREFIXES = ['aisecrets/', 'env/'];
 // 앞일수록 우선
 const PREFIXES = [PREFIX].concat(LEGACY_PREFIXES);
 // security 출력의 속성 키: acct=계정, svce=서비스, icmt=설명(메모), gena=일반 속성(웹사이트)
 const FIELDS = { user: 'acct', site: 'gena', memo: 'icmt' };
 const ATTR = /^\s*"(\w{4})"<blob>=(?:0x([0-9A-Fa-f]+)\s.*|"(.*)"|<NULL>)\s*$/;
+
+// 시험용 KS_KEYCHAIN: 기본 키체인 대신 쓸 키체인 파일(pw.zsh · bw.js 와 같음)
+const KEYCHAIN = (() => {
+  const v = $.NSProcessInfo.processInfo.environment.objectForKey('KS_KEYCHAIN');
+  return v.isNil() ? null : v.js;
+})();
+
+/** security 명령(뒤에 시험용 키체인 파일을 붙임) */
+const sec = (args) => ['/usr/bin/security'].concat(args, KEYCHAIN ? [KEYCHAIN] : []);
 
 /**
  * 명령을 실행해 표준 출력과 종료 코드를 돌려준다. doShellScript 는 줄바꿈을 \r 로 바꾸므로 NSTask 를 쓴다
@@ -81,54 +97,22 @@ function expiryNotes(items, today) {
   return out;
 }
 
-/**
- * 웹사이트 값(URL · 호스트 · jdbc:mysql://host:port/db 등)에서 호스트만 소문자로 꺼낸다. windows/kc.ps1 의 Get-KsSiteHost 와 같은 규칙
- * @param {string} site
- * @return {string}
- */
-function siteHost(site) {
-  let s = String(site || '').trim().toLowerCase();
-  const i = s.indexOf('://');
-  if (i >= 0) {
-    s = s.slice(i + 3);
-  }
-  s = s.split(/[/?#]/)[0];
-  s = s.slice(s.lastIndexOf('@') + 1);
-  return s.replace(/:\d*$/, '').replace(/^\[|\]$/g, '').replace(/\.$/, '');
+/** 이 스크립트가 있는 폴더 */
+function selfDir() {
+  const path = ObjC.deepUnwrap($.NSProcessInfo.processInfo.arguments).find((x) => /(^|\/)kc\.js$/.test(x)) || '';
+  return path.replace(/\/?kc\.js$/, '') || '.';
 }
 
 /**
- * 목록 거르기. windows/kc.ps1 의 Test-KsListMatch 와 같은 규칙
- * site: 호스트가 같거나 한쪽이 다른 쪽의 하위 도메인(짧은 쪽에 점이 있을 때만). match: 이름 · 사용자 이름 · 웹사이트 · 메모 중 하나에 든 글자(대소문자 무시).
- * 둘 다 주면 둘 다 맞아야 한다. any 면 하나만 맞아도 된다(웹사이트로도 이름으로도 한 번에 찾기)
- * @param {{name: string, user: string, site: string, memo: string}} it
- * @param {string} site
- * @param {string} match
- * @param {boolean} [any]
- * @return {boolean}
+ * 목록 검색(search.js 의 ksSearchList). 처음 쓸 때 불러온다
+ * @return {function(Array, Object): {main: Object[], others: Object[]}}
  */
-function listMatches(it, site, match, any) {
-  if (any && site && match) {
-    return listMatches(it, site, '') || listMatches(it, '', match);
+function searchList() {
+  const src = $.NSString.stringWithContentsOfFileEncodingError(`${selfDir()}/search.js`, $.NSUTF8StringEncoding, null);
+  if (src.isNil()) {
+    throw new Error('search.js 를 찾지 못했습니다');
   }
-  if (site) {
-    const q = siteHost(site);
-    const h = siteHost(it.site);
-    if (!q || !h) {
-      return false;
-    }
-    const sub = (a, b) => a.endsWith('.' + b) && b.includes('.');
-    if (!(q === h || sub(q, h) || sub(h, q))) {
-      return false;
-    }
-  }
-  if (match) {
-    const w = match.toLowerCase();
-    if (![it.name, it.user, it.site, it.memo].some((f) => String(f || '').toLowerCase().includes(w))) {
-      return false;
-    }
-  }
-  return true;
+  return (0, eval)(`(function () {${src.js}\nreturn ksSearchList;\n})()`);
 }
 
 /**
@@ -235,15 +219,15 @@ function parse(text) {
  */
 function readRows() {
   const rows = {};
-  parse(exec(['/usr/bin/security', 'dump-keychain']).out).forEach((it) => {
+  parse(exec(sec(['dump-keychain'])).out).forEach((it) => {
     const svc = it.svce || '';
     const prefix = PREFIXES.find((p) => svc.startsWith(p));
     if (!prefix) {
       return;
     }
     const name = svc.slice(prefix.length);
-    // 나눠 저장한 조각(<NAME>~2 …)은 본 항목에 딸린 것이라 목록에 넣지 않음
-    if (name.includes('~')) {
+    // 나눠 저장한 조각(<NAME>~2 …)은 본 항목에 딸린 것이라 목록에 넣지 않음. KS_ 는 스킬 내부 항목(Bitwarden API 키 등)이라 넣지 않음
+    if (name.includes('~') || name.startsWith('KS_')) {
       return;
     }
     if (rows[name] && PREFIXES.indexOf(rows[name].prefix) <= PREFIXES.indexOf(prefix)) {
@@ -266,14 +250,20 @@ function readRows() {
  * @return {string} 출력할 문자열
  */
 function main(argv) {
-  const usage = '사용: kc.js list [--site 주소] [--match 단어] [--any] | kc.js get NAME user|site|memo | kc.js svc NAME | kc.js legacy';
+  const usage = '사용: kc.js list [--query 요청 [--top N]] [--site 주소] [--match 단어] [--any] | kc.js get NAME user|site|memo | kc.js svc NAME | kc.js legacy';
   if (argv[0] === 'list' || argv[0] === 'legacy') {
     let site = '';
     let match = '';
     let any = false;
+    let query = '';
+    let top = 0;
     for (let i = 1; argv[0] === 'list' && i < argv.length; i++) {
       if (argv[i] === '--any') {
         any = true;
+      } else if (argv[i] === '--query' && i + 1 < argv.length) {
+        query = argv[++i];
+      } else if (argv[i] === '--top' && i + 1 < argv.length && /^[1-9][0-9]*$/.test(argv[i + 1])) {
+        top = Number(argv[++i]);
       } else if ((argv[i] === '--site' || argv[i] === '--match') && i + 1 < argv.length) {
         if (argv[i] === '--site') {
           site = argv[++i];
@@ -287,14 +277,24 @@ function main(argv) {
         $.exit(2);
       }
     }
-    const filtered = Boolean(site || match);
+    const filtered = Boolean(site || match || query);
     // 자동 받기: 다른 PC 가 올린 항목을 목록 전에 받음. 거른 목록은 이 PC 에서 먼저 찾는다
     let pulled = argv[0] === 'list' && !filtered ? pull('list') : 0;
     let rows = readRows();
     if (argv[0] === 'legacy') {
       return Object.keys(rows).filter((n) => rows[n].prefix !== PREFIX).sort().map((n) => `${n}\t${rows[n].prefix}${n}`).join('\n');
     }
-    const filter = () => Object.keys(rows).sort().filter((n) => listMatches(Object.assign({ name: n }, rows[n]), site, match, any));
+    // 거른 목록: 주소가 맞는 항목(names)과 주소가 다른 후보(others, --site 와 --any 를 줄 때만)
+    let others = [];
+    const filter = () => {
+      if (!filtered) {
+        return Object.keys(rows).sort();
+      }
+      const r = searchList()(Object.keys(rows).map((n) => Object.assign({ name: n }, rows[n])),
+        { site, match, query, any, top: top || (query || site ? 10 : 0) });
+      others = r.others.map((it) => it.name);
+      return r.main.map((it) => it.name);
+    };
     let names = filter();
     if (filtered && names.length) {
       // 찾는 항목이 있으면 받기(하루 주기)를 기다리지 않고 뒤에서 돌림
@@ -309,15 +309,25 @@ function main(argv) {
     }
     notice(pulled !== 0);
     if (!noticeOff()) {
-      expiryNotes(names.map((n) => ({ name: n, memo: rows[n].memo }))).forEach((l) => console.log(l));
+      expiryNotes(names.concat(others).map((n) => ({ name: n, memo: rows[n].memo }))).forEach((l) => console.log(l));
     }
-    if ((site || match) && !names.length) {
+    const lines = names.map((n) => rows[n].line);
+    if (others.length) {
+      lines.push(OTHERS_LINE);
+      others.forEach((n) => lines.push(rows[n].line));
+    }
+    // 주소가 맞는 항목(--site 가 없으면 거른 항목)이 없으면 종료 코드 1. 다른 후보는 참고로만 출력한다
+    if (filtered && !names.length) {
+      if (lines.length) {
+        // console.log 는 표준 오류로 가므로 표준 출력에 직접 쓴다
+        $.NSFileHandle.fileHandleWithStandardOutput.writeData($(`${lines.join('\n')}\n`).dataUsingEncoding($.NSUTF8StringEncoding));
+      }
       $.exit(1);
     }
-    return names.map((n) => rows[n].line).join('\n');
+    return lines.join('\n');
   }
   if (argv[0] === 'svc' && argv.length === 2) {
-    const prefix = PREFIXES.find((p) => exec(['/usr/bin/security', 'find-generic-password', '-s', p + argv[1]]).code === 0);
+    const prefix = PREFIXES.find((p) => exec(sec(['find-generic-password', '-s', p + argv[1]])).code === 0);
     if (!prefix) {
       $.exit(44);
     }
@@ -325,7 +335,7 @@ function main(argv) {
   }
   if (argv[0] === 'get' && argv.length === 3 && FIELDS[argv[2]]) {
     for (const p of PREFIXES) {
-      const res = exec(['/usr/bin/security', 'find-generic-password', '-s', p + argv[1]]);
+      const res = exec(sec(['find-generic-password', '-s', p + argv[1]]));
       if (res.code === 0) {
         const items = parse(res.out).filter((it) => Object.keys(it).length > 0);
         return items.length > 0 ? (items[0][FIELDS[argv[2]]] || '') : '';

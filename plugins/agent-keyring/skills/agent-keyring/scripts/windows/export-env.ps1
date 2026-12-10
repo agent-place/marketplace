@@ -18,7 +18,7 @@ try {
     $pairs = Get-KsEnvPairs $requested
 } catch {
     [Console]::Error.WriteLine($_.Exception.Message)
-    exit 44
+    exit (Get-KsErrorCode $_)
 }
 # PowerShell 의 줄 출력은 CRLF 라 bash 에서 값 끝에 \r 이 붙으므로, LF 로 이은 UTF-8(BOM 없음) 바이트를 직접 씀
 $text = (@($pairs.Keys) | ForEach-Object { "export $_=$(ConvertTo-BashQuoted $pairs[$_])" }) -join "`n"

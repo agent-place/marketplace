@@ -33,7 +33,7 @@ while true; do
   site=${lines[3]:-}
   memo=${lines[4]:-}
   unset out lines
-  "$dir/settings.sh"
+  osascript -l JavaScript "$dir/bw.js" setup
 done
 (( rc == 0 )) || { unset out; print "취소됨"; exit 1; }
 lines=("${(@f)out}")
@@ -86,10 +86,10 @@ elif (( rc != 0 )); then
 fi
 # 사용자 이름을 바꿨으면 예전 항목을 지워 이름당 항목 하나를 유지
 if [[ -n $old_user && $old_user != "$user" ]]; then
-  security delete-generic-password -a "$old_user" -s "$title" > /dev/null 2>&1
+  security delete-generic-password -a "$old_user" -s "$title" ${KS_KEYCHAIN:+"$KS_KEYCHAIN"} > /dev/null 2>&1
 fi
 # 예전 접두어에 같은 이름이 남아 있으면 지움 (keyring/ 로 옮겨짐)
-for old in aisecrets env; do security delete-generic-password -s "$old/${title#keyring/}" > /dev/null 2>&1; done
+for old in aisecrets env; do security delete-generic-password -s "$old/${title#keyring/}" ${KS_KEYCHAIN:+"$KS_KEYCHAIN"} > /dev/null 2>&1; done
 print "제목: $title"
 print "사용자 이름: $user"
 print "웹사이트: $site"
