@@ -397,6 +397,9 @@ function urls(server) {
 /** curl 설정 파일의 큰따옴표 값 */
 const curlQ = (s) => `"${String(s).replace(/[\\"]/g, '\\$&').replace(/\n/g, '\\n').replace(/\r/g, '\\r').replace(/\t/g, '\\t')}"`;
 
+// 이 프로세스에서 재사용하는 URLSession
+let URL_SESSION = null;
+
 /**
  * HTTPS 요청. macOS URL 로딩 시스템(URLSession)을 쓴다. macOS 26 부터 TLS 키 교환에 양자 내성 하이브리드(X25519MLKEM768)를 쓴다
  * (ML-KEM 만 받는 시험 서버로 확인. /usr/bin/curl 의 LibreSSL 은 지원하지 않음). 값은 이 프로세스 안에서만 오가고 인자에 드러나지 않는다.
@@ -434,10 +437,13 @@ function http(method, url, opt) {
   if (body !== null) {
     req.HTTPBody = utf8(body);
   }
-  // 쿠키 · 캐시를 디스크에 남기지 않는 세션
-  const conf = $.NSURLSessionConfiguration.ephemeralSessionConfiguration;
-  conf.timeoutIntervalForRequest = 20;
-  const session = $.NSURLSession.sessionWithConfiguration(conf);
+  // 쿠키 · 캐시를 디스크에 남기지 않는 세션. 한 명령 안에서는 재사용해 TLS 연결을 다시 맺지 않는다(실측: 첫 요청 약 0.7초, 이후 약 0.23초)
+  if (!URL_SESSION) {
+    const conf = $.NSURLSessionConfiguration.ephemeralSessionConfiguration;
+    conf.timeoutIntervalForRequest = 20;
+    URL_SESSION = $.NSURLSession.sessionWithConfiguration(conf);
+  }
+  const session = URL_SESSION;
   let done = null;
   const task = session.dataTaskWithRequestCompletionHandler(req, (data, resp, err) => {
     done = { data, resp, err };
@@ -447,7 +453,6 @@ function http(method, url, opt) {
   while (done === null && Date.now() < until) {
     $.NSRunLoop.currentRunLoop.runUntilDate($.NSDate.dateWithTimeIntervalSinceNow(0.05));
   }
-  session.invalidateAndCancel;
   if (done === null) {
     throw new KsError('Bitwarden 서버에 연결하지 못했습니다 (시간 초과)', 2);
   }
