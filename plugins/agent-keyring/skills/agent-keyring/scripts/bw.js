@@ -14,7 +14,7 @@
 //   osascript -l JavaScript bw.js rename OLD NEW  이름 변경. 새 이름이 있으면 멈춤
 //   osascript -l JavaScript bw.js delete NAME     Bitwarden 휴지통으로 옮김
 //                                                 쓰기(put · rename · delete)는 온라인에서만 된다. 오프라인이면 종료 코드 2
-//   osascript -l JavaScript bw.js from-keychain [--dry-run]
+//   osascript -l JavaScript bw.js from-keychain [--dry-run] [--only NAME[,NAME]]
 //                                                 2.x 키체인 keyring/ 항목(예전 접두어 포함)을 Bitwarden keyring 폴더로 복사. 키체인 원본은 지우지 않음
 //   osascript -l JavaScript bw.js has NAME...     이름들이 모두 있으면 0, 없는 이름이 있으면 표준 오류로 알리고 44
 //   osascript -l JavaScript bw.js status          서버 · 계정 · 항목 수 · 마지막으로 받은 시각
@@ -1278,6 +1278,9 @@ function kcPassword(svc) {
  */
 function cmdFromKeychain(argv) {
   const dry = argv.includes('--dry-run');
+  // --only NAME[,NAME]: 고른 이름만 옮긴다(먼저 하나로 확인할 때)
+  const oi = argv.indexOf('--only');
+  const only = oi >= 0 && argv[oi + 1] ? argv[oi + 1].split(',').map((x) => x.trim()).filter(Boolean) : null;
   const rows = {};
   const dump = exec(sec(['dump-keychain'])).out;
   dump.split(/\n(?=keychain: )/).forEach((block) => {
@@ -1295,9 +1298,9 @@ function cmdFromKeychain(argv) {
     }
     rows[name] = { prefix, svc, user: kcAttr(block, 'acct'), site: kcAttr(block, 'gena'), memo: kcAttr(block, 'icmt') };
   });
-  const names = Object.keys(rows).sort();
+  const names = Object.keys(rows).sort().filter((n) => !only || only.includes(n));
   if (!names.length) {
-    return '옮길 키체인 항목이 없습니다.';
+    return only ? `옮길 키체인 항목이 없습니다: ${only.join(', ')}` : '옮길 키체인 항목이 없습니다.';
   }
   const s = session();
   const out = [];
