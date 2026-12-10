@@ -164,6 +164,43 @@ function sha256(data) {
   return out;
 }
 
+const JSC = '/System/Library/Frameworks/JavaScriptCore.framework/Versions/A/Helpers/jsc';
+
+/**
+ * Argon2id 마스터 키(32바이트). macOS 의 jsc(JavaScriptCore 셸, JIT 사용)로 argon2.js 를 실행해 약 2.5초(실측, Bitwarden 기본값).
+ * 암호 · 솔트는 표준 입력으로 넘겨 인자에 드러나지 않는다. jsc 가 없으면 이 프로세스(JIT 없음)에서 계산한다(약 90초)
+ * @param {NSData} pass
+ * @param {NSData} salt
+ * @param {number} t 반복
+ * @param {number} m 메모리(KiB)
+ * @param {number} p 병렬
+ * @return {NSData}
+ */
+function argon2Key(pass, salt, t, m, p) {
+  const dir = selfDir();
+  const fm = $.NSFileManager.defaultManager;
+  if (fm.isExecutableFileAtPath(JSC)) {
+    const r = exec([JSC, `${dir}/argon2.js`, `${dir}/argon2-cli.js`], JSON.stringify({ pw: hex(pass), salt: hex(salt), t, m, p }) + '\n');
+    const h = r.out.trim();
+    if (r.code === 0 && /^[0-9a-f]{64}$/.test(h)) {
+      return hexData(h);
+    }
+    throw new KsError(`Argon2id 계산에 실패했습니다 (${(r.err || r.out).trim().split('\n').pop()})`, 1);
+  }
+  warn('jsc 를 찾지 못해 느린 방식으로 Argon2id 를 계산합니다(1~2분)');
+  const src = $.NSString.stringWithContentsOfFileEncodingError(`${dir}/argon2.js`, $.NSUTF8StringEncoding, null).js;
+  const lib = (0, eval)(`(function () {${src}\nreturn { argon2id: argon2id };\n})()`);
+  const toU8 = (d) => new Uint8Array(bytes(d));
+  const key = lib.argon2id(toU8(pass), toU8(salt), { t, m, p });
+  return hexData(Array.from(key).map((b) => (b < 16 ? '0' : '') + b.toString(16)).join(''));
+}
+
+/** 이 스크립트(bw.js)가 있는 폴더 */
+function selfDir() {
+  const path = ObjC.deepUnwrap($.NSProcessInfo.processInfo.arguments).find((x) => /(^|\/)bw\.js$/.test(x)) || '';
+  return path.replace(/\/?bw\.js$/, '') || '.';
+}
+
 /** HKDF-Expand(SHA256) 32바이트. Bitwarden 은 마스터 키를 extract 없이 늘린다 */
 const hkdfExpand = (prk, info) => hmac(prk, cat(utf8(info), fromB64('AQ==')));
 
@@ -752,10 +789,16 @@ function unlock(pw) {
   }
   const kdf = f(pre.body, 'kdf');
   const iter = f(pre.body, 'kdfIterations');
-  if (kdf !== 0) {
-    throw new KsError('이 계정의 KDF 는 Argon2id 입니다. 아직 PBKDF2 계정만 지원합니다. Bitwarden 웹 금고의 보안 > 키에서 KDF 를 PBKDF2-SHA256 으로 바꾸십시오.', 1);
+  const email = utf8(vault.email.trim().toLowerCase());
+  let mk;
+  if (kdf === 0) {
+    mk = pbkdf2(utf8(pw), email, iter);
+  } else if (kdf === 1) {
+    // Argon2id: 솔트는 이메일의 SHA-256, 메모리는 MiB 단위로 온다
+    mk = argon2Key(utf8(pw), sha256(email), iter, f(pre.body, 'kdfMemory') * 1024, f(pre.body, 'kdfParallelism'));
+  } else {
+    throw new KsError(`지원하지 않는 KDF 입니다 (${kdf})`, 1);
   }
-  const mk = pbkdf2(utf8(pw), utf8(vault.email.trim().toLowerCase()), iter);
   let uk;
   try {
     uk = decrypt(vault.userKey, stretch(mk));
@@ -1256,10 +1299,11 @@ function cmdSetup() {
   const app = $.NSApplication.sharedApplication;
   app.setActivationPolicy($.NSApplicationActivationPolicyAccessory);
   installEditMenu(app);
+  setupController();
   const bw0 = readJson(`${CONF_DIR}/config.json`, {}).bitwarden || {};
   const api0 = kcRead(API_ITEM);
   let values = { server: bw0.server || 'https://vault.bitwarden.com', id: api0 ? api0.user : '', secret: '', pw: '' };
-  let info = 'API 키: Bitwarden 웹 금고 > 설정 > 보안 > 키 > API 키 보기.\n항목은 금고의 keyring 폴더에서만 읽습니다. 마스터 암호는 저장하지 않습니다.';
+  let info = 'client_id · client_secret 은 아래 링크(웹 금고의 설정 > 보안 > 키 > API 키 보기)에서 확인합니다.\n항목은 금고의 keyring 폴더에서만 읽습니다. 마스터 암호는 저장하지 않습니다.';
   for (;;) {
     const r = askSetup(app, values, info, Boolean(api0 && api0.pw));
     if (!r.ok) {
@@ -1293,7 +1337,22 @@ function cmdSetup() {
 }
 
 /**
- * 셋업 입력 창을 한 번 띄운다
+ * 웹 금고의 API 키 화면 주소. bitwarden.com · bitwarden.eu 는 vault 주소, 자체 서버는 그 주소
+ * @param {string} server
+ * @return {string}
+ */
+function apiKeyPage(server) {
+  let s = String(server || '').trim().replace(/\/+$/, '');
+  const cloud = /^https:\/\/(?:vault\.)?bitwarden\.(com|eu)$/.exec(s);
+  if (cloud) {
+    s = `https://vault.bitwarden.${cloud[1]}`;
+  }
+  return `${s || 'https://vault.bitwarden.com'}/#/settings/security/security-keys`;
+}
+
+/**
+ * 셋업 입력 창을 한 번 띄운다. 칸은 한 줄로 두고(긴 client_id 가 줄바꿈되지 않게), 암호 칸에는 평문 보기(눈) 버튼을 둔다.
+ * 안내 아래의 링크 버튼은 서버 주소 칸에 맞는 웹 금고의 API 키 화면을 연다
  * @param {boolean} hasSecret 저장된 client_secret 이 있으면 비워 둬도 된다고 안내
  * @return {{ok: boolean, values: Object}}
  */
@@ -1307,38 +1366,133 @@ function askSetup(app, values, info, hasSecret) {
     { key: 'server', label: '서버 주소', secure: false },
     { key: 'id', label: 'client_id', secure: false },
     { key: 'secret', label: 'client_secret', secure: true, hint: hasSecret ? '비워 두면 저장된 값 사용' : '' },
-    { key: 'pw', label: '마스터 암호', secure: true },
+    { key: 'pw', label: '마스터 암호', secure: true, hint: '저장하지 않음' },
   ];
   const labelWidth = 100;
-  const inputWidth = 300;
+  const inputWidth = 380;
+  const eyeWidth = 30;
   const row = 30;
-  const view = $.NSView.alloc.initWithFrame($.NSMakeRect(0, 0, labelWidth + inputWidth, row * fields.length));
+  const linkRow = 26;
+  const width = labelWidth + inputWidth + eyeWidth;
+  const view = $.NSView.alloc.initWithFrame($.NSMakeRect(0, 0, width, row * fields.length + linkRow));
+  // 한 줄 입력칸: 줄바꿈하지 않고 가로로 밀어 보인다
+  const oneLine = (input) => {
+    input.usesSingleLineMode = true;
+    input.cell.wraps = false;
+    input.cell.scrollable = true;
+    input.cell.lineBreakMode = $.NSLineBreakByClipping;
+  };
+  const pairs = {};
   const inputs = fields.map((fd, i) => {
     const top = row * (fields.length - 1 - i);
     const label = $.NSTextField.labelWithString(fd.label);
     label.frame = $.NSMakeRect(0, top + 3, labelWidth - 8, 18);
-    const input = (fd.secure ? $.NSSecureTextField : $.NSTextField).alloc.initWithFrame($.NSMakeRect(labelWidth, top, inputWidth, 24));
-    input.stringValue = values[fd.key];
-    if (fd.hint) {
-      input.placeholderString = fd.hint;
-    }
     view.addSubview(label);
-    view.addSubview(input);
-    return input;
+    const frame = $.NSMakeRect(labelWidth, top, inputWidth, 24);
+    const plain = $.NSTextField.alloc.initWithFrame(frame);
+    oneLine(plain);
+    plain.stringValue = values[fd.key];
+    if (fd.hint) {
+      plain.placeholderString = fd.hint;
+    }
+    view.addSubview(plain);
+    if (!fd.secure) {
+      return plain;
+    }
+    // 암호 칸: 가린 칸과 평문 칸을 겹쳐 두고 눈 버튼으로 바꾼다
+    const secure = $.NSSecureTextField.alloc.initWithFrame(frame);
+    oneLine(secure);
+    secure.stringValue = values[fd.key];
+    if (fd.hint) {
+      secure.placeholderString = fd.hint;
+    }
+    plain.hidden = true;
+    view.addSubview(secure);
+    const eye = $.NSImage.imageWithSystemSymbolNameAccessibilityDescription('eye', '암호 보기');
+    const btn = eye && !eye.isNil()
+      ? $.NSButton.buttonWithImageTargetAction(eye, KS_SETUP_CONTROLLER, 'toggleSecret:')
+      : $.NSButton.buttonWithTitleTargetAction('보기', KS_SETUP_CONTROLLER, 'toggleSecret:');
+    btn.bezelStyle = $.NSBezelStyleRecessed;
+    btn.toolTip = '암호 보기 / 가리기';
+    btn.tag = i;
+    btn.frame = $.NSMakeRect(labelWidth + inputWidth + 4, top, eyeWidth - 4, 24);
+    view.addSubview(btn);
+    pairs[i] = { plain, secure, btn, shown: false };
+    return { pair: pairs[i] };
   });
-  inputs.forEach((input, i) => {
-    input.nextKeyView = inputs[(i + 1) % inputs.length];
+  KS_SETUP_PAIRS = pairs;
+  const valueOf = (x) => (x.pair ? (x.pair.shown ? x.pair.plain : x.pair.secure) : x).stringValue.js;
+  // 안내 아래 링크: 서버 주소 칸에 맞는 API 키 화면
+  KS_SETUP_SERVER_INPUT = inputs[0];
+  const link = $.NSButton.buttonWithTitleTargetAction('Bitwarden 웹 금고에서 API 키 보기 (설정 > 보안 > 키)', KS_SETUP_CONTROLLER, 'openApiKeyPage:');
+  link.bordered = false;
+  link.contentTintColor = $.NSColor.linkColor;
+  link.attributedTitle = $.NSAttributedString.alloc.initWithStringAttributes(link.title, $({
+    NSColor: $.NSColor.linkColor, NSUnderline: 1,
+  }));
+  link.frame = $.NSMakeRect(labelWidth - 4, row * fields.length + 2, inputWidth, 20);
+  view.addSubview(link);
+  const focusables = inputs.map((x) => (x.pair ? x.pair.secure : x));
+  focusables.forEach((input, i) => {
+    input.nextKeyView = focusables[(i + 1) % focusables.length];
   });
   alert.accessoryView = view;
-  alert.window.initialFirstResponder = inputs.find((input) => input.stringValue.js.length === 0) || inputs[3];
+  alert.window.initialFirstResponder = focusables.find((input) => input.stringValue.js.length === 0) || focusables[3];
   app.activateIgnoringOtherApps(true);
   const answer = alert.runModal;
   const out = {};
   fields.forEach((fd, i) => {
-    const v = inputs[i].stringValue.js;
+    const v = valueOf(inputs[i]);
     out[fd.key] = fd.secure ? v : v.trim();
   });
   return { ok: Number(answer) === Number($.NSAlertFirstButtonReturn), values: out };
+}
+
+// 셋업 창의 버튼 동작(눈 · 링크). NSButton 의 대상은 Objective-C 객체여야 해서 클래스를 등록한다
+let KS_SETUP_PAIRS = {};
+let KS_SETUP_SERVER_INPUT = null;
+let KS_SETUP_CONTROLLER = null;
+
+/** 셋업 창 버튼 동작용 객체 */
+function setupController() {
+  if (KS_SETUP_CONTROLLER) {
+    return KS_SETUP_CONTROLLER;
+  }
+  ObjC.registerSubclass({
+    name: 'KSBwSetupController',
+    methods: {
+      'toggleSecret:': {
+        types: ['void', ['id']],
+        implementation: (sender) => {
+          const p = KS_SETUP_PAIRS[Number(sender.tag)];
+          if (!p) {
+            return;
+          }
+          // 보이는 칸의 값을 다른 칸으로 옮기고 바꿔 보인다
+          const from = p.shown ? p.plain : p.secure;
+          const to = p.shown ? p.secure : p.plain;
+          to.stringValue = from.stringValue;
+          from.hidden = true;
+          to.hidden = false;
+          p.shown = !p.shown;
+          const img = $.NSImage.imageWithSystemSymbolNameAccessibilityDescription(p.shown ? 'eye.slash' : 'eye', '암호 보기');
+          if (img && !img.isNil()) {
+            p.btn.image = img;
+          }
+          to.window.makeFirstResponder(to);
+        },
+      },
+      'openApiKeyPage:': {
+        types: ['void', ['id']],
+        implementation: () => {
+          const server = KS_SETUP_SERVER_INPUT ? KS_SETUP_SERVER_INPUT.stringValue.js : '';
+          $.NSWorkspace.sharedWorkspace.openURL($.NSURL.URLWithString(apiKeyPage(server)));
+        },
+      },
+    },
+  });
+  KS_SETUP_CONTROLLER = $.KSBwSetupController.alloc.init;
+  return KS_SETUP_CONTROLLER;
 }
 
 /** osascript 창에는 메뉴 막대가 없어 편집 메뉴를 붙여야 단축키 붙여넣기가 된다(prompt.js 와 같음) */

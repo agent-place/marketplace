@@ -336,6 +336,18 @@ function vaultItems(vault, key, folderName) {
 // ── 잠금 해제 · 받기 ────────────────────────────────────────
 
 /**
+ * Argon2id 마스터 키(32바이트). 솔트는 이메일의 SHA-256, m 은 KiB.
+ * 노드에 내장 Argon2(crypto.argon2Sync)가 있으면 쓰고, 없으면 macOS 와 같은 argon2.js(순수 JavaScript, 약 3.5초 실측)
+ */
+function argon2Key(pass, salt, t, m, p) {
+  if (typeof crypto.argon2Sync === 'function') {
+    return crypto.argon2Sync('argon2id', { message: pass, nonce: salt, parallelism: p, tagLength: 32, memory: m, passes: t });
+  }
+  const { argon2id } = require('../../argon2.js');
+  return Buffer.from(argon2id(pass, salt, { t, m, p }));
+}
+
+/**
  * 마스터 암호로 사용자 키를 풀어 바탕 저장소에 두고 금고를 받는다
  * @return {Promise<string>} 결과 한 줄
  */
@@ -353,10 +365,17 @@ async function unlock(base, pw) {
   if (pre.status !== 200) {
     throw new BwError(`KDF 설정을 받지 못했습니다 (${errText(pre)})`, 1);
   }
-  if (f(pre.body, 'kdf') !== 0) {
-    throw new BwError('이 계정의 KDF 는 Argon2id 입니다. 아직 PBKDF2 계정만 지원합니다. Bitwarden 웹 금고의 보안 > 키에서 KDF 를 PBKDF2-SHA256 으로 바꾸십시오.', 1);
+  const kdf = f(pre.body, 'kdf');
+  const email = Buffer.from(vault.email.trim().toLowerCase(), 'utf8');
+  let mk;
+  if (kdf === 0) {
+    mk = crypto.pbkdf2Sync(Buffer.from(pw, 'utf8'), email, f(pre.body, 'kdfIterations'), 32, 'sha256');
+  } else if (kdf === 1) {
+    mk = argon2Key(Buffer.from(pw, 'utf8'), crypto.createHash('sha256').update(email).digest(),
+      f(pre.body, 'kdfIterations'), f(pre.body, 'kdfMemory') * 1024, f(pre.body, 'kdfParallelism'));
+  } else {
+    throw new BwError(`지원하지 않는 KDF 입니다 (${kdf})`, 1);
   }
-  const mk = crypto.pbkdf2Sync(Buffer.from(pw, 'utf8'), Buffer.from(vault.email.trim().toLowerCase(), 'utf8'), f(pre.body, 'kdfIterations'), 32, 'sha256');
   let uk;
   try {
     uk = decrypt(vault.userKey, stretch(mk));
