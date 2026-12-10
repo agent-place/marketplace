@@ -81,9 +81,27 @@ function Show-SaveForm([string]$Title, [string]$User, [string]$Site, [string]$Me
         $t = New-Object System.Windows.Forms.TextBox
         $t.Width = 320
         $t.Text = $fields[$label]
-        if ($label -eq '암호') { $t.UseSystemPasswordChar = $true }
         $layout.Controls.Add($l, 0, $row)
-        $layout.Controls.Add($t, 1, $row)
+        if ($label -eq '암호') {
+            # 암호 칸: 오른쪽 '보기' 로 평문 보기 전환
+            $t.UseSystemPasswordChar = $true
+            $t.Width = 256
+            $cell = New-Object System.Windows.Forms.FlowLayoutPanel
+            $cell.AutoSize = $true
+            $cell.WrapContents = $false
+            $cell.Margin = New-Object System.Windows.Forms.Padding(0)
+            $cb = New-Object System.Windows.Forms.CheckBox
+            $cb.Text = '보기'
+            $cb.AutoSize = $true
+            $cb.Tag = $t
+            $cb.Margin = New-Object System.Windows.Forms.Padding(8, 4, 0, 0)
+            $cb.Add_CheckedChanged({ param($s, $e) $s.Tag.UseSystemPasswordChar = -not $s.Checked })
+            $cell.Controls.Add($t)
+            $cell.Controls.Add($cb)
+            $layout.Controls.Add($cell, 1, $row)
+        } else {
+            $layout.Controls.Add($t, 1, $row)
+        }
         $boxes[$label] = $t
         $row++
     }

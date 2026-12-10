@@ -1006,7 +1006,18 @@ function Show-KsBwSetup {
             $t = New-Object System.Windows.Forms.TextBox
             $t.Text = $defs[$i][1]
             $t.UseSystemPasswordChar = $defs[$i][2]
-            $t.SetBounds(126, 63 + 32 * $i, 322, 22)
+            if ($defs[$i][2]) {
+                # 암호 칸: 오른쪽 '보기' 로 평문 보기 전환
+                $t.SetBounds(126, 63 + 32 * $i, 262, 22)
+                $cb = New-Object System.Windows.Forms.CheckBox
+                $cb.Text = '보기'
+                $cb.Tag = $t
+                $cb.SetBounds(396, 63 + 32 * $i, 56, 22)
+                $cb.Add_CheckedChanged({ param($s, $e) $s.Tag.UseSystemPasswordChar = -not $s.Checked })
+                $form.Controls.Add($cb)
+            } else {
+                $t.SetBounds(126, 63 + 32 * $i, 322, 22)
+            }
             $form.Controls.Add($l)
             $form.Controls.Add($t)
             $fields += $t

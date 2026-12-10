@@ -367,7 +367,9 @@ public static class KsHttp
         {
             var req = new HttpRequestMessage(new HttpMethod(method), url);
             for (int i = 0; i + 1 < headers.Length; i += 2) req.Headers.TryAddWithoutValidation(headers[i], headers[i + 1]);
-            if (body != null)
+            // PowerShell 은 $null 을 string 인자로 넘기면 "" 로 바꾼다. 빈 본문을 붙이면 .NET Framework 가 GET 에서
+            // "이 verb-type으로 content-body를 보낼 수 없습니다" 를 낸다. 그래서 빈 문자열도 본문 없음으로 본다
+            if (!string.IsNullOrEmpty(body))
             {
                 req.Content = new StringContent(body, Encoding.UTF8);
                 req.Content.Headers.Remove("Content-Type");
