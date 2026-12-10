@@ -2,7 +2,8 @@
 // 금고의 keyring 폴더 항목만 다룬다. 서버가 준 암호문을 설정 폴더의 bitwarden/vault.json 에 그대로 두고(평문 저장 없음), 읽을 때 필요한 칸만 복호화한다.
 // 키체인에는 개인 API 키(keyring/KS_BW_API, 계정 = client_id, 암호 = client_secret)와 복호화한 사용자 키(keyring/KS_BW_KEY)만 둔다. 마스터 암호는 저장하지 않는다.
 // 사용:
-//   osascript -l JavaScript bw.js setup           셋업 창(서버 주소 · API 키 · 마스터 암호)으로 잠금을 푼다
+//   osascript -l JavaScript bw.js setup           셋업 창(서버 주소 · API 키 · 마스터 암호)으로 잠금을 풀고, 이어서 동기화할 폴더를 고른다
+//   osascript -l JavaScript bw.js folders         동기화할 폴더 선택 창. keyring 폴더는 늘 포함, 다른 폴더는 읽기 전용(config.json 의 extraFolders)
 //   osascript -l JavaScript bw.js unlock          표준 입력의 마스터 암호로 사용자 키를 풀어 키체인에 두고 금고를 받는다
 //   osascript -l JavaScript bw.js pull            금고를 받아 로컬 사본을 바꾼다. 오프라인이면 종료 코드 2, 잠금 해제가 필요하면 4
 //   osascript -l JavaScript bw.js list [--site 주소] [--match 단어] [--any]
@@ -518,7 +519,7 @@ function config() {
     conf.bitwarden = bw;
     writePrivate(path, JSON.stringify(conf, null, 2) + '\n');
   }
-  return { server: bw.server, folder: bw.folder || 'keyring', deviceId: bw.deviceId };
+  return { server: bw.server, folder: bw.folder || 'keyring', extraFolders: Array.isArray(bw.extraFolders) ? bw.extraFolders : [], deviceId: bw.deviceId };
 }
 
 /**
@@ -781,43 +782,99 @@ function userKey() {
 }
 
 /**
- * 로컬 사본에서 keyring 폴더의 항목들. 이름을 복호화해 규칙에 맞는 것만, 같은 이름이 여럿이면 뺀다
- * @return {{items: Object<string, Object>, skipped: number, dup: string[]}}
+ * 폴더 ID → { name, primary, rank }. 쓰기 폴더(keyring, rank 0)와 셋업에서 고른 다른 폴더(extraFolders 순서대로 rank 1, 2, ...)만
  */
-function vaultItems(vault, key, folderName) {
-  const folder = (vault.folders || []).find((x) => {
+function selectedFolders(vault, key, conf) {
+  const out = {};
+  (vault.folders || []).forEach((x) => {
+    let name;
     try {
-      return decStr(x.name, key) === folderName;
+      name = decStr(x.name, key);
     } catch (e) {
-      return false;
+      return;
+    }
+    if (name === conf.folder) {
+      out[x.id] = { name, primary: true, rank: 0 };
+    } else if (conf.extraFolders.includes(name)) {
+      out[x.id] = { name, primary: false, rank: conf.extraFolders.indexOf(name) + 1 };
     }
   });
+  return out;
+}
+
+/**
+ * 다른 폴더 항목의 키링 이름(환경 변수 <이름>_PW 등에 쓰므로 영문 대문자 · 숫자 · _).
+ * 대문자로 바꾸고 영문 · 숫자가 아닌 글자는 _ (예: github.com -> GITHUB_COM). 남는 글자가 없으면(한글 이름 등) ITEM_<항목 ID 앞 8자리>
+ */
+function derivedName(title, id) {
+  const n = String(title).toUpperCase().replace(/[^A-Z0-9]+/g, '_').replace(/^_+|_+$/g, '');
+  if (n && !n.startsWith('KS_')) {
+    return n;
+  }
+  return `ITEM_${String(id).replace(/[^0-9a-fA-F]/g, '').slice(0, 8).toUpperCase()}`;
+}
+
+/**
+ * 로컬 사본에서 키링 항목들. 우선순위: keyring 폴더 > 다른 폴더(고른 순서).
+ * keyring 폴더는 이름 규칙(keyring/NAME)에 맞는 것만 쓰고, 같은 이름이 여럿이면 모두 빼고 알린다(직접 관리하는 폴더의 실수로 본다).
+ * 다른 폴더는 이름을 바꿔 쓰고(derivedName), 앞 순위가 이미 쓴 이름이면 _2, _3 을 붙인다(빼지 않음). 찾기는 웹사이트 · 메모로 한다
+ * @return {{items: Object<string, {cipher: Object, key: Object, folder: string, primary: boolean}>, skipped: number, dup: string[]}}
+ */
+function vaultItems(vault, key, conf) {
+  const folders = selectedFolders(vault, key, conf);
   const items = {};
   const dup = new Set();
   let skipped = 0;
-  if (!folder) {
-    return { items, skipped, dup: [] };
-  }
+  const entries = [];
   for (const c of vault.ciphers || []) {
-    if (c.folderId !== folder.id) {
+    const f = folders[c.folderId];
+    if (!f) {
       continue;
     }
     // 항목 키가 있으면 사용자 키로 풀어 그 항목의 칸을 연다
     const k = c.key ? unwrapKey(c.key, key) : key;
-    const title = decStr(c.name, k);
-    const name = title.startsWith(PREFIX) ? title.slice(PREFIX.length) : title;
+    entries.push({ c, k, f, title: decStr(c.name, k) });
+  }
+  // keyring 폴더 먼저
+  entries.filter((e) => e.f.primary).forEach((e) => {
+    const name = e.title.startsWith(PREFIX) ? e.title.slice(PREFIX.length) : e.title;
     if (!NAME_RE.test(name) || name.startsWith('KS_')) {
       skipped++;
-      continue;
+      return;
     }
     if (items[name]) {
       dup.add(name);
-      continue;
+      return;
     }
-    items[name] = { cipher: c, key: k };
-  }
+    items[name] = { cipher: e.c, key: e.k, folder: e.f.name, primary: true };
+  });
   dup.forEach((n) => delete items[n]);
+  // 다른 폴더: 고른 순서, 같은 폴더 안에서는 제목 · ID 순(이름이 매번 같게)
+  entries.filter((e) => !e.f.primary)
+    .sort((a, b) => a.f.rank - b.f.rank || (a.title < b.title ? -1 : a.title > b.title ? 1 : 0) || (a.c.id < b.c.id ? -1 : 1))
+    .forEach((e) => {
+      const base = derivedName(e.title, e.c.id);
+      let name = base;
+      for (let i = 2; items[name] || dup.has(name); i++) {
+        name = `${base}_${i}`;
+      }
+      items[name] = { cipher: e.c, key: e.k, folder: e.f.name, primary: false };
+    });
   return { items, skipped, dup: Array.from(dup).sort() };
+}
+
+/** 로컬 사본은 고른 폴더(keyring + extraFolders)의 항목만 남겨 저장한다(폴더 목록은 폴더 선택 창에 쓰려고 모두 둔다) */
+function saveVault(vault, key, conf) {
+  const folders = selectedFolders(vault, key, conf);
+  const trimmed = Object.assign({}, vault, { ciphers: (vault.ciphers || []).filter((c) => folders[c.folderId]) });
+  writePrivate(VAULT, JSON.stringify(trimmed));
+}
+
+/** 키링 폴더 밖 항목은 바꾸지 않는다(사람이 쓰는 폴더를 AI 가 고치지 않게) */
+function ensureWritable(it, name) {
+  if (it && !it.primary) {
+    throw new KsError(`${PREFIX}${name} 은 ${it.folder} 폴더 항목이라 키링에서 바꾸지 않습니다. Bitwarden 앱에서 고치십시오.`, 1);
+  }
 }
 
 function loadVault() {
@@ -917,8 +974,8 @@ function unlock(pw) {
   }
   const userK = keyFromBytes(uk);
   kcWrite(KEY_ITEM, vault.email, toB64(uk));
-  writePrivate(VAULT, JSON.stringify(vault));
-  const { items } = vaultItems(vault, userK, conf.folder);
+  saveVault(vault, userK, conf);
+  const { items } = vaultItems(vault, userK, conf);
   return `잠금 해제했습니다: ${vault.email} (${conf.folder} 폴더 항목 ${Object.keys(items).length}개)`;
 }
 
@@ -941,9 +998,9 @@ function cmdPull() {
       throw new KsError('저장된 사용자 키로 금고를 풀지 못했습니다(키 교체). 셋업에서 다시 잠금 해제하십시오.', 4);
     }
   }
-  writePrivate(VAULT, JSON.stringify(vault));
-  const { items, skipped, dup } = vaultItems(vault, key, conf.folder);
-  const out = [`받았습니다: ${conf.folder} 폴더 항목 ${Object.keys(items).length}개`];
+  saveVault(vault, key, conf);
+  const { items, skipped, dup } = vaultItems(vault, key, conf);
+  const out = [`받았습니다: 항목 ${Object.keys(items).length}개 (${[conf.folder].concat(conf.extraFolders).join(', ')} 폴더)`];
   if (skipped) {
     out.push(`이름 규칙에 맞지 않아 뺀 항목 ${skipped}개`);
   }
@@ -977,11 +1034,11 @@ function cmdList(argv) {
     }
   }
   const conf = config();
-  const { items, skipped, dup } = vaultItems(loadVault(), userKey(), conf.folder);
+  const { items, skipped, dup } = vaultItems(loadVault(), userKey(), conf);
   const rows = Object.keys(items).sort().map((n) => Object.assign({ name: n }, fields(items[n])))
     .filter((r) => listMatches(r, site, match, any));
   if (skipped) {
-    warn(`[agent-keyring 알림] Bitwarden ${conf.folder} 폴더에 이름 규칙(영문 대문자 · 숫자 · _)에 맞지 않는 항목 ${skipped}개가 있어 뺐습니다`);
+    warn(`[agent-keyring 알림] Bitwarden ${conf.folder} 폴더에 이름 규칙(keyring/ 뒤 영문 대문자 · 숫자 · _)에 맞지 않는 항목 ${skipped}개가 있어 뺐습니다`);
   }
   if (dup.length) {
     warn(`[agent-keyring 알림] Bitwarden ${conf.folder} 폴더에 같은 이름이 여럿이라 뺀 항목: ${dup.join(', ')}`);
@@ -997,7 +1054,7 @@ function cmdGet(argv) {
     throw new KsError('사용: bw.js get NAME user|site|memo', 2);
   }
   const conf = config();
-  const it = vaultItems(loadVault(), userKey(), conf.folder).items[argv[0]];
+  const it = vaultItems(loadVault(), userKey(), conf).items[argv[0]];
   if (!it) {
     throw new KsError('', 44);
   }
@@ -1018,7 +1075,7 @@ function cmdEnv(argv) {
     throw new KsError('항목 이름이 필요함 (예: JIRA, GITHUB:PW, JIRA,DB:USER+PW)', 44);
   }
   const conf = config();
-  const { items } = vaultItems(loadVault(), userKey(), conf.folder);
+  const { items } = vaultItems(loadVault(), userKey(), conf);
   const add = {};
   for (const spec of specs) {
     const [name, fl] = spec.split(':');
@@ -1082,8 +1139,8 @@ function session() {
   const u = urls(conf.server);
   const key = userKey();
   const vault = fetchVault(conf, u);
-  writePrivate(VAULT, JSON.stringify(vault));
-  return { conf, u, key, vault, items: vaultItems(vault, key, conf.folder).items };
+  saveVault(vault, key, conf);
+  return { conf, u, key, vault, items: vaultItems(vault, key, conf).items };
 }
 
 /** keyring 폴더 ID. 없으면 만든다 */
@@ -1160,7 +1217,7 @@ function cmdPut() {
   }
   const s = session();
   const updated = putItem(s, name, user, site, memo, pw);
-  writePrivate(VAULT, JSON.stringify(fetchVault(s.conf, s.u)));
+  saveVault(fetchVault(s.conf, s.u), s.key, s.conf);
   return [`제목: ${PREFIX}${name}`, `사용자 이름: ${user}`, `웹사이트: ${site}`, `메모: ${memo}`, `암호 길이: ${Array.from(pw).length}`,
     updated ? 'Bitwarden 항목을 고쳤습니다.' : `Bitwarden ${s.conf.folder} 폴더에 저장했습니다.`].join('\n');
 }
@@ -1172,6 +1229,7 @@ function cmdPut() {
 function putItem(s, name, user, site, memo, pw) {
   const now = new Date().toISOString();
   const old = s.items[name];
+  ensureWritable(old, name);
   if (old) {
     const c = fullCipher(s, old.cipher.id);
     const k = old.key;
@@ -1327,7 +1385,7 @@ function cmdFromKeychain(argv) {
     moved++;
   }
   if (!dry) {
-    writePrivate(VAULT, JSON.stringify(fetchVault(s.conf, s.u)));
+    saveVault(fetchVault(s.conf, s.u), s.key, s.conf);
   }
   out.push(dry ? `옮길 항목 ${names.length - skipped}개, 건너뛸 항목 ${skipped}개 (아직 옮기지 않았습니다)`
     : `옮긴 항목 ${moved}개, 건너뛴 항목 ${skipped}개. 키체인 원본은 그대로 두었습니다.`);
@@ -1351,11 +1409,12 @@ function cmdRename(argv) {
     throw new KsError(`이미 있음: ${newName}`, 1);
   }
   const it = s.items[oldName];
+  ensureWritable(it, oldName);
   const c = fullCipher(s, it.cipher.id);
   c.name = encStr(PREFIX + newName, it.key);
   c.lastKnownRevisionDate = c.revisionDate;
   putCipher(s, 'PUT', `/ciphers/${c.id}`, c);
-  writePrivate(VAULT, JSON.stringify(fetchVault(s.conf, s.u)));
+  saveVault(fetchVault(s.conf, s.u), s.key, s.conf);
   return `이름을 바꿨습니다: ${PREFIX}${oldName} -> ${PREFIX}${newName}`;
 }
 
@@ -1369,11 +1428,12 @@ function cmdDelete(argv) {
   if (!it) {
     throw new KsError(`없음: ${PREFIX}${argv[0]}`, 44);
   }
+  ensureWritable(it, argv[0]);
   const res = api(s.conf, s.u, 'PUT', `/ciphers/${it.cipher.id}/delete`);
   if (res.status !== 200 && res.status !== 204) {
     throw new KsError(`삭제하지 못했습니다 (${errText(res)})`, 1);
   }
-  writePrivate(VAULT, JSON.stringify(fetchVault(s.conf, s.u)));
+  saveVault(fetchVault(s.conf, s.u), s.key, s.conf);
   return `휴지통으로 옮겼습니다: ${PREFIX}${argv[0]} (Bitwarden 앱의 휴지통에서 되살릴 수 있음)`;
 }
 
@@ -1383,7 +1443,7 @@ function cmdStatus() {
   const unlocked = Boolean(kcRead(KEY_ITEM));
   let count = '-';
   if (v && unlocked) {
-    count = String(Object.keys(vaultItems(v, userKey(), conf.folder).items).length);
+    count = String(Object.keys(vaultItems(v, userKey(), conf).items).length);
   }
   return [`서버: ${conf.server}`, `계정: ${v ? v.email : '-'}`, `잠금 해제: ${unlocked ? '됨' : '안 됨'}`,
     `${conf.folder} 폴더 항목: ${count}`, `마지막으로 받은 시각: ${v ? v.fetched : '-'}`].join('\n');
@@ -1395,7 +1455,7 @@ function cmdHas(argv) {
     throw new KsError('사용: bw.js has NAME [NAME...]', 2);
   }
   const conf = config();
-  const { items } = vaultItems(loadVault(), userKey(), conf.folder);
+  const { items } = vaultItems(loadVault(), userKey(), conf);
   const missing = argv.filter((n) => !items[n]);
   if (missing.length) {
     throw new KsError(missing.map((n) => `없음: ${PREFIX}${n}`).join('\n'), 44);
@@ -1446,7 +1506,15 @@ function cmdSetup() {
       updateConfig((c) => {
         c.bitwarden = Object.assign({}, c.bitwarden, { server: values.server.trim().replace(/\/+$/, '') });
       });
-      return unlock(values.pw);
+      const res = unlock(values.pw);
+      // 잠금 해제에 이어 동기화할 폴더를 고른다(다른 폴더가 있을 때만 창이 뜬다)
+      let folders = '';
+      try {
+        folders = chooseFolders(app);
+      } catch (e) {
+        folders = `폴더 선택을 건너뛰었습니다 (${e.message})`;
+      }
+      return `${res}\n${folders}`;
     } catch (e) {
       if (!(e instanceof KsError)) {
         throw e;
@@ -1613,6 +1681,102 @@ function setupController() {
   return KS_SETUP_CONTROLLER;
 }
 
+/**
+ * 동기화할 폴더를 고르는 창. keyring 폴더는 늘 포함(바꿀 수 없음). 나머지 폴더는 체크 상자로 고른다
+ * @param {string[]} names keyring 을 뺀 금고의 폴더 이름
+ * @param {string[]} selected 지금 고른 폴더
+ * @return {?string[]} 고른 폴더, 취소하면 null
+ */
+function askFolders(app, primary, names, selected) {
+  const alert = $.NSAlert.alloc.init;
+  alert.messageText = '동기화할 Bitwarden 폴더';
+  alert.informativeText = `${primary} 폴더는 늘 포함하고, 키링으로 저장 · 변경 · 삭제합니다.\n다른 폴더의 항목은 읽기와 with-keyring 에만 쓰고 바꾸지 않습니다. 이름은 대문자와 _ 로 바꿔 쓰고(예: github.com -> GITHUB_COM), 겹치면 keyring 폴더 · 위쪽 폴더가 우선이며 나머지는 _2, _3 을 붙입니다.`;
+  alert.addButtonWithTitle('저장');
+  alert.addButtonWithTitle('취소');
+  const row = 24;
+  const width = 420;
+  const all = [primary].concat(names);
+  const inner = $.NSView.alloc.initWithFrame($.NSMakeRect(0, 0, width, row * all.length));
+  const boxes = all.map((n, i) => {
+    const b = $.NSButton.checkboxWithTitleTargetAction(n === primary ? `${n} (늘 포함)` : n, $(), null);
+    b.frame = $.NSMakeRect(0, row * (all.length - 1 - i), width, row - 2);
+    b.state = n === primary || selected.includes(n) ? $.NSControlStateValueOn : $.NSControlStateValueOff;
+    if (n === primary) {
+      b.enabled = false;
+    }
+    inner.addSubview(b);
+    return b;
+  });
+  // 폴더가 많으면 스크롤
+  const visible = Math.min(all.length, 12) * row;
+  const scroll = $.NSScrollView.alloc.initWithFrame($.NSMakeRect(0, 0, width + 20, visible));
+  scroll.hasVerticalScroller = all.length > 12;
+  scroll.documentView = inner;
+  inner.scrollPoint($.NSMakePoint(0, row * all.length));
+  alert.accessoryView = scroll;
+  app.activateIgnoringOtherApps(true);
+  const answer = alert.runModal;
+  if (Number(answer) !== Number($.NSAlertFirstButtonReturn)) {
+    return null;
+  }
+  return names.filter((n, i) => Number(boxes[i + 1].state) === Number($.NSControlStateValueOn));
+}
+
+/**
+ * 폴더 선택 창을 띄워 config.json 의 extraFolders 를 바꾸고 로컬 사본을 다시 받는다. 오프라인이면 설정만 바꾸고 다음 받기 때 반영
+ * @return {string} 결과 줄
+ */
+function chooseFolders(app) {
+  const conf = config();
+  const u = urls(conf.server);
+  const key = userKey();
+  let vault;
+  let offline = false;
+  try {
+    vault = fetchVault(conf, u);
+  } catch (e) {
+    if (!(e instanceof KsError) || e.code !== 2) {
+      throw e;
+    }
+    vault = loadVault();
+    offline = true;
+  }
+  const names = [];
+  (vault.folders || []).forEach((x) => {
+    try {
+      const n = decStr(x.name, key);
+      if (n !== conf.folder && !names.includes(n)) {
+        names.push(n);
+      }
+    } catch (e) {
+      // 풀 수 없는 폴더 이름은 뺀다
+    }
+  });
+  names.sort((a, b) => a.localeCompare(b));
+  if (!names.length) {
+    return `${conf.folder} 폴더 밖의 폴더가 없습니다.`;
+  }
+  const picked = askFolders(app, conf.folder, names, conf.extraFolders);
+  if (!picked) {
+    return '폴더 선택을 취소했습니다.';
+  }
+  updateConfig((c) => {
+    c.bitwarden = Object.assign({}, c.bitwarden, { extraFolders: picked });
+  });
+  const next = config();
+  saveVault(vault, key, next);
+  const n = Object.keys(vaultItems(vault, key, next).items).length;
+  return `동기화할 폴더: ${[conf.folder].concat(picked).join(', ')} (항목 ${n}개)${offline ? ' - 오프라인이라 저장된 사본 기준입니다. 다음 받기 때 반영됩니다.' : ''}`;
+}
+
+/** folders 명령: 폴더 선택 창 */
+function cmdFolders() {
+  ObjC.import('Cocoa');
+  const app = $.NSApplication.sharedApplication;
+  app.setActivationPolicy($.NSApplicationActivationPolicyAccessory);
+  return chooseFolders(app);
+}
+
 /** osascript 창에는 메뉴 막대가 없어 편집 메뉴를 붙여야 단축키 붙여넣기가 된다(prompt.js 와 같음) */
 function installEditMenu(app) {
   const mainMenu = $.NSMenu.alloc.init;
@@ -1656,6 +1820,9 @@ function main(argv) {
   if (cmd === 'setup') {
     return cmdSetup();
   }
+  if (cmd === 'folders') {
+    return cmdFolders();
+  }
   if (cmd === 'from-keychain') {
     return cmdFromKeychain(rest);
   }
@@ -1668,7 +1835,7 @@ function main(argv) {
   if (cmd === 'delete') {
     return cmdDelete(rest);
   }
-  throw new KsError('사용: bw.js setup | unlock | pull | put | rename OLD NEW | delete NAME | list [--site 주소] [--match 단어] [--any] | get NAME user|site|memo | has NAME... | env NAME[:칸+칸] (with-keyring.sh 전용) | status', 2);
+  throw new KsError('사용: bw.js setup | folders | unlock | pull | put | rename OLD NEW | delete NAME | list [--site 주소] [--match 단어] [--any] | get NAME user|site|memo | has NAME... | env NAME[:칸+칸] (with-keyring.sh 전용) | status', 2);
 }
 
 /**
