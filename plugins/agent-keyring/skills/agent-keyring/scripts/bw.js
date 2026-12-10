@@ -1427,9 +1427,6 @@ function askSetup(app, values, info, hasSecret) {
   const link = $.NSButton.buttonWithTitleTargetAction('Bitwarden 웹 금고에서 API 키 보기 (설정 > 보안 > 키)', KS_SETUP_CONTROLLER, 'openApiKeyPage:');
   link.bordered = false;
   link.contentTintColor = $.NSColor.linkColor;
-  link.attributedTitle = $.NSAttributedString.alloc.initWithStringAttributes(link.title, $({
-    NSColor: $.NSColor.linkColor, NSUnderline: 1,
-  }));
   link.frame = $.NSMakeRect(labelWidth - 4, row * fields.length + 2, inputWidth, 20);
   view.addSubview(link);
   const focusables = inputs.map((x) => (x.pair ? x.pair.secure : x));
