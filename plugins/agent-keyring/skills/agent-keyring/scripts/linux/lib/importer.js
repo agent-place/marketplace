@@ -365,7 +365,7 @@ function defaultFiles() {
  * @param {(s: string) => void} say 출력
  * @return {{code: number, moved: number}}
  */
-function runImport(args, store, say) {
+async function runImport(args, store, say) {
   const files = [];
   let i = 0;
   while (args[i] === '--file') {
@@ -426,25 +426,25 @@ function runImport(args, store, say) {
   let failed = 0;
   let moved = 0;
   const rmLines = {}; // "파일<SEP>줄" -> 동작
-  sel.forEach((s) => {
+  for (const s of sel) {
     const n = s.split('=')[0];
     let nm = s.includes('=') ? s.slice(s.indexOf('=') + 1) : '';
     if (!/^[0-9]+$/.test(n) || Number(n) < 1 || Number(n) > c.length) {
       say(`건너뜀: ${s} (없는 번호)`);
       failed = 1;
-      return;
+      continue;
     }
     const x = c[Number(n) - 1];
     nm = nm || x.name;
     if (!C.NAME_RE.test(nm) || nm.startsWith('KS_')) {
       say(`건너뜀: ${n} (이름 규칙에 맞지 않음: ${nm})`);
       failed = 1;
-      return;
+      continue;
     }
     if (exists(nm)) {
       say(`건너뜀: ${n} (keyring/${nm} 이 이미 있음. 다른 이름으로: ${n}=새이름)`);
       failed = 1;
-      return;
+      continue;
     }
     const site = C.byteLen(x.site) > 256 ? '' : x.site;
     const item = { user: x.user || user0, pw: x.val, site, memo: x.memo };
@@ -452,19 +452,19 @@ function runImport(args, store, say) {
     if (bad) {
       say(`건너뜀: ${n} (${bad})`);
       failed = 1;
-      return;
+      continue;
     }
     try {
-      store.save(nm, item);
+      await store.put(nm, item);
     } catch (e) {
       say(`실패: ${n} 저장을 확인하지 못함 (원본 유지)`);
       failed = 1;
-      return;
+      continue;
     }
     say(`옮김: ${shortPath(x.file)}:${x.line} -> keyring/${nm} (길이 ${C.charLen(x.val)})`);
     moved++;
     rmLines[x.file + SEP + x.line] = x.rm === 'comment' ? `comment:${nm}:${x.key}` : x.rm;
-  });
+  }
   c.forEach((x) => {
     x.val = '';
   });

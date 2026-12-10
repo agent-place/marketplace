@@ -1,8 +1,9 @@
 'use strict';
-// Bitwarden 저장소 (config.json 의 store 가 "bitwarden"). macOS bw.js 와 같은 규칙 · 같은 로컬 사본 형식이다.
+// agent-keyring 저장소 (리눅스 · Termux). Bitwarden 금고의 항목을 읽고 쓴다. macOS bw.js 와 같은 규칙 · 같은 로컬 사본 형식이다.
 // 금고의 keyring 폴더 항목만 다룬다. 서버가 준 암호문을 설정 폴더의 bitwarden/vault.json 에 그대로 두고(평문 저장 없음), 읽을 때 필요한 칸만 복호화한다.
 // 바탕 저장소(Secret Service · 암호화 파일)에는 개인 API 키(keyring/KS_BW_API, 사용자 이름 = client_id, 암호 = client_secret)와
-// 복호화한 사용자 키(keyring/KS_BW_KEY)만 둔다. 마스터 암호는 저장하지 않는다.
+// 복호화한 사용자 키(keyring/KS_BW_KEY), 만료 전 접근 토큰(keyring/KS_BW_TOKEN)만 둔다. 마스터 암호는 저장하지 않는다.
+// 쓰기(저장 · 이름 변경 · 삭제)는 온라인에서만 된다.
 // 암호문은 EncString 형식 2(AES-256-CBC + HMAC-SHA256)만 받고, MAC 을 먼저 확인한다. KDF 는 PBKDF2-SHA256 만 지원한다
 const fs = require('fs');
 const path = require('path');
@@ -12,11 +13,10 @@ const { PREFIX, confDir, readConfig, writeConfig, writeFileAtomic, ensureDir, no
 const NAME_RE = /^[A-Z0-9_]+$/;
 const KEY_ITEM = 'KS_BW_KEY';
 const API_ITEM = 'KS_BW_API';
+const TOKEN_ITEM = 'KS_BW_TOKEN';
 // Bitwarden DeviceType.LinuxCLI
 const DEVICE_TYPE = '25';
 const CLIENT_VERSION = '2026.11.1';
-const BLOCKED = '저장소가 Bitwarden 입니다. 아직 키링에서 Bitwarden 항목을 저장 · 변경 · 삭제할 수 없습니다. '
-  + 'Bitwarden 앱에서 keyring 폴더의 항목을 고친 뒤 "키링 동기화해줘" 로 받으십시오.';
 
 /** 종료 코드를 담은 오류 (1 실패, 2 네트워크, 4 잠금 해제 필요, 5 마스터 암호 틀림, 44 항목 없음) */
 class BwError extends Error {
@@ -75,6 +75,22 @@ function decrypt(enc, key) {
 function decStr(enc, key) {
   return enc ? decrypt(enc, key).toString('utf8') : '';
 }
+
+/** EncString 암호화(형식 2) */
+function encrypt(plain, key) {
+  const iv = crypto.randomBytes(16);
+  const c = crypto.createCipheriv('aes-256-cbc', key.enc, iv);
+  const ct = Buffer.concat([c.update(plain), c.final()]);
+  return `2.${iv.toString('base64')}|${ct.toString('base64')}|${hmac(key.mac, Buffer.concat([iv, ct])).toString('base64')}`;
+}
+
+/** 문자열을 EncString 으로. 빈 값은 null */
+const encStr = (s, key) => (s ? encrypt(Buffer.from(s, 'utf8'), key) : null);
+
+/** 로그인 항목의 URI 한 칸. 공식 클라이언트는 uriChecksum 이 맞지 않는 URI 를 버리므로 함께 넣는다(macOS bw.js 와 같음) */
+const uriEntry = (site, key) => ({
+  uri: encStr(site, key), uriChecksum: encStr(crypto.createHash('sha256').update(site, 'utf8').digest('base64'), key), match: null,
+});
 
 // ── 설정 · HTTP ─────────────────────────────────────────────
 
@@ -177,8 +193,8 @@ function errText(res) {
   return `${res.status}${m ? ` ${typeof m === 'string' ? m : JSON.stringify(m)}` : ''}`;
 }
 
-/** API 키로 접근 토큰을 받는다. 토큰은 저장하지 않는다 */
-async function token(base, conf, u) {
+/** API 키로 접근 토큰을 새로 받는다. {t, exp(초)} */
+async function requestToken(base, conf, u) {
   const api = base.get(API_ITEM, true);
   if (!api || !api.user || !api.pw) {
     throw new BwError(`Bitwarden API 키가 없습니다(${PREFIX}${API_ITEM}). "keyring.js bitwarden setup" 으로 입력하십시오.`, 4);
@@ -193,12 +209,43 @@ async function token(base, conf, u) {
   if (res.status !== 200 || !t) {
     throw new BwError(`Bitwarden 로그인에 실패했습니다 (${errText(res)}). API 키를 확인하십시오.`, 1);
   }
-  return t;
+  return { t, exp: Math.floor(Date.now() / 1000) + (Number(f(res.body, 'expires_in')) || 3600) };
+}
+
+let TOKEN = null;
+
+/** 접근 토큰. 로그인 횟수 제한에 걸리지 않게 만료 1분 전까지 바탕 저장소(keyring/KS_BW_TOKEN, 사용자 이름 = 만료 시각)에 두고 다시 쓴다 */
+async function accessToken(base, conf, u, fresh) {
+  if (!fresh) {
+    if (TOKEN) {
+      return TOKEN;
+    }
+    const c = base.get(TOKEN_ITEM, true);
+    if (c && Number(c.user) > Date.now() / 1000 + 60) {
+      TOKEN = c.pw;
+      return TOKEN;
+    }
+  }
+  const r = await requestToken(base, conf, u);
+  try {
+    base.save(TOKEN_ITEM, { user: String(r.exp), pw: r.t, site: '', memo: 'agent-keyring 내부 항목: Bitwarden 접근 토큰' });
+  } catch (e) {
+    // 저장하지 못해도 이 명령에서는 그대로 쓴다
+  }
+  TOKEN = r.t;
+  return TOKEN;
+}
+
+/** API 요청. 토큰이 거부되면(401) 한 번 새로 받아 다시 보낸다 */
+async function api(base, conf, u, method, pathAndQuery, opt = {}) {
+  const go = async (fresh) => http(method, `${u.api}${pathAndQuery}`, Object.assign({}, opt, { token: await accessToken(base, conf, u, fresh) }));
+  const res = await go(false);
+  return res.status === 401 ? go(true) : res;
 }
 
 /** 금고를 받아 keyring 폴더 항목이 들어 있을 수 있는 로그인 항목만 로컬 사본 형식으로 줄인다(암호문 그대로) */
-async function fetchVault(conf, u, tok) {
-  const res = await http('GET', `${u.api}/sync?excludeDomains=true`, { token: tok });
+async function fetchVault(base, conf, u) {
+  const res = await api(base, conf, u, 'GET', '/sync?excludeDomains=true');
   if (res.status !== 200 || !res.body) {
     throw new BwError(`금고를 받지 못했습니다 (${errText(res)})`, 1);
   }
@@ -207,6 +254,7 @@ async function fetchVault(conf, u, tok) {
     version: 1,
     server: conf.server,
     email: f(profile, 'email'),
+    userId: f(profile, 'id'),
     userKey: f(profile, 'key'),
     folders: (f(res.body, 'folders') || []).map((x) => ({ id: f(x, 'id'), name: f(x, 'name') })),
     ciphers: (f(res.body, 'ciphers') || [])
@@ -297,7 +345,7 @@ async function unlock(base, pw) {
   }
   const conf = config();
   const u = urls(conf.server);
-  const vault = await fetchVault(conf, u, await token(base, conf, u));
+  const vault = await fetchVault(base, conf, u);
   if (!vault.email || !vault.userKey) {
     throw new BwError('금고 응답에 계정 정보가 없습니다', 1);
   }
@@ -330,7 +378,7 @@ async function pull(base) {
   const conf = config();
   const u = urls(conf.server);
   const key = userKey(base);
-  const vault = await fetchVault(conf, u, await token(base, conf, u));
+  const vault = await fetchVault(base, conf, u);
   const check = vault.ciphers[0];
   if (check) {
     try {
@@ -363,15 +411,147 @@ function saveSetup(base, server, clientId, clientSecret) {
     throw new BwError('client_secret 을 입력하십시오', 1);
   }
   base.save(API_ITEM, { user: clientId, pw: secret, site: '', memo: 'agent-keyring 내부 항목: Bitwarden API 키' });
+  // API 키가 바뀌었을 수 있으므로 저장해 둔 접근 토큰은 버린다
+  base.remove(TOKEN_ITEM);
+  TOKEN = null;
   const c = readConfig();
   c.bitwarden = Object.assign({}, c.bitwarden, { server: server.trim().replace(/\/+$/, '') });
   writeConfig(c);
 }
 
-function setStore(kind) {
-  const c = readConfig();
-  c.store = kind;
-  writeConfig(c);
+// ── 쓰기(온라인에서만) ──────────────────────────────────────
+
+/** 서버에 쓰기 위한 준비: 사용자 키 · 최신 금고(로컬 사본도 바꿈) · keyring 폴더 항목 */
+async function session(base) {
+  const conf = config();
+  const u = urls(conf.server);
+  const key = userKey(base);
+  const vault = await fetchVault(base, conf, u);
+  saveVault(vault);
+  return { base, conf, u, key, vault, items: vaultItems(vault, key, conf.folder).items };
+}
+
+const refresh = async (s) => saveVault(await fetchVault(s.base, s.conf, s.u));
+
+/** keyring 폴더 ID. 없으면 만든다 */
+async function folderId(s) {
+  const found = (s.vault.folders || []).find((x) => {
+    try {
+      return decStr(x.name, s.key) === s.conf.folder;
+    } catch (e) {
+      return false;
+    }
+  });
+  if (found) {
+    return found.id;
+  }
+  const res = await api(s.base, s.conf, s.u, 'POST', '/folders', { json: { name: encStr(s.conf.folder, s.key) } });
+  if (res.status !== 200 || !f(res.body, 'id')) {
+    throw new BwError(`${s.conf.folder} 폴더를 만들지 못했습니다 (${errText(res)})`, 1);
+  }
+  return f(res.body, 'id');
+}
+
+/** camelCase 로 맞춘 객체(Vaultwarden 예전 버전은 PascalCase) */
+function camel(o) {
+  if (Array.isArray(o)) {
+    return o.map(camel);
+  }
+  if (o && typeof o === 'object') {
+    const out = {};
+    Object.keys(o).forEach((k) => {
+      out[k[0].toLowerCase() + k.slice(1)] = camel(o[k]);
+    });
+    return out;
+  }
+  return o;
+}
+
+/** 서버의 항목 전체(다루지 않는 칸 포함). 고칠 때 다른 칸을 잃지 않게 받은 그대로 다시 보낸다 */
+async function fullCipher(s, id) {
+  const res = await api(s.base, s.conf, s.u, 'GET', `/ciphers/${id}`);
+  if (res.status !== 200 || !res.body) {
+    throw new BwError(`항목을 받지 못했습니다 (${errText(res)})`, 1);
+  }
+  return camel(res.body);
+}
+
+async function putCipher(s, method, pathOnly, body) {
+  // encryptedFor: 이 계정의 사용자 키로 암호화했음을 알린다(서버가 확인)
+  const res = await api(s.base, s.conf, s.u, method, pathOnly, { json: Object.assign({}, body, { encryptedFor: s.vault.userId }) });
+  if (res.status !== 200) {
+    throw new BwError(`Bitwarden 에 저장하지 못했습니다 (${errText(res)})`, 1);
+  }
+}
+
+/**
+ * 항목 하나를 서버에 쓴다. 같은 이름이 있으면 고치고(다른 칸 · 항목 키 유지, 암호가 바뀌면 암호 기록에 남김), 없으면 새 항목 키로 만든다
+ * @return {Promise<boolean>} 고쳤으면 true
+ */
+async function putItem(s, name, item) {
+  const now = new Date().toISOString();
+  const old = s.items[name];
+  const user = item.user || '';
+  const site = item.site || '';
+  const memo = item.memo || '';
+  if (old) {
+    const c = await fullCipher(s, old.cipher.id);
+    const k = old.key;
+    const login = c.login || {};
+    const oldPw = decStr(old.cipher.password, k);
+    if (oldPw && oldPw !== item.pw) {
+      c.passwordHistory = [{ password: encStr(oldPw, k), lastUsedDate: now }].concat(c.passwordHistory || []).slice(0, 5);
+      login.passwordRevisionDate = now;
+    }
+    login.username = encStr(user, k);
+    login.password = encStr(item.pw, k);
+    const uris = login.uris || [];
+    login.uris = site ? [Object.assign({}, uris[0] || {}, uriEntry(site, k), { match: uris[0] ? uris[0].match : null })].concat(uris.slice(1)) : uris.slice(1);
+    c.login = login;
+    c.notes = encStr(memo, k);
+    c.lastKnownRevisionDate = c.revisionDate;
+    await putCipher(s, 'PUT', `/ciphers/${c.id}`, c);
+    return true;
+  }
+  // 새 항목 키(64바이트)를 사용자 키로 감싸 두고, 칸은 항목 키로 암호화(공식 클라이언트와 같은 형식)
+  const raw = crypto.randomBytes(64);
+  const k = symKey(raw);
+  await putCipher(s, 'POST', '/ciphers', {
+    type: 1, folderId: await folderId(s), key: encrypt(raw, s.key), name: encStr(PREFIX + name, k), notes: encStr(memo, k),
+    favorite: false, reprompt: 0,
+    login: { username: encStr(user, k), password: encStr(item.pw, k), uris: site ? [uriEntry(site, k)] : [], totp: null },
+  });
+  return false;
+}
+
+/** 2.x 가 바탕 저장소(Secret Service · 암호화 파일)에 둔 keyring/ 항목을 Bitwarden 으로 복사한다. 원본은 지우지 않는다 */
+async function fromBase(base, dry) {
+  const names = base.list().map((r) => r.name).filter((n) => NAME_RE.test(n) && !n.startsWith('KS_'));
+  if (!names.length) {
+    return ['옮길 예전 항목이 없습니다.'];
+  }
+  const s = await session(base);
+  const out = [];
+  let moved = 0;
+  let skipped = 0;
+  for (const n of names) {
+    if (s.items[n]) {
+      out.push(`건너뜀(Bitwarden 에 이미 있음): ${n}`);
+      skipped++;
+    } else if (dry) {
+      out.push(`옮길 항목: ${n}`);
+    } else {
+      await putItem(s, n, base.get(n, true));
+      out.push(`옮김: ${n}`);
+      moved++;
+    }
+  }
+  if (!dry) {
+    await refresh(s);
+  }
+  out.push(dry ? `옮길 항목 ${names.length - skipped}개, 건너뛸 항목 ${skipped}개 (아직 옮기지 않았습니다)`
+    : `옮긴 항목 ${moved}개, 건너뛴 항목 ${skipped}개. 예전 저장소의 원본은 그대로 두었습니다.`);
+  return out;
 }
 
 // ── 저장소 ──────────────────────────────────────────────────
@@ -424,23 +604,52 @@ class BitwardenStore {
     return out;
   }
 
+  /** 내부 항목(KS_)만. 사용자 항목은 put 으로 쓴다 */
   save(name, item) {
-    if (name.startsWith('KS_')) {
-      return this.base.save(name, item);
+    if (!name.startsWith('KS_')) {
+      throw new BwError('사용자 항목은 put 으로 저장합니다', 1);
     }
-    throw new BwError(BLOCKED, 1);
+    return this.base.save(name, item);
   }
 
-  remove(name) {
-    if (name.startsWith('KS_')) {
-      return this.base.remove(name);
-    }
-    throw new BwError(BLOCKED, 1);
+  /** 사용자 항목 저장(Bitwarden). 같은 이름이면 고친다. @return {Promise<boolean>} 고쳤으면 true */
+  async put(name, item) {
+    const s = await session(this.base);
+    const updated = await putItem(s, name, item);
+    await refresh(s);
+    return updated;
   }
 
-  all() {
-    throw new BwError('Bitwarden 저장소는 키링 동기화를 쓰지 않습니다', 1);
+  /** 이름 변경. 새 이름이 있으면 멈춘다 */
+  async rename(oldName, newName) {
+    const s = await session(this.base);
+    const it = s.items[oldName];
+    if (!it) {
+      throw new BwError(`없음: ${PREFIX}${oldName}`, 44);
+    }
+    if (s.items[newName]) {
+      throw new BwError(`이미 있음: ${newName}`, 1);
+    }
+    const c = await fullCipher(s, it.cipher.id);
+    c.name = encStr(PREFIX + newName, it.key);
+    c.lastKnownRevisionDate = c.revisionDate;
+    await putCipher(s, 'PUT', `/ciphers/${c.id}`, c);
+    await refresh(s);
+  }
+
+  /** Bitwarden 휴지통으로 옮긴다 */
+  async trash(name) {
+    const s = await session(this.base);
+    const it = s.items[name];
+    if (!it) {
+      throw new BwError(`없음: ${PREFIX}${name}`, 44);
+    }
+    const res = await api(s.base, s.conf, s.u, 'PUT', `/ciphers/${it.cipher.id}/delete`);
+    if (res.status !== 200 && res.status !== 204) {
+      throw new BwError(`삭제하지 못했습니다 (${errText(res)})`, 1);
+    }
+    await refresh(s);
   }
 }
 
-module.exports = { BitwardenStore, BwError, BLOCKED, unlock, pull, saveSetup, setStore, config, loadVault, vaultFile, decrypt, stretch, symKey };
+module.exports = { BitwardenStore, BwError, unlock, pull, saveSetup, fromBase, config, loadVault, vaultFile, decrypt, stretch, symKey };

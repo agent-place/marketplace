@@ -265,16 +265,12 @@ class FileStore {
 }
 
 /**
- * 쓸 저장소. 설정 파일의 store 가 "bitwarden" 이면 바탕 저장소를 감싼 Bitwarden 저장소(lib/bitwarden.js).
+ * 쓸 저장소: 바탕 저장소를 감싼 Bitwarden 저장소(lib/bitwarden.js). 사용자 항목은 Bitwarden, 내부 항목(KS_)은 바탕 저장소.
  * 바탕 저장소는 설정 파일에 적힌 것, 없으면 Secret Service 가 되면 secret, 아니면 file 로 정해 적어 둔다
  */
 function openStore() {
-  const base = openBaseStore();
-  if (!process.env.KS_STORE && readConfig().store === 'bitwarden') {
-    const { BitwardenStore } = require('./bitwarden');
-    return new BitwardenStore(base);
-  }
-  return base;
+  const { BitwardenStore } = require('./bitwarden');
+  return new BitwardenStore(openBaseStore());
 }
 
 /** 바탕 저장소(Secret Service · 암호화 파일) */
