@@ -107,7 +107,7 @@ async function bitwardenScreen(req, store, term) {
           try {
             bw.saveSetup(base, f('server').value, f('id').value.trim(), f('secret').value.trim());
             const message = await bw.unlock(base, f('pw').value);
-            return { done: { status: 'saved', message } };
+            return { done: { status: 'saved', message, next: 'folders' } };
           } catch (e) {
             f('pw').value = '';
             const focus = /client_id/.test(e.message) ? 'id' : /client_secret|API 키/.test(e.message) ? 'secret' : /서버/.test(e.message) ? 'server' : 'pw';
@@ -121,10 +121,34 @@ async function bitwardenScreen(req, store, term) {
   return result || { status: 'cancel' };
 }
 
+/**
+ * 동기화할 Bitwarden 폴더 선택 창. keyring 폴더는 늘 포함, 다른 폴더는 체크로 고른다(읽기 전용). 끝나면 {status: 'saved', message}
+ */
+async function foldersScreen(req, store, term) {
+  const bw = require('./bitwarden');
+  const base = store.base || store;
+  const choices = await bw.folderChoices(base);
+  if (!choices.names.length) {
+    return { status: 'saved', message: `${choices.primary} 폴더 밖의 폴더가 없습니다.` };
+  }
+  const checks = choices.names.map((n, i) => new Check({ key: `f${i}`, label: n, value: choices.selected.includes(n) }));
+  const result = await runForm({
+    title: 'agent-keyring  동기화할 Bitwarden 폴더',
+    items: checks,
+    info: [{ text: `${choices.primary} 폴더는 늘 포함하고 키링으로 저장 · 변경 · 삭제합니다. 다른 폴더는 읽기와 with 에만 쓰고, 이름은 대문자와 _ 로 바꾸며(github.com -> GITHUB_COM) 겹치면 _2, _3 을 붙입니다`, style: 'dim' }],
+    help: 'Space 선택  Tab 다음  Enter 저장  Esc 취소',
+    buttons: [
+      { label: '저장', action: () => ({ done: { status: 'saved', message: bw.applyFolders(choices, choices.names.filter((n, i) => checks[i].value)) } }) },
+      { label: '취소', action: () => ({ done: { status: 'cancel' } }) },
+    ],
+  }, term);
+  return result || { status: 'cancel' };
+}
+
 /** ~ 로 시작하는 폴더 경로를 홈 폴더로 */
 function expandHome(p) {
   const s = String(p || '').trim();
   return s === '~' ? home() : s.startsWith('~/') ? path.join(home(), s.slice(2)) : s;
 }
 
-module.exports = { saveScreen, bitwardenScreen, expandHome };
+module.exports = { saveScreen, bitwardenScreen, foldersScreen, expandHome };

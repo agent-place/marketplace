@@ -30,28 +30,94 @@ const vaultFile = () => path.join(confDir(), 'bitwarden', 'vault.json');
 
 // ── 암호 ────────────────────────────────────────────────────
 
-/** 64바이트 키(암호화 32 + MAC 32) */
+/** 64바이트 키(암호화 32 + MAC 32). Bitwarden 의 예전 형식(AES-CBC-HMAC) 키 */
 function symKey(buf) {
   if (buf.length !== 64) {
     throw new BwError(`키 길이가 맞지 않습니다 (${buf.length})`, 1);
   }
-  return { enc: buf.subarray(0, 32), mac: buf.subarray(32) };
+  return { kind: 'legacy', enc: buf.subarray(0, 32), mac: buf.subarray(32), raw: buf };
 }
+
+// Bitwarden v2 암호화(형식 7, COSE · XAES-256-GCM) 처리기. macOS 와 같은 cose.js 에 노드 crypto 기본 연산을 넣는다
+let COSE = null;
+function cose() {
+  if (COSE) {
+    return COSE;
+  }
+  const { createCose } = require('../../cose.js');
+  COSE = createCose({
+    aesEcb: (k, b) => {
+      const x = crypto.createCipheriv('aes-256-ecb', k, null);
+      x.setAutoPadding(false);
+      return new Uint8Array(Buffer.concat([x.update(b), x.final()]));
+    },
+    gcmEncrypt: (k, iv, aad, pt) => {
+      const g = crypto.createCipheriv('aes-256-gcm', k, iv);
+      g.setAAD(aad);
+      const ct = Buffer.concat([g.update(pt), g.final()]);
+      return { ct: new Uint8Array(ct), tag: new Uint8Array(g.getAuthTag()) };
+    },
+    gcmDecrypt: (k, iv, aad, ct, tag) => {
+      try {
+        const g = crypto.createDecipheriv('aes-256-gcm', k, iv);
+        g.setAAD(aad);
+        g.setAuthTag(tag);
+        return new Uint8Array(Buffer.concat([g.update(ct), g.final()]));
+      } catch (e) {
+        throw new BwError('암호문 검증(AES-GCM)에 실패했습니다', 1);
+      }
+    },
+    random: (n) => new Uint8Array(crypto.randomBytes(n)),
+  });
+  return COSE;
+}
+
+/** cose.js 의 일반 오류를 BwError 로 */
+function coseCall(fn) {
+  try {
+    return fn();
+  } catch (e) {
+    throw e instanceof BwError ? e : new BwError(e.message, 1);
+  }
+}
+
+/** 사용자 키 · 항목 키 바이트를 키 객체로. 64바이트는 예전 형식, 65바이트 이상은 v2(COSE 키) */
+function keyFromBytes(buf) {
+  return buf.length === 64 ? symKey(buf) : coseCall(() => cose().parseKeyBytes(new Uint8Array(buf)));
+}
+
+/** 항목 키 암호문을 풀어 키 객체로. 형식 7 은 내용 형식(COSE 키 · 예전 형식 키)에 따라 가른다 */
+function unwrapKey(enc, key) {
+  if (String(enc).startsWith('7.')) {
+    const r = coseCall(() => cose().decrypt(enc, key));
+    return r.format === 'cose-key' ? coseCall(() => cose().parseCoseKey(r.data)) : symKey(Buffer.from(r.data));
+  }
+  return symKey(decrypt(enc, key));
+}
+
+/** 새 항목 키(64바이트)를 사용자 키로 감싼다. v2 사용자 키면 형식 7(legacy-key) */
+const wrapKey = (raw, key) => (key.kind === 'xaes' ? coseCall(() => cose().wrapLegacyKey(new Uint8Array(raw), key)) : encrypt(raw, key));
 
 const hmac = (key, data) => crypto.createHmac('sha256', key).update(data).digest();
 
 /** 마스터 키를 HKDF-Expand(extract 없음)로 늘린 키 */
 function stretch(mk) {
   const expand = (info) => hmac(mk, Buffer.concat([Buffer.from(info), Buffer.from([1])]));
-  return { enc: expand('enc'), mac: expand('mac') };
+  return { kind: 'legacy', enc: expand('enc'), mac: expand('mac') };
 }
 
 /**
- * EncString 복호화. 형식 2 만 받고 MAC 이 다르면 값을 쓰지 않고 예외
+ * EncString 복호화. 형식 2 는 MAC 을 먼저 확인하고, 형식 7(v2)은 cose.js 로 푼다. 검증 실패 · 모르는 형식이면 값을 쓰지 않고 예외
  * @param {string} enc "2.iv|ct|mac"
  * @return {Buffer}
  */
 function decrypt(enc, key) {
+  if (String(enc).startsWith('7.')) {
+    return Buffer.from(coseCall(() => cose().decrypt(enc, key)).data);
+  }
+  if (key.kind === 'xaes') {
+    throw new BwError('형식 2 암호문에 v2 키를 쓸 수 없습니다', 1);
+  }
   const m = /^(\d+)\.([^|]+)\|([^|]+)\|([^|]+)$/.exec(String(enc));
   if (!m) {
     const t = /^(\d+)\./.exec(String(enc));
@@ -85,7 +151,12 @@ function encrypt(plain, key) {
 }
 
 /** 문자열을 EncString 으로. 빈 값은 null */
-const encStr = (s, key) => (s ? encrypt(Buffer.from(s, 'utf8'), key) : null);
+const encStr = (s, key) => {
+  if (!s) {
+    return null;
+  }
+  return key.kind === 'xaes' ? coseCall(() => cose().encryptText(s, key)) : encrypt(Buffer.from(s, 'utf8'), key);
+};
 
 /** 로그인 항목의 URI 한 칸. 공식 클라이언트는 uriChecksum 이 맞지 않는 URI 를 버리므로 함께 넣는다(macOS bw.js 와 같음) */
 const uriEntry = (site, key) => ({
@@ -106,7 +177,7 @@ function config() {
     c.bitwarden = bw;
     writeConfig(c);
   }
-  return { server: bw.server, folder: bw.folder || 'keyring', deviceId: bw.deviceId };
+  return { server: bw.server, folder: bw.folder || 'keyring', extraFolders: Array.isArray(bw.extraFolders) ? bw.extraFolders : [], deviceId: bw.deviceId };
 }
 
 /** 서버 주소에서 API · identity 주소 (macOS bw.js urls 와 같음) */
@@ -280,9 +351,12 @@ function loadVault() {
   }
 }
 
-function saveVault(v) {
+/** 로컬 사본은 고른 폴더(keyring + extraFolders)의 항목만 남겨 저장한다(폴더 목록은 폴더 선택에 쓰려고 모두 둔다) */
+function saveVault(v, key, conf) {
+  const folders = selectedFolders(v, key, conf);
+  const trimmed = Object.assign({}, v, { ciphers: (v.ciphers || []).filter((c) => folders[c.folderId]) });
   ensureDir(path.dirname(vaultFile()));
-  writeFileAtomic(vaultFile(), JSON.stringify(v), 0o600);
+  writeFileAtomic(vaultFile(), JSON.stringify(trimmed), 0o600);
 }
 
 /** 저장된 사용자 키. 없으면 종료 코드 4 */
@@ -291,46 +365,86 @@ function userKey(base) {
   if (!k || !k.pw) {
     throw new BwError('Bitwarden 잠금 해제가 필요합니다. "keyring.js bitwarden setup" 으로 마스터 암호를 입력하십시오.', 4);
   }
-  return symKey(Buffer.from(k.pw, 'base64'));
+  return keyFromBytes(Buffer.from(k.pw, 'base64'));
+}
+
+/** 폴더 ID -> { name, primary, rank }. keyring 폴더(rank 0)와 고른 다른 폴더(extraFolders 순서) (macOS bw.js 와 같음) */
+function selectedFolders(vault, key, conf) {
+  const out = {};
+  (vault.folders || []).forEach((x) => {
+    let name;
+    try {
+      name = decStr(x.name, key);
+    } catch (e) {
+      return;
+    }
+    if (name === conf.folder) {
+      out[x.id] = { name, primary: true, rank: 0 };
+    } else if (conf.extraFolders.includes(name)) {
+      out[x.id] = { name, primary: false, rank: conf.extraFolders.indexOf(name) + 1 };
+    }
+  });
+  return out;
+}
+
+/** 다른 폴더 항목의 키링 이름(macOS bw.js derivedName 과 같음) */
+function derivedName(title, id) {
+  const n = String(title).toUpperCase().replace(/[^A-Z0-9]+/g, '_').replace(/^_+|_+$/g, '');
+  if (n && !n.startsWith('KS_')) {
+    return n;
+  }
+  return `ITEM_${String(id).replace(/[^0-9a-fA-F]/g, '').slice(0, 8).toUpperCase()}`;
 }
 
 /**
- * 로컬 사본에서 keyring 폴더의 항목들. 이름 규칙에 맞는 것만, 같은 이름이 여럿이면 뺀다 (macOS bw.js vaultItems 와 같음)
- * @return {{items: Object<string, {cipher: Object, key: Object}>, skipped: number, dup: string[]}}
+ * 로컬 사본에서 키링 항목들(macOS bw.js vaultItems 와 같은 규칙). 우선순위: keyring 폴더 > 다른 폴더(고른 순서).
+ * keyring 폴더는 이름 규칙에 맞는 것만, 같은 이름이 여럿이면 빼고 알린다. 다른 폴더는 이름을 바꾸고, 겹치면 _2, _3 을 붙인다
  */
-function vaultItems(vault, key, folderName) {
-  const folder = (vault.folders || []).find((x) => {
-    try {
-      return decStr(x.name, key) === folderName;
-    } catch (e) {
-      return false;
-    }
-  });
+function vaultItems(vault, key, conf) {
+  const folders = selectedFolders(vault, key, conf);
   const items = {};
   const dup = new Set();
   let skipped = 0;
-  if (!folder) {
-    return { items, skipped, dup: [] };
-  }
+  const entries = [];
   for (const c of vault.ciphers || []) {
-    if (c.folderId !== folder.id) {
+    const f = folders[c.folderId];
+    if (!f) {
       continue;
     }
-    const k = c.key ? symKey(decrypt(c.key, key)) : key;
-    const title = decStr(c.name, k);
-    const name = title.startsWith(PREFIX) ? title.slice(PREFIX.length) : title;
+    const k = c.key ? unwrapKey(c.key, key) : key;
+    entries.push({ c, k, f, title: decStr(c.name, k) });
+  }
+  entries.filter((e) => e.f.primary).forEach((e) => {
+    const name = e.title.startsWith(PREFIX) ? e.title.slice(PREFIX.length) : e.title;
     if (!NAME_RE.test(name) || name.startsWith('KS_')) {
       skipped++;
-      continue;
+      return;
     }
     if (items[name]) {
       dup.add(name);
-      continue;
+      return;
     }
-    items[name] = { cipher: c, key: k };
-  }
+    items[name] = { cipher: e.c, key: e.k, folder: e.f.name, primary: true };
+  });
   dup.forEach((n) => delete items[n]);
+  entries.filter((e) => !e.f.primary)
+    .sort((a, b) => a.f.rank - b.f.rank || (a.title < b.title ? -1 : a.title > b.title ? 1 : 0) || (a.c.id < b.c.id ? -1 : 1))
+    .forEach((e) => {
+      const base = derivedName(e.title, e.c.id);
+      let name = base;
+      for (let i = 2; items[name] || dup.has(name); i++) {
+        name = `${base}_${i}`;
+      }
+      items[name] = { cipher: e.c, key: e.k, folder: e.f.name, primary: false };
+    });
   return { items, skipped, dup: Array.from(dup).sort() };
+}
+
+/** keyring 폴더 밖 항목은 바꾸지 않는다 */
+function ensureWritable(it, name) {
+  if (it && !it.primary) {
+    throw new BwError(`${PREFIX}${name} 은 ${it.folder} 폴더 항목이라 키링에서 바꾸지 않습니다. Bitwarden 앱에서 고치십시오.`, 1);
+  }
 }
 
 // ── 잠금 해제 · 받기 ────────────────────────────────────────
@@ -382,10 +496,10 @@ async function unlock(base, pw) {
   } catch (e) {
     throw /MAC/.test(e.message) ? new BwError('마스터 암호가 맞지 않습니다', 5) : e;
   }
-  symKey(uk);
+  const userK = keyFromBytes(uk);
   base.save(KEY_ITEM, { user: vault.email, pw: uk.toString('base64'), site: '', memo: 'agent-keyring 내부 항목: Bitwarden 사용자 키' });
-  saveVault(vault);
-  const { items } = vaultItems(vault, symKey(uk), conf.folder);
+  saveVault(vault, userK, conf);
+  const { items } = vaultItems(vault, userK, conf);
   return `잠금 해제했습니다: ${vault.email} (${conf.folder} 폴더 항목 ${Object.keys(items).length}개)`;
 }
 
@@ -401,14 +515,18 @@ async function pull(base) {
   const check = vault.ciphers[0];
   if (check) {
     try {
-      decrypt(check.key || check.name, key);
+      if (check.key) {
+        unwrapKey(check.key, key);
+      } else {
+        decrypt(check.name, key);
+      }
     } catch (e) {
       throw new BwError('저장된 사용자 키로 금고를 풀지 못했습니다(키 교체). "keyring.js bitwarden setup" 으로 다시 잠금 해제하십시오.', 4);
     }
   }
-  saveVault(vault);
-  const { items, skipped, dup } = vaultItems(vault, key, conf.folder);
-  const lines = [`받았습니다: ${conf.folder} 폴더 항목 ${Object.keys(items).length}개`];
+  saveVault(vault, key, conf);
+  const { items, skipped, dup } = vaultItems(vault, key, conf);
+  const lines = [`받았습니다: 항목 ${Object.keys(items).length}개 (${[conf.folder].concat(conf.extraFolders).join(', ')} 폴더)`];
   if (skipped) {
     lines.push(`이름 규칙에 맞지 않아 뺀 항목 ${skipped}개`);
   }
@@ -446,11 +564,11 @@ async function session(base) {
   const u = urls(conf.server);
   const key = userKey(base);
   const vault = await fetchVault(base, conf, u);
-  saveVault(vault);
-  return { base, conf, u, key, vault, items: vaultItems(vault, key, conf.folder).items };
+  saveVault(vault, key, conf);
+  return { base, conf, u, key, vault, items: vaultItems(vault, key, conf).items };
 }
 
-const refresh = async (s) => saveVault(await fetchVault(s.base, s.conf, s.u));
+const refresh = async (s) => saveVault(await fetchVault(s.base, s.conf, s.u), s.key, s.conf);
 
 /** keyring 폴더 ID. 없으면 만든다 */
 async function folderId(s) {
@@ -510,6 +628,7 @@ async function putCipher(s, method, pathOnly, body) {
 async function putItem(s, name, item) {
   const now = new Date().toISOString();
   const old = s.items[name];
+  ensureWritable(old, name);
   const user = item.user || '';
   const site = item.site || '';
   const memo = item.memo || '';
@@ -536,7 +655,7 @@ async function putItem(s, name, item) {
   const raw = crypto.randomBytes(64);
   const k = symKey(raw);
   await putCipher(s, 'POST', '/ciphers', {
-    type: 1, folderId: await folderId(s), key: encrypt(raw, s.key), name: encStr(PREFIX + name, k), notes: encStr(memo, k),
+    type: 1, folderId: await folderId(s), key: wrapKey(raw, s.key), name: encStr(PREFIX + name, k), notes: encStr(memo, k),
     favorite: false, reprompt: 0,
     login: { username: encStr(user, k), password: encStr(item.pw, k), uris: site ? [uriEntry(site, k)] : [], totp: null },
   });
@@ -573,6 +692,53 @@ async function fromBase(base, dry) {
   return out;
 }
 
+// ── 동기화할 폴더 ───────────────────────────────────────────
+
+/**
+ * 폴더 선택에 쓸 정보: keyring 을 뺀 금고의 폴더 이름(가나다순)과 지금 고른 폴더. 오프라인이면 로컬 사본의 폴더 목록
+ * @return {Promise<{names: string[], selected: string[], primary: string, offline: boolean, ctx: Object}>}
+ */
+async function folderChoices(base) {
+  const conf = config();
+  const u = urls(conf.server);
+  const key = userKey(base);
+  let vault;
+  let offline = false;
+  try {
+    vault = await fetchVault(base, conf, u);
+  } catch (e) {
+    if (e.ksCode !== 2) {
+      throw e;
+    }
+    vault = loadVault();
+    offline = true;
+  }
+  const names = [];
+  (vault.folders || []).forEach((x) => {
+    try {
+      const n = decStr(x.name, key);
+      if (n !== conf.folder && !names.includes(n)) {
+        names.push(n);
+      }
+    } catch (e) {
+      // 풀 수 없는 폴더 이름은 뺀다
+    }
+  });
+  names.sort((a, b) => a.localeCompare(b));
+  return { names, selected: conf.extraFolders.filter((n) => names.includes(n)), primary: conf.folder, offline, ctx: { vault, key } };
+}
+
+/** 고른 폴더를 config.json 의 extraFolders 에 쓰고 로컬 사본을 다시 저장한다. 결과 줄 */
+function applyFolders(choices, picked) {
+  const c = readConfig();
+  c.bitwarden = Object.assign({}, c.bitwarden, { extraFolders: picked });
+  writeConfig(c);
+  const conf = config();
+  saveVault(choices.ctx.vault, choices.ctx.key, conf);
+  const n = Object.keys(vaultItems(choices.ctx.vault, choices.ctx.key, conf).items).length;
+  return `동기화할 폴더: ${[conf.folder].concat(picked).join(', ')} (항목 ${n}개)${choices.offline ? ' - 오프라인이라 저장된 사본 기준입니다. 다음 받기 때 반영됩니다.' : ''}`;
+}
+
 // ── 저장소 ──────────────────────────────────────────────────
 
 /**
@@ -588,10 +754,10 @@ class BitwardenStore {
   /** keyring 폴더 항목. 알릴 것(규칙 위반 · 중복)은 this.notes 에 */
   items() {
     const conf = config();
-    const r = vaultItems(loadVault(), userKey(this.base), conf.folder);
+    const r = vaultItems(loadVault(), userKey(this.base), conf);
     this.notes = [];
     if (r.skipped) {
-      this.notes.push(`[agent-keyring 알림] Bitwarden ${conf.folder} 폴더에 이름 규칙(영문 대문자 · 숫자 · _)에 맞지 않는 항목 ${r.skipped}개가 있어 뺐습니다`);
+      this.notes.push(`[agent-keyring 알림] Bitwarden ${conf.folder} 폴더에 이름 규칙(keyring/ 뒤 영문 대문자 · 숫자 · _)에 맞지 않는 항목 ${r.skipped}개가 있어 뺐습니다`);
     }
     if (r.dup.length) {
       this.notes.push(`[agent-keyring 알림] Bitwarden ${conf.folder} 폴더에 같은 이름이 여럿이라 뺀 항목: ${r.dup.join(', ')}`);
@@ -646,6 +812,7 @@ class BitwardenStore {
     if (!it) {
       throw new BwError(`없음: ${PREFIX}${oldName}`, 44);
     }
+    ensureWritable(it, oldName);
     if (s.items[newName]) {
       throw new BwError(`이미 있음: ${newName}`, 1);
     }
@@ -663,6 +830,7 @@ class BitwardenStore {
     if (!it) {
       throw new BwError(`없음: ${PREFIX}${name}`, 44);
     }
+    ensureWritable(it, name);
     const res = await api(s.base, s.conf, s.u, 'PUT', `/ciphers/${it.cipher.id}/delete`);
     if (res.status !== 200 && res.status !== 204) {
       throw new BwError(`삭제하지 못했습니다 (${errText(res)})`, 1);
@@ -671,4 +839,4 @@ class BitwardenStore {
   }
 }
 
-module.exports = { BitwardenStore, BwError, unlock, pull, saveSetup, fromBase, config, loadVault, vaultFile, decrypt, stretch, symKey };
+module.exports = { BitwardenStore, BwError, unlock, pull, saveSetup, fromBase, folderChoices, applyFolders, config, loadVault, vaultFile, decrypt, stretch, symKey };

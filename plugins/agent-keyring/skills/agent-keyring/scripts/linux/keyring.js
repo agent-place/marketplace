@@ -16,7 +16,8 @@
 //   with NAME[:칸+칸][,NAME...] 명령 [인자...]  고른 칸만 환경 변수(<NAME>_USER · _PW · _URL · _MEMO)로 넣고 명령 하나 실행
 //   sync | sync --notice                        Bitwarden 금고 받기 · 마지막 받기 실패 알림
 //   setup                                       Bitwarden 셋업 입력창(서버 주소 · API 키 · 마스터 암호)
-//   bitwarden setup | unlock | pull | status    unlock: 표준 입력의 마스터 암호로 잠금 해제
+//   bitwarden setup | folders | unlock | pull | status
+//                                               folders: 동기화할 폴더 선택 창(keyring 폴더는 늘 포함, 다른 폴더는 읽기 전용). unlock: 표준 입력의 마스터 암호로 잠금 해제
 //   tui <요청 파일>                             (내부) 보이는 터미널에서 입력창을 실행
 //   store                                       쓰는 저장소
 //   import [--file 파일]... scan | apply [--remove-source (--backup | --no-backup)] 번호[=이름] ...
@@ -152,7 +153,10 @@ function screenEnv() {
 
 /** 입력창 종류(save · bitwarden)에 맞는 화면 함수 */
 function screenFor(screens, kind) {
-  return kind === 'save' ? screens.saveScreen : screens.bitwardenScreen;
+  if (kind === 'save') {
+    return screens.saveScreen;
+  }
+  return kind === 'folders' ? screens.foldersScreen : screens.bitwardenScreen;
 }
 
 /** 입력창을 띄운다. 터미널에 붙어 있으면 그 자리에서, 아니면 사용자가 보는 터미널에 */
@@ -164,7 +168,7 @@ async function showScreen(kind, req, manualArgs) {
   }
   const job = makeJob(Object.assign({ kind, env: screenEnv() }, req));
   try {
-    const r = runVisible(job, [NODE, SELF, 'tui', job.req], kind === 'save' ? '키링 저장' : '키링 Bitwarden 셋업');
+    const r = runVisible(job, [NODE, SELF, 'tui', job.req], kind === 'save' ? '키링 저장' : kind === 'folders' ? '키링 Bitwarden 폴더' : '키링 Bitwarden 셋업');
     if (r.result) {
       return r.result;
     }
@@ -470,7 +474,20 @@ async function cmdBitwarden(args) {
       return r.status === 'no-terminal' ? 3 : 1;
     }
     out(r.message);
+    // 잠금 해제에 이어 동기화할 폴더를 고른다
+    if (r.next === 'folders') {
+      return cmdBitwarden(['folders']);
+    }
     return 0;
+  }
+  if (sub === 'folders') {
+    const r = await showScreen('folders', {}, ['bitwarden', 'folders']);
+    if (r.status === 'cancel') {
+      out('폴더 선택을 취소했습니다.');
+      return 1;
+    }
+    out(r.message || '폴더를 고르지 못했습니다');
+    return r.status === 'saved' ? 0 : r.status === 'no-terminal' ? 3 : 1;
   }
   if (sub === 'unlock') {
     const pw = fs.readFileSync(0, 'utf8').replace(/\r?\n$/, '');
@@ -495,7 +512,7 @@ async function cmdBitwarden(args) {
     out(`마지막으로 받은 시각: ${v ? v.fetched : '-'}`);
     return 0;
   }
-  out('사용: keyring.js bitwarden setup | unlock | pull | status');
+  out('사용: keyring.js bitwarden setup | folders | unlock | pull | status');
   return 2;
 }
 
