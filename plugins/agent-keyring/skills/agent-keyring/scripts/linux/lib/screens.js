@@ -100,10 +100,10 @@ async function bitwardenScreen(req, store, term) {
     items: fields,
     start: req.clientId ? (old ? 'pw' : 'secret') : 'id',
     info: [{ text: 'API 키: Bitwarden 웹 금고 > 설정 > 보안 > 키 > API 키 보기. 항목은 금고의 keyring 폴더에서만 읽음. 값은 이 창에서만 쓰고 AI 에게 가지 않음', style: 'dim' }],
-    help: 'Tab 다음 칸  Enter 다음/잠금 해제  Ctrl+S 잠금 해제  Esc 취소',
+    help: 'Tab 다음 칸  Enter 다음/저장  Ctrl+S 저장  Esc 취소',
     buttons: [
       {
-        label: '잠금 해제',
+        label: '저장',
         action: async () => {
           try {
             bw.saveSetup(base, f('server').value, f('id').value.trim(), f('secret').value.trim());

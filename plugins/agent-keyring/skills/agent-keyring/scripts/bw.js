@@ -1522,9 +1522,10 @@ function cmdSetup() {
   const bw0 = readJson(`${CONF_DIR}/config.json`, {}).bitwarden || {};
   const api0 = kcRead(API_ITEM);
   let values = { server: bw0.server || 'https://vault.bitwarden.com', id: api0 ? api0.user : '', secret: '', pw: '' };
-  let info = 'client_id · client_secret 은 아래 링크(웹 금고의 설정 > 보안 > 키 > API 키 보기)에서 확인합니다.\n항목은 금고의 keyring 폴더에서만 읽습니다. 마스터 암호는 저장하지 않습니다.';
+  // 직전 시도의 실패 사유. 있으면 창 위쪽에 보인다
+  let error = '';
   for (;;) {
-    const r = askSetup(app, values, info, Boolean(api0 && api0.pw), Boolean(api0 || kcRead(KEY_ITEM) || readJson(VAULT, null)));
+    const r = askSetup(app, values, error, Boolean(api0 && api0.pw), Boolean(api0 || kcRead(KEY_ITEM) || readJson(VAULT, null)));
     if (r.disconnect) {
       if (confirmDisconnect(app)) {
         return disconnect();
@@ -1563,7 +1564,7 @@ function cmdSetup() {
       if (!(e instanceof KsError)) {
         throw e;
       }
-      info = e.message;
+      error = e.message;
       values.pw = '';
     }
   }
@@ -1585,21 +1586,15 @@ function apiKeyPage(server) {
 
 /**
  * 셋업 입력 창을 한 번 띄운다. 칸은 한 줄로 두고(긴 client_id 가 줄바꿈되지 않게), 암호 칸에는 평문 보기(눈) 버튼을 둔다.
- * 안내 아래의 링크 버튼은 서버 주소 칸에 맞는 웹 금고의 API 키 화면을 연다
+ * 입력 칸 위의 링크 버튼은 서버 주소 칸에 맞는 웹 금고의 API 키 화면을 연다.
+ * 버튼은 아래 한 줄에 둔다(왼쪽 연결 해지, 오른쪽 취소 · 저장. Windows 셋업 창과 같은 배치).
+ * NSAlert 은 버튼이 셋이면 세로로 쌓으므로 창을 직접 구성한다
+ * @param {string} error 직전 시도의 실패 사유. 있으면 창 위쪽에 빨간 글자로 보인다
  * @param {boolean} hasSecret 저장된 client_secret 이 있으면 비워 둬도 된다고 안내
  * @param {boolean} connected 연결돼 있으면 연결 해지 버튼을 둔다
  * @return {{ok: boolean, disconnect: boolean, values: Object}}
  */
-function askSetup(app, values, info, hasSecret, connected) {
-  const alert = $.NSAlert.alloc.init;
-  alert.messageText = 'Bitwarden 저장소';
-  alert.informativeText = info;
-  alert.addButtonWithTitle('잠금 해제');
-  alert.addButtonWithTitle('취소');
-  if (connected) {
-    // 이 기기의 Bitwarden 연결을 끊는다(확인 창을 한 번 더 띄움)
-    alert.addButtonWithTitle('연결 해지');
-  }
+function askSetup(app, values, error, hasSecret, connected) {
   const fields = [
     { key: 'server', label: '서버 주소', secure: false },
     { key: 'id', label: 'client_id', secure: false },
@@ -1660,7 +1655,7 @@ function askSetup(app, values, info, hasSecret, connected) {
   });
   KS_SETUP_PAIRS = pairs;
   const valueOf = (x) => (x.pair ? (x.pair.shown ? x.pair.plain : x.pair.secure) : x).stringValue.js;
-  // 안내 아래 링크: 서버 주소 칸에 맞는 API 키 화면
+  // 입력 칸 위 링크: 서버 주소 칸에 맞는 API 키 화면
   KS_SETUP_SERVER_INPUT = inputs[0];
   const link = $.NSButton.buttonWithTitleTargetAction('Bitwarden 웹 금고에서 API 키 보기 (설정 > 보안 > 키)', KS_SETUP_CONTROLLER, 'openApiKeyPage:');
   link.bordered = false;
@@ -1671,19 +1666,63 @@ function askSetup(app, values, info, hasSecret, connected) {
   focusables.forEach((input, i) => {
     input.nextKeyView = focusables[(i + 1) % focusables.length];
   });
-  alert.accessoryView = view;
-  alert.window.initialFirstResponder = focusables.find((input) => input.stringValue.js.length === 0) || focusables[3];
+  // 창: 위에서부터 실패 사유(있을 때만), 입력 칸, 버튼 줄
+  const pad = 20;
+  const buttonHeight = 32;
+  const formTop = pad + buttonHeight + 16;
+  let top = formTop + row * fields.length + linkRow;
+  let note = null;
+  if (error) {
+    note = $.NSTextField.wrappingLabelWithString(error);
+    note.font = $.NSFont.systemFontOfSize($.NSFont.smallSystemFontSize);
+    note.textColor = $.NSColor.systemRedColor;
+    const noteHeight = Math.ceil(note.cell.cellSizeForBounds($.NSMakeRect(0, 0, width, 10000)).height);
+    note.frame = $.NSMakeRect(pad, top + 10, width, noteHeight);
+    top += 10 + noteHeight;
+  }
+  const win = $.NSPanel.alloc.initWithContentRectStyleMaskBackingDefer(
+    $.NSMakeRect(0, 0, width + pad * 2, top + pad), $.NSWindowStyleMaskTitled, $.NSBackingStoreBuffered, false);
+  win.title = 'Bitwarden 저장소';
+  view.setFrameOrigin($.NSMakePoint(pad, formTop));
+  win.contentView.addSubview(view);
+  if (note) {
+    win.contentView.addSubview(note);
+  }
+  // 버튼마다 동작(창을 닫는 결과)을 따로 둔다. Return 은 저장, Esc 는 취소
+  const addButton = (title, action, key) => {
+    const button = $.NSButton.buttonWithTitleTargetAction(title, KS_SETUP_CONTROLLER, action);
+    button.keyEquivalent = key;
+    button.sizeToFit;
+    win.contentView.addSubview(button);
+    return { button, width: Math.max(Number(button.frame.size.width), 84) };
+  };
+  const ok = addButton('저장', 'setupSave:', '\r');
+  const cancel = addButton('취소', 'setupCancel:', '\u001b');
+  ok.button.frame = $.NSMakeRect(pad + width - ok.width, pad, ok.width, buttonHeight);
+  cancel.button.frame = $.NSMakeRect(pad + width - ok.width - 8 - cancel.width, pad, cancel.width, buttonHeight);
+  if (connected) {
+    // 이 기기의 Bitwarden 연결을 끊는다(확인 창을 한 번 더 띄움). 잘못 누르지 않게 저장 버튼과 떨어진 왼쪽에 둔다
+    const off = addButton('연결 해지', 'setupDisconnect:', '');
+    off.button.frame = $.NSMakeRect(pad, pad, off.width, buttonHeight);
+  }
+  win.initialFirstResponder = focusables.find((input) => input.stringValue.js.length === 0) || focusables[3];
+  win.center;
   app.activateIgnoringOtherApps(true);
-  const answer = alert.runModal;
+  const answer = Number(app.runModalForWindow(win));
+  win.orderOut($());
   const out = {};
   fields.forEach((fd, i) => {
     const v = valueOf(inputs[i]);
     out[fd.key] = fd.secure ? v : v.trim();
   });
-  return { ok: Number(answer) === Number($.NSAlertFirstButtonReturn), disconnect: Number(answer) === Number($.NSAlertThirdButtonReturn), values: out };
+  return { ok: answer === KS_SETUP_OK, disconnect: answer === KS_SETUP_DISCONNECT, values: out };
 }
 
-// 셋업 창의 버튼 동작(눈 · 링크). NSButton 의 대상은 Objective-C 객체여야 해서 클래스를 등록한다
+// 셋업 창의 버튼 동작(눈 · 링크 · 창 닫기). NSButton 의 대상은 Objective-C 객체여야 해서 클래스를 등록한다
+// 아래 버튼 줄의 결과. 누르면 이 값으로 창이 닫힌다(askSetup 의 runModalForWindow 반환값)
+const KS_SETUP_CANCEL = 0;
+const KS_SETUP_OK = 1;
+const KS_SETUP_DISCONNECT = 2;
 let KS_SETUP_PAIRS = {};
 let KS_SETUP_SERVER_INPUT = null;
 let KS_SETUP_CONTROLLER = null;
@@ -1693,6 +1732,13 @@ function setupController() {
   if (KS_SETUP_CONTROLLER) {
     return KS_SETUP_CONTROLLER;
   }
+  // 아래 버튼 줄의 동작: 정해진 결과로 셋업 창을 닫는다
+  const endSetup = (code) => ({
+    types: ['void', ['id']],
+    implementation: () => {
+      $.NSApplication.sharedApplication.stopModalWithCode(code);
+    },
+  });
   ObjC.registerSubclass({
     name: 'KSBwSetupController',
     methods: {
@@ -1724,6 +1770,9 @@ function setupController() {
           $.NSWorkspace.sharedWorkspace.openURL($.NSURL.URLWithString(apiKeyPage(server)));
         },
       },
+      'setupSave:': endSetup(KS_SETUP_OK),
+      'setupCancel:': endSetup(KS_SETUP_CANCEL),
+      'setupDisconnect:': endSetup(KS_SETUP_DISCONNECT),
     },
   });
   KS_SETUP_CONTROLLER = $.KSBwSetupController.alloc.init;

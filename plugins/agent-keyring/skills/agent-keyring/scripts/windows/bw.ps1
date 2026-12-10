@@ -1013,7 +1013,7 @@ function Show-KsBwSetup {
         }
         if ($api) { $fields[2].Text = ''; $form.Text += ' (client_secret 를 비워 두면 저장된 값 사용)' }
         $ok = New-Object System.Windows.Forms.Button
-        $ok.Text = '잠금 해제'
+        $ok.Text = '저장'
         $ok.SetBounds(262, 205, 90, 30)
         $ok.DialogResult = 'OK'
         $cancel = New-Object System.Windows.Forms.Button
