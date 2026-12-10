@@ -692,6 +692,34 @@ async function fromBase(base, dry) {
   return out;
 }
 
+// ── 연결 해지 ───────────────────────────────────────────────
+
+/**
+ * 이 기기의 Bitwarden 연결을 끊는다(macOS bw.js disconnect 와 같음): 바탕 저장소의 내부 항목(API 키 · 사용자 키 · 접근 토큰),
+ * 로컬 사본, 설정의 bitwarden 부분을 지운다. Bitwarden 금고의 항목은 그대로 둔다
+ * @return {string[]} 결과 줄
+ */
+function disconnect(base) {
+  const removed = [API_ITEM, KEY_ITEM, TOKEN_ITEM].filter((n) => {
+    try {
+      return base.remove(n);
+    } catch (e) {
+      return false;
+    }
+  });
+  TOKEN = null;
+  try {
+    fs.unlinkSync(vaultFile());
+  } catch (e) {
+    // 없으면 그대로
+  }
+  const c = readConfig();
+  delete c.bitwarden;
+  writeConfig(c);
+  return [`Bitwarden 연결을 해지했습니다. 지운 내부 항목: ${removed.length ? removed.map((n) => PREFIX + n).join(', ') : '없음'}, 로컬 사본 · 설정`,
+    'Bitwarden 금고의 항목은 그대로입니다. API 키를 더 쓰지 않으려면 Bitwarden 웹 금고에서 API 키를 교체(Rotate)하십시오.'];
+}
+
 // ── 동기화할 폴더 ───────────────────────────────────────────
 
 /**
@@ -839,4 +867,4 @@ class BitwardenStore {
   }
 }
 
-module.exports = { BitwardenStore, BwError, unlock, pull, saveSetup, fromBase, folderChoices, applyFolders, config, loadVault, vaultFile, decrypt, stretch, symKey };
+module.exports = { BitwardenStore, BwError, unlock, pull, saveSetup, fromBase, folderChoices, applyFolders, disconnect, config, loadVault, vaultFile, decrypt, stretch, symKey };

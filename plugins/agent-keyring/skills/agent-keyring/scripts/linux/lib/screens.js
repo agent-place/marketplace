@@ -94,6 +94,7 @@ async function bitwardenScreen(req, store, term) {
     new Field({ key: 'pw', label: '마스터 암호', secret: true, placeholder: '저장하지 않음' }),
   ];
   const f = (k) => fields.find((x) => x.key === k);
+  let confirmDisconnect = false;
   const result = await runForm({
     title: 'agent-keyring  Bitwarden 저장소',
     items: fields,
@@ -116,7 +117,17 @@ async function bitwardenScreen(req, store, term) {
         },
       },
       { label: '취소', action: () => ({ done: { status: 'cancel' } }) },
-    ],
+    ].concat(old || req.connected ? [{
+      // 연결 해지: 실수로 누르지 않게 두 번 눌러야 한다
+      label: '연결 해지',
+      action: () => {
+        if (!confirmDisconnect) {
+          confirmDisconnect = true;
+          return { message: [{ text: '이 기기의 API 키 · 사용자 키 · 로컬 사본을 지웁니다(Bitwarden 금고는 그대로). 해지하려면 연결 해지를 한 번 더 누르십시오', style: 'warn' }] };
+        }
+        return { done: { status: 'saved', message: bw.disconnect(base).join('\n'), disconnected: true } };
+      },
+    }] : []),
   }, term);
   return result || { status: 'cancel' };
 }

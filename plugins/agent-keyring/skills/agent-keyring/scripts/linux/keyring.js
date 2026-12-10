@@ -16,7 +16,8 @@
 //   with NAME[:칸+칸][,NAME...] 명령 [인자...]  고른 칸만 환경 변수(<NAME>_USER · _PW · _URL · _MEMO)로 넣고 명령 하나 실행
 //   sync | sync --notice                        Bitwarden 금고 받기 · 마지막 받기 실패 알림
 //   setup                                       Bitwarden 셋업 입력창(서버 주소 · API 키 · 마스터 암호)
-//   bitwarden setup | folders | unlock | pull | status
+//   bitwarden setup | folders | disconnect | unlock | pull | status
+//                                               disconnect: Bitwarden 연결 해지(내부 항목 · 로컬 사본 · 설정을 지움, Bitwarden 금고는 그대로)
 //                                               folders: 동기화할 폴더 선택 창(keyring 폴더는 늘 포함, 다른 폴더는 읽기 전용). unlock: 표준 입력의 마스터 암호로 잠금 해제
 //   tui <요청 파일>                             (내부) 보이는 터미널에서 입력창을 실행
 //   store                                       쓰는 저장소
@@ -475,9 +476,13 @@ async function cmdBitwarden(args) {
     }
     out(r.message);
     // 잠금 해제에 이어 동기화할 폴더를 고른다
-    if (r.next === 'folders') {
+    if (r.next === 'folders' && !r.disconnected) {
       return cmdBitwarden(['folders']);
     }
+    return 0;
+  }
+  if (sub === 'disconnect') {
+    bw.disconnect(base).forEach(out);
     return 0;
   }
   if (sub === 'folders') {
@@ -512,7 +517,7 @@ async function cmdBitwarden(args) {
     out(`마지막으로 받은 시각: ${v ? v.fetched : '-'}`);
     return 0;
   }
-  out('사용: keyring.js bitwarden setup | folders | unlock | pull | status');
+  out('사용: keyring.js bitwarden setup | folders | disconnect | unlock | pull | status');
   return 2;
 }
 

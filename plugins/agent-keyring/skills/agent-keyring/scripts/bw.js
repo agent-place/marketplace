@@ -3,6 +3,7 @@
 // 키체인에는 개인 API 키(keyring/KS_BW_API, 계정 = client_id, 암호 = client_secret)와 복호화한 사용자 키(keyring/KS_BW_KEY)만 둔다. 마스터 암호는 저장하지 않는다.
 // 사용:
 //   osascript -l JavaScript bw.js setup           셋업 창(서버 주소 · API 키 · 마스터 암호)으로 잠금을 풀고, 이어서 동기화할 폴더를 고른다
+//   osascript -l JavaScript bw.js disconnect      Bitwarden 연결 해지: 키체인의 내부 항목 · 로컬 사본 · 색인 · 설정을 지운다(Bitwarden 금고는 그대로). 셋업 창의 "연결 해지" 와 같음
 //   osascript -l JavaScript bw.js folders         동기화할 폴더 선택 창. keyring 폴더는 늘 포함, 다른 폴더는 읽기 전용(config.json 의 extraFolders)
 //   osascript -l JavaScript bw.js unlock          표준 입력의 마스터 암호로 사용자 키를 풀어 키체인에 두고 금고를 받는다
 //   osascript -l JavaScript bw.js pull            금고를 받아 로컬 사본을 바꾼다. 오프라인이면 종료 코드 2, 잠금 해제가 필요하면 4
@@ -1542,7 +1543,13 @@ function cmdSetup() {
   let values = { server: bw0.server || 'https://vault.bitwarden.com', id: api0 ? api0.user : '', secret: '', pw: '' };
   let info = 'client_id · client_secret 은 아래 링크(웹 금고의 설정 > 보안 > 키 > API 키 보기)에서 확인합니다.\n항목은 금고의 keyring 폴더에서만 읽습니다. 마스터 암호는 저장하지 않습니다.';
   for (;;) {
-    const r = askSetup(app, values, info, Boolean(api0 && api0.pw));
+    const r = askSetup(app, values, info, Boolean(api0 && api0.pw), Boolean(api0 || kcRead(KEY_ITEM) || readJson(VAULT, null)));
+    if (r.disconnect) {
+      if (confirmDisconnect(app)) {
+        return disconnect();
+      }
+      continue;
+    }
     if (!r.ok) {
       throw new KsError('취소했습니다', 1);
     }
@@ -1599,14 +1606,19 @@ function apiKeyPage(server) {
  * 셋업 입력 창을 한 번 띄운다. 칸은 한 줄로 두고(긴 client_id 가 줄바꿈되지 않게), 암호 칸에는 평문 보기(눈) 버튼을 둔다.
  * 안내 아래의 링크 버튼은 서버 주소 칸에 맞는 웹 금고의 API 키 화면을 연다
  * @param {boolean} hasSecret 저장된 client_secret 이 있으면 비워 둬도 된다고 안내
- * @return {{ok: boolean, values: Object}}
+ * @param {boolean} connected 연결돼 있으면 연결 해지 버튼을 둔다
+ * @return {{ok: boolean, disconnect: boolean, values: Object}}
  */
-function askSetup(app, values, info, hasSecret) {
+function askSetup(app, values, info, hasSecret, connected) {
   const alert = $.NSAlert.alloc.init;
   alert.messageText = 'Bitwarden 저장소';
   alert.informativeText = info;
   alert.addButtonWithTitle('잠금 해제');
   alert.addButtonWithTitle('취소');
+  if (connected) {
+    // 이 기기의 Bitwarden 연결을 끊는다(확인 창을 한 번 더 띄움)
+    alert.addButtonWithTitle('연결 해지');
+  }
   const fields = [
     { key: 'server', label: '서버 주소', secure: false },
     { key: 'id', label: 'client_id', secure: false },
@@ -1687,7 +1699,7 @@ function askSetup(app, values, info, hasSecret) {
     const v = valueOf(inputs[i]);
     out[fd.key] = fd.secure ? v : v.trim();
   });
-  return { ok: Number(answer) === Number($.NSAlertFirstButtonReturn), values: out };
+  return { ok: Number(answer) === Number($.NSAlertFirstButtonReturn), disconnect: Number(answer) === Number($.NSAlertThirdButtonReturn), values: out };
 }
 
 // 셋업 창의 버튼 동작(눈 · 링크). NSButton 의 대상은 Objective-C 객체여야 해서 클래스를 등록한다
@@ -1825,6 +1837,40 @@ function chooseFolders(app) {
   return `동기화할 폴더: ${[conf.folder].concat(picked).join(', ')} (항목 ${n}개)${offline ? ' - 오프라인이라 저장된 사본 기준입니다. 다음 받기 때 반영됩니다.' : ''}`;
 }
 
+/**
+ * 이 기기의 Bitwarden 연결을 끊는다: 키체인의 내부 항목(API 키 · 사용자 키 · 접근 토큰), 로컬 사본 · 색인, 설정의 bitwarden 부분을 지운다.
+ * Bitwarden 금고의 항목은 그대로 둔다. 다시 쓰려면 셋업에서 연결한다
+ * @return {string} 결과 줄
+ */
+function disconnect() {
+  const removed = [API_ITEM, KEY_ITEM, TOKEN_ITEM].filter((n) => {
+    let any = false;
+    while (exec(sec(['delete-generic-password', '-s', PREFIX + n])).code === 0) {
+      any = true;
+    }
+    return any;
+  });
+  const fm = $.NSFileManager.defaultManager;
+  [VAULT, INDEX].forEach((f) => fm.removeItemAtPathError(f, null));
+  updateConfig((c) => {
+    delete c.bitwarden;
+  });
+  return [`Bitwarden 연결을 해지했습니다. 지운 키체인 항목: ${removed.length ? removed.map((n) => PREFIX + n).join(', ') : '없음'}, 로컬 사본 · 색인 · 설정`,
+    'Bitwarden 금고의 항목은 그대로입니다. API 키를 더 쓰지 않으려면 Bitwarden 웹 금고에서 API 키를 교체(Rotate)하십시오.'].join('\n');
+}
+
+/** 연결 해지 확인 창 */
+function confirmDisconnect(app) {
+  const alert = $.NSAlert.alloc.init;
+  alert.messageText = 'Bitwarden 연결을 해지할까요?';
+  alert.informativeText = '이 기기의 API 키 · 사용자 키 · 로컬 사본을 지웁니다. Bitwarden 금고의 항목은 그대로 남습니다.\n해지하면 다시 셋업할 때까지 키링으로 항목을 읽을 수 없습니다.';
+  alert.addButtonWithTitle('해지');
+  alert.addButtonWithTitle('취소');
+  alert.alertStyle = $.NSAlertStyleWarning;
+  app.activateIgnoringOtherApps(true);
+  return Number(alert.runModal) === Number($.NSAlertFirstButtonReturn);
+}
+
 /** folders 명령: 폴더 선택 창 */
 function cmdFolders() {
   ObjC.import('Cocoa');
@@ -1879,6 +1925,9 @@ function main(argv) {
   if (cmd === 'folders') {
     return cmdFolders();
   }
+  if (cmd === 'disconnect') {
+    return disconnect();
+  }
   if (cmd === 'from-keychain') {
     return cmdFromKeychain(rest);
   }
@@ -1891,7 +1940,7 @@ function main(argv) {
   if (cmd === 'delete') {
     return cmdDelete(rest);
   }
-  throw new KsError('사용: bw.js setup | folders | unlock | pull | put | rename OLD NEW | delete NAME | list [--site 주소] [--match 단어] [--any] | get NAME user|site|memo | has NAME... | env NAME[:칸+칸] (with-keyring.sh 전용) | status', 2);
+  throw new KsError('사용: bw.js setup | folders | disconnect | unlock | pull | put | rename OLD NEW | delete NAME | list [--site 주소] [--match 단어] [--any] | get NAME user|site|memo | has NAME... | env NAME[:칸+칸] (with-keyring.sh 전용) | status', 2);
 }
 
 /**

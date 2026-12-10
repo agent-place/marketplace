@@ -19,6 +19,7 @@
 #   powershell -File kc.ps1 unlock           표준 입력의 마스터 암호로 잠금 해제(셋업을 마친 뒤 · 시험용)
 #   powershell -File kc.ps1 put              표준 입력(제목 · 사용자 이름 · 웹사이트 · 메모 한 줄씩, 나머지 전부가 암호)으로 저장(시험 · 자동화용)
 #   powershell -File kc.ps1 status           서버 · 계정 · 잠금 해제 여부 · 마지막으로 받은 시각
+#   powershell -File kc.ps1 disconnect       Bitwarden 연결 해지(내부 항목 · 로컬 사본 · 설정을 지움, Bitwarden 금고는 그대로)
 #   powershell -File kc.ps1 folders [폴더,폴더] 동기화할 폴더 선택 창(keyring 폴더는 늘 포함, 다른 폴더는 읽기 전용). 이름을 주면 창 없이 그 폴더로
 # 종료 코드: 0 성공, 1 실패, 2 오프라인 · 사용법 오류, 4 잠금 해제 필요, 5 마스터 암호 틀림, 44 항목 없음
 # -Site · -Match 는 별칭. 이 파일을 점 소싱하면 param 변수가 부른 쪽 변수를 덮으므로(save.ps1 의 $Site 등) 겹치지 않는 이름을 쓴다
@@ -402,6 +403,7 @@ switch ($Command) {
         } catch { [Console]::Error.WriteLine($_.Exception.Message); exit (Get-KsErrorCode $_) }
     }
     'status' { Get-KsBwStatus }
+    'disconnect' { Invoke-KsBwDisconnect }
     'folders' {
         # 인자 없으면 선택 창. -Arg 'A,B' 면 창 없이 그 폴더로(빈 문자열이면 keyring 만)
         try {
@@ -416,7 +418,7 @@ switch ($Command) {
         } catch { Write-Output $_.Exception.Message; exit (Get-KsErrorCode $_) }
     }
     default {
-        Write-Error '사용: kc.ps1 list [-Site 주소] [-Match 단어] [-Any] [-Save keyring/NAME -SaveUser U -SaveSite S -SaveMemo M] | get NAME user|site|memo | rename OLD NEW | delete NAME | migrate [-DryRun] | setup | folders [폴더,폴더] | unlock | put | status'
+        Write-Error '사용: kc.ps1 list [-Site 주소] [-Match 단어] [-Any] [-Save keyring/NAME -SaveUser U -SaveSite S -SaveMemo M] | get NAME user|site|memo | rename OLD NEW | delete NAME | migrate [-DryRun] | setup | disconnect | folders [폴더,폴더] | unlock | put | status'
         exit 2
     }
 }

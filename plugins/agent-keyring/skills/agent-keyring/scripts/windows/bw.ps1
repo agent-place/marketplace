@@ -743,6 +743,23 @@ function Get-KsBwStatus {
     "마지막으로 받은 시각: $(if ($v) { $v.fetched } else { '-' })"
 }
 
+# 이 기기의 Bitwarden 연결을 끊는다(macOS bw.js disconnect 와 같음): 자격 증명 관리자의 내부 항목, 로컬 사본, 설정의 bitwarden 부분을 지운다.
+#   Bitwarden 금고의 항목은 그대로 둔다. 결과 줄
+function Invoke-KsBwDisconnect {
+    $removed = @()
+    foreach ($n in @($script:KsBwApiItem, $script:KsBwKeyItem, $script:KsBwTokenItem)) {
+        if (Read-KsCred $n) { Remove-KsCred $n; $removed += "keyring/$n" }
+    }
+    $script:KsBwToken = $null
+    Remove-Item -LiteralPath (Get-KsBwVaultFile) -Force -ErrorAction SilentlyContinue
+    $c = Read-KsBwConfigFile
+    if ($c.PSObject.Properties['bitwarden']) { $c.PSObject.Properties.Remove('bitwarden') }
+    Write-KsBwConfigFile $c
+    $list = if ($removed.Count) { $removed -join ', ' } else { '없음' }
+    "Bitwarden 연결을 해지했습니다. 지운 내부 항목: $list, 로컬 사본 · 설정"
+    'Bitwarden 금고의 항목은 그대로입니다. API 키를 더 쓰지 않으려면 Bitwarden 웹 금고에서 API 키를 교체(Rotate)하십시오.'
+}
+
 # 동기화할 폴더: keyring 을 뺀 금고의 폴더 이름(가나다순) · 지금 고른 폴더 · 다시 저장할 금고. 오프라인이면 로컬 사본 기준
 function Get-KsBwFolderChoices {
     $conf = Get-KsBwConfig
@@ -868,6 +885,14 @@ function Show-KsBwSetup {
         $cancel.DialogResult = 'Cancel'
         $form.Controls.Add($ok)
         $form.Controls.Add($cancel)
+        if ($api -or (Read-KsCred $script:KsBwKeyItem) -or (Test-Path -LiteralPath (Get-KsBwVaultFile))) {
+            # 연결 해지: 확인 창을 한 번 더 띄운다
+            $dis = New-Object System.Windows.Forms.Button
+            $dis.Text = '연결 해지'
+            $dis.SetBounds(12, 205, 90, 30)
+            $dis.DialogResult = 'Abort'
+            $form.Controls.Add($dis)
+        }
         $form.AcceptButton = $ok
         $form.CancelButton = $cancel
         $first = $fields | Where-Object { -not $_.Text } | Select-Object -First 1
@@ -878,6 +903,11 @@ function Show-KsBwSetup {
         $secret = $fields[2].Text.Trim()
         $pw = $fields[3].Text
         $form.Dispose()
+        if ($answer -eq 'Abort') {
+            $sure = [System.Windows.Forms.MessageBox]::Show('이 기기의 API 키 · 사용자 키 · 로컬 사본을 지웁니다. Bitwarden 금고의 항목은 그대로 남습니다.' + "`n" + '해지하면 다시 셋업할 때까지 키링으로 항목을 읽을 수 없습니다.', 'Bitwarden 연결 해지', 'OKCancel', 'Warning')
+            if ($sure -eq 'OK') { return ((Invoke-KsBwDisconnect) -join "`n") }
+            continue
+        }
         if ($answer -ne 'OK') { return $null }
         try {
             Save-KsBwSetup $server $clientId $secret
