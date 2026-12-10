@@ -60,6 +60,7 @@ function env(k) {
 const KEYCHAIN = env('KS_KEYCHAIN');
 const CONF_DIR = env('KS_CONF_DIR') || `${env('XDG_CONFIG_HOME') || env('HOME') + '/.config'}/agent-keyring`;
 const VAULT = `${CONF_DIR}/bitwarden/vault.json`;
+const INDEX = `${CONF_DIR}/bitwarden/index.enc`;
 
 // ── 바이트 ───────────────────────────────────────────────────
 
@@ -1016,6 +1017,50 @@ function fields(it) {
   return { user: decStr(c.username, it.key), site: decStr(c.uri, it.key), memo: decStr(c.notes, it.key) };
 }
 
+// ── 색인 캐시 ───────────────────────────────────────────────
+// 목록 · 조회 · with 가 호출마다 모든 항목을 복호화하지 않게, 항목 이름 · ID · 폴더 · 사용자 이름 · 웹사이트 · 메모(암호 제외)를
+// 한 덩어리로 암호화해 bitwarden/index.enc 에 둔다(실측: 항목당 복호화 약 4~8ms, 색인은 항목 수와 거의 무관).
+// 키는 사용자 키에서 HKDF 로 유도한 색인 전용 키. 받은 시각 · 고른 폴더 · 항목 수가 바뀌거나 열 수 없으면(키 교체) 다시 만든다
+
+/** 색인 전용 키(형식 2 와 같은 AES-CBC + HMAC) */
+function indexKey(key) {
+  const material = key.kind === 'xaes' ? fromU8(key.k) : key.raw;
+  return { kind: 'legacy', enc: hkdfExpand(material, 'agent-keyring-index-enc'), mac: hkdfExpand(material, 'agent-keyring-index-mac') };
+}
+
+/**
+ * 색인. 저장된 색인이 지금 로컬 사본 · 설정과 맞으면 그것을, 아니면 새로 만들어 저장한다
+ * @return {{sig: string, items: Object<string, {id: string, folder: string, primary: boolean, user: string, site: string, memo: string}>, skipped: number, dup: string[]}}
+ */
+function readIndex(vault, key, conf) {
+  const sig = [vault.fetched, conf.folder, conf.extraFolders.join('\u0001'), (vault.ciphers || []).length, 'v1'].join('|');
+  const ik = indexKey(key);
+  const saved = $.NSString.stringWithContentsOfFileEncodingError(INDEX, $.NSUTF8StringEncoding, null);
+  if (!saved.isNil()) {
+    try {
+      const idx = JSON.parse(str(decrypt(saved.js.trim(), ik)));
+      if (idx.sig === sig) {
+        return idx;
+      }
+    } catch (e) {
+      // 키가 바뀌었거나 깨졌으면 다시 만든다
+    }
+  }
+  const r = vaultItems(vault, key, conf);
+  const items = {};
+  Object.keys(r.items).forEach((n) => {
+    const it = r.items[n];
+    items[n] = Object.assign({ id: it.cipher.id, folder: it.folder, primary: it.primary }, fields(it));
+  });
+  const idx = { sig, items, skipped: r.skipped, dup: r.dup };
+  try {
+    writePrivate(INDEX, encrypt(utf8(JSON.stringify(idx)), ik));
+  } catch (e) {
+    // 색인을 저장하지 못해도 이번 호출은 그대로 진행
+  }
+  return idx;
+}
+
 function cmdList(argv) {
   let site = '';
   let match = '';
@@ -1034,8 +1079,8 @@ function cmdList(argv) {
     }
   }
   const conf = config();
-  const { items, skipped, dup } = vaultItems(loadVault(), userKey(), conf);
-  const rows = Object.keys(items).sort().map((n) => Object.assign({ name: n }, fields(items[n])))
+  const { items, skipped, dup } = readIndex(loadVault(), userKey(), conf);
+  const rows = Object.keys(items).sort().map((n) => Object.assign({ name: n }, items[n]))
     .filter((r) => listMatches(r, site, match, any));
   if (skipped) {
     warn(`[agent-keyring 알림] Bitwarden ${conf.folder} 폴더에 이름 규칙(keyring/ 뒤 영문 대문자 · 숫자 · _)에 맞지 않는 항목 ${skipped}개가 있어 뺐습니다`);
@@ -1054,11 +1099,11 @@ function cmdGet(argv) {
     throw new KsError('사용: bw.js get NAME user|site|memo', 2);
   }
   const conf = config();
-  const it = vaultItems(loadVault(), userKey(), conf).items[argv[0]];
+  const it = readIndex(loadVault(), userKey(), conf).items[argv[0]];
   if (!it) {
     throw new KsError('', 44);
   }
-  return fields(it)[argv[1]];
+  return it[argv[1]];
 }
 
 /**
@@ -1075,7 +1120,10 @@ function cmdEnv(argv) {
     throw new KsError('항목 이름이 필요함 (예: JIRA, GITHUB:PW, JIRA,DB:USER+PW)', 44);
   }
   const conf = config();
-  const { items } = vaultItems(loadVault(), userKey(), conf);
+  // 색인에서 항목을 찾고, 암호는 그 항목만 복호화한다
+  const vault = loadVault();
+  const key = userKey();
+  const { items } = readIndex(vault, key, conf);
   const add = {};
   for (const spec of specs) {
     const [name, fl] = spec.split(':');
@@ -1094,10 +1142,18 @@ function cmdEnv(argv) {
     if (!it) {
       throw new KsError(`없음: ${PREFIX}${name}`, 44);
     }
-    const c = it.cipher;
     for (const w of want) {
-      // 고른 칸만 복호화한다. 웹사이트 · 메모는 값이 있을 때만 넣는다(with-keyring.sh 와 같음)
-      const v = decStr({ USER: c.username, PW: c.password, URL: c.uri, MEMO: c.notes }[w], it.key);
+      // 사용자 이름 · 웹사이트 · 메모는 색인에서, 암호만 그 항목을 찾아 복호화한다. 웹사이트 · 메모는 값이 있을 때만 넣는다
+      let v;
+      if (w === 'PW') {
+        const c = (vault.ciphers || []).find((x) => x.id === it.id);
+        if (!c) {
+          throw new KsError(`없음: ${PREFIX}${name}`, 44);
+        }
+        v = decStr(c.password, c.key ? unwrapKey(c.key, key) : key);
+      } else {
+        v = { USER: it.user, URL: it.site, MEMO: it.memo }[w];
+      }
       if (w === 'USER' || w === 'PW' || v) {
         add[`${name}_${w}`] = v;
       }
@@ -1443,7 +1499,7 @@ function cmdStatus() {
   const unlocked = Boolean(kcRead(KEY_ITEM));
   let count = '-';
   if (v && unlocked) {
-    count = String(Object.keys(vaultItems(v, userKey(), conf).items).length);
+    count = String(Object.keys(readIndex(v, userKey(), conf).items).length);
   }
   return [`서버: ${conf.server}`, `계정: ${v ? v.email : '-'}`, `잠금 해제: ${unlocked ? '됨' : '안 됨'}`,
     `${conf.folder} 폴더 항목: ${count}`, `마지막으로 받은 시각: ${v ? v.fetched : '-'}`].join('\n');
@@ -1455,7 +1511,7 @@ function cmdHas(argv) {
     throw new KsError('사용: bw.js has NAME [NAME...]', 2);
   }
   const conf = config();
-  const { items } = vaultItems(loadVault(), userKey(), conf);
+  const { items } = readIndex(loadVault(), userKey(), conf);
   const missing = argv.filter((n) => !items[n]);
   if (missing.length) {
     throw new KsError(missing.map((n) => `없음: ${PREFIX}${n}`).join('\n'), 44);
