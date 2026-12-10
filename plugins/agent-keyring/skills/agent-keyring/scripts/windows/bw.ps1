@@ -1,10 +1,11 @@
-﻿# agent-keyring 저장소 (Windows). Bitwarden 금고 keyring 폴더의 항목을 읽고 쓴다. macOS bw.js 와 같은 규칙 · 같은 로컬 사본 형식이다.
-# 서버가 준 암호문을 설정 폴더의 bitwarden\vault.json 에 그대로 두고(평문 저장 없음), 읽을 때 필요한 칸만 복호화한다.
-# 자격 증명 관리자에는 내부 항목만 둔다: 개인 API 키(keyring/KS_BW_API, 사용자 이름 = client_id, 암호 = client_secret),
+﻿# agent-keyring Bitwarden 동기화 (Windows). 자격 증명 관리자의 keyring/ 항목(작업 저장소)과 Bitwarden 금고를 양방향으로 맞춘다. macOS bw.js 와 같은 규칙이다.
+# 금고의 keyring 폴더는 양방향, 고른 다른 폴더는 Bitwarden -> 자격 증명 관리자 읽기 전용 사본.
+# 서버가 준 암호문은 설정 폴더의 bitwarden\vault.json 에 그대로 두고(평문 저장 없음), 기준 상태(항목 ID · 수정 시각 · 값 해시)는 bitwarden\base.json 에 둔다.
+# 자격 증명 관리자에는 사용자 항목과 함께 내부 항목을 둔다: 개인 API 키(keyring/KS_BW_API, 사용자 이름 = client_id, 암호 = client_secret),
 #   복호화한 사용자 키(keyring/KS_BW_KEY), 만료 전 접근 토큰(keyring/KS_BW_TOKEN). 마스터 암호는 저장하지 않는다.
-# 암호문은 EncString 형식 2(AES-256-CBC + HMAC-SHA256)만 받고 MAC 을 먼저 확인한다. KDF 는 PBKDF2-SHA256 만 지원한다. 쓰기는 온라인에서만 된다.
+# 암호문은 EncString 형식 2(AES-256-CBC + HMAC-SHA256, MAC 먼저 확인)와 형식 7(v2, COSE · XAES-256-GCM)을 받는다. KDF 는 PBKDF2-SHA256 · Argon2id.
 # 사용: kc.ps1 이 점 소싱한다(. bw.ps1). 이 파일은 함수만 정의한다
-# 시험용 환경 변수: KS_CONF_DIR(설정 폴더), KS_TEST_CRED_DIR(자격 증명 관리자 대신 파일. Windows 가 아닌 곳에서 시험할 때),
+# 시험용 환경 변수: KS_CONF_DIR(설정 폴더), KS_TEST_CRED_DIR(자격 증명 관리자 대신 그 폴더의 <NAME>.json. Windows 가 아닌 곳에서 시험할 때),
 #   KS_BW_CACERT(자체 서명 시험 서버의 인증서)
 
 # KsHttp · KsCred2 · KsArgon2 · KsCose 는 ks.cs (kc.ps1 의 Import-KsNative 가 불러옴)
@@ -44,38 +45,99 @@ function Get-KsBwConfDir {
 
 function Get-KsBwVaultFile { return (Join-Path (Join-Path (Get-KsBwConfDir) 'bitwarden') 'vault.json') }
 
-# ── 내부 항목(자격 증명 관리자) ──────────────────────────────
+function Get-KsBwBaseFile { return (Join-Path (Join-Path (Get-KsBwConfDir) 'bitwarden') 'base.json') }
 
-# 내부 항목 읽기. 없으면 $null. @{ User; Password }
-function Read-KsCred([string]$Name) {
+# ── 작업 저장소(자격 증명 관리자) ────────────────────────────
+# 대상 이름 keyring/<NAME>. 예전 접두어(aisecrets/ · env/)는 읽기만 하고, 같은 이름을 고쳐 쓰거나 지울 때 함께 정리한다.
+# 시험용 KS_TEST_CRED_DIR 이면 자격 증명 관리자 대신 그 폴더의 <NAME>.json(User · Password · Site · Memo, 수정 시각 = 파일 수정 시각)에 둔다
+$script:KsLegacyPrefixes = @('aisecrets/', 'env/')
+
+# 이름 규칙: 영문 대문자 · 숫자 · _
+function Test-KsName([string]$Name) { return $Name -cmatch '^[A-Z0-9_]+$' }
+
+# KS_ 로 시작하는 이름은 스킬 내부용. 환경 변수 · 동기화 대상이 아님
+function Test-KsInternal([string]$Name) { return $Name.StartsWith('KS_') }
+
+function ConvertTo-KsUtcText([datetime]$Time) { return $Time.ToUniversalTime().ToString("yyyy-MM-dd'T'HH:mm:ss'Z'") }
+
+# 항목 목록(암호 제외, 내부 항목 포함). Name · Target · User · Site · Memo · Modified. 같은 이름이 여럿이면 keyring/ 우선. 조각(<NAME>~2 …)은 뺀다
+function Get-KsLocalRows {
+    if ($env:KS_TEST_CRED_DIR) {
+        if (-not (Test-Path -LiteralPath $env:KS_TEST_CRED_DIR)) { return }
+        foreach ($f in @(Get-ChildItem -LiteralPath $env:KS_TEST_CRED_DIR -Filter '*.json' | Sort-Object Name)) {
+            $o = [IO.File]::ReadAllText($f.FullName, [Text.Encoding]::UTF8) | ConvertFrom-Json
+            [pscustomobject]@{ Name = $f.BaseName; Target = $script:KsBwPrefix + $f.BaseName; User = [string]$o.User; Site = [string]$o.Site; Memo = [string]$o.Memo; Modified = (ConvertTo-KsUtcText $f.LastWriteTimeUtc) }
+        }
+        return
+    }
+    $seen = @{}
+    foreach ($prefix in @($script:KsBwPrefix) + $script:KsLegacyPrefixes) {
+        foreach ($it in @([KsCred2]::List($prefix + '*') | Where-Object { $_ -and $_.Name.StartsWith($prefix) })) {
+            $n = $it.Name.Substring($prefix.Length)
+            if ($n.Contains('~') -or $seen.ContainsKey($n)) { continue }
+            $seen[$n] = $true
+            [pscustomobject]@{ Name = $n; Target = $prefix + $n; User = $it.User; Site = $it.Site; Memo = $it.Memo; Modified = $it.Modified }
+        }
+    }
+}
+
+# 항목 하나. keyring/ 에 없으면 예전 접두어에서 찾는다. 없으면 $null. -WithPassword 면 Password 도
+function Read-KsLocal([string]$Name, [switch]$WithPassword) {
     if ($env:KS_TEST_CRED_DIR) {
         $f = Join-Path $env:KS_TEST_CRED_DIR "$Name.json"
         if (-not (Test-Path -LiteralPath $f)) { return $null }
         $o = [IO.File]::ReadAllText($f, [Text.Encoding]::UTF8) | ConvertFrom-Json
-        return @{ User = [string]$o.User; Password = [string]$o.Password }
+        $pw = $null
+        if ($WithPassword) { $pw = [string]$o.Password }
+        return [pscustomobject]@{ Name = $Name; Target = $script:KsBwPrefix + $Name; User = [string]$o.User; Site = [string]$o.Site; Memo = [string]$o.Memo
+            Password = $pw; Modified = (ConvertTo-KsUtcText (Get-Item -LiteralPath $f).LastWriteTimeUtc) }
     }
-    $it = [KsCred2]::Read($script:KsBwPrefix + $Name, $true)
+    foreach ($prefix in @($script:KsBwPrefix) + $script:KsLegacyPrefixes) {
+        $it = [KsCred2]::Read($prefix + $Name, [bool]$WithPassword)
+        if ($it) {
+            return [pscustomobject]@{ Name = $Name; Target = $prefix + $Name; User = $it.User; Site = $it.Site; Memo = $it.Memo; Password = $it.Password; Modified = $it.Modified }
+        }
+    }
+    return $null
+}
+
+# keyring/<NAME> 에 쓴다(같은 이름이면 덮어씀). 쓴 뒤 예전 접두어에 남은 같은 이름은 지운다
+function Write-KsLocal([string]$Name, [string]$User, [string]$Password, [string]$Site, [string]$Memo) {
+    if ($env:KS_TEST_CRED_DIR) {
+        [void](New-Item -ItemType Directory -Force -Path $env:KS_TEST_CRED_DIR)
+        $json = [ordered]@{ User = $User; Password = $Password; Site = $Site; Memo = $Memo } | ConvertTo-Json -Compress
+        [IO.File]::WriteAllText((Join-Path $env:KS_TEST_CRED_DIR "$Name.json"), $json, (New-Object Text.UTF8Encoding($false)))
+        return
+    }
+    [KsCred2]::Write($script:KsBwPrefix + $Name, $User, $Password, $Site, $Memo)
+    if ([KsCred2]::Read($script:KsBwPrefix + $Name, $false)) {
+        foreach ($prefix in $script:KsLegacyPrefixes) { [void][KsCred2]::Delete($prefix + $Name) }
+    }
+}
+
+# 모든 접두어의 같은 이름(과 조각)을 지운다. 하나라도 지웠으면 $true
+function Remove-KsLocal([string]$Name) {
+    if ($env:KS_TEST_CRED_DIR) {
+        $f = Join-Path $env:KS_TEST_CRED_DIR "$Name.json"
+        if (-not (Test-Path -LiteralPath $f)) { return $false }
+        Remove-Item -LiteralPath $f -Force
+        return $true
+    }
+    $any = $false
+    foreach ($prefix in @($script:KsBwPrefix) + $script:KsLegacyPrefixes) { if ([KsCred2]::Delete($prefix + $Name)) { $any = $true } }
+    return $any
+}
+
+# 내부 항목 읽기 · 쓰기 · 지우기. 읽기는 @{ User; Password } 또는 $null
+function Read-KsCred([string]$Name) {
+    $it = Read-KsLocal $Name -WithPassword
     if (-not $it) { return $null }
     return @{ User = $it.User; Password = $it.Password }
 }
 
-function Write-KsCred([string]$Name, [string]$User, [string]$Password, [string]$Memo) {
-    if ($env:KS_TEST_CRED_DIR) {
-        [void](New-Item -ItemType Directory -Force -Path $env:KS_TEST_CRED_DIR)
-        $json = @{ User = $User; Password = $Password } | ConvertTo-Json -Compress
-        [IO.File]::WriteAllText((Join-Path $env:KS_TEST_CRED_DIR "$Name.json"), $json, (New-Object Text.UTF8Encoding($false)))
-        return
-    }
-    [KsCred2]::Write($script:KsBwPrefix + $Name, $User, $Password, '', $Memo)
-}
+function Write-KsCred([string]$Name, [string]$User, [string]$Password, [string]$Memo) { Write-KsLocal $Name $User $Password '' $Memo }
 
-function Remove-KsCred([string]$Name) {
-    if ($env:KS_TEST_CRED_DIR) {
-        Remove-Item -LiteralPath (Join-Path $env:KS_TEST_CRED_DIR "$Name.json") -Force -ErrorAction SilentlyContinue
-        return
-    }
-    [void][KsCred2]::Delete($script:KsBwPrefix + $Name)
-}
+function Remove-KsCred([string]$Name) { [void](Remove-KsLocal $Name) }
 
 # ── 암호 ────────────────────────────────────────────────────
 
@@ -481,22 +543,12 @@ function Invoke-KsBwUnlock([string]$MasterPassword) {
     return "잠금 해제했습니다: $($vault.email) ($($conf.Folder) 폴더 항목 ${n}개)"
 }
 
-# 금고를 받아 로컬 사본을 바꾼다. 결과 줄
-function Invoke-KsBwPull {
-    $conf = Get-KsBwConfig
-    $u = Get-KsBwUrls $conf.Server
-    $key = Get-KsBwUserKey
-    $vault = Get-KsBwRemoteVault $conf $u
-    if (@($vault.ciphers).Count) {
-        $c = @($vault.ciphers)[0]
-        try { if ($c.key) { [void](Get-KsUnwrappedKey ([string]$c.key) $key) } else { [void](ConvertFrom-KsEnc ([string]$c.name) $key) } }
-        catch { throw (New-KsBwError '저장된 사용자 키로 금고를 풀지 못했습니다(키 교체). 셋업(setup)에서 다시 잠금 해제하십시오.' 4) }
-    }
-    Save-KsBwVault $vault $key $conf
-    $r = Get-KsBwItems (Read-KsBwVault) $key $conf
-    "받았습니다: 항목 $($r.Items.Count)개 ($((@($conf.Folder) + $conf.ExtraFolders) -join ', ') 폴더)"
-    if ($r.Skipped) { "이름 규칙에 맞지 않아 뺀 항목 $($r.Skipped)개" }
-    if ($r.Dup.Count) { "같은 이름이 여럿이라 뺀 항목: $($r.Dup -join ', ')" }
+# 저장된 사용자 키로 금고를 풀 수 있는지(키 교체 확인). 못 풀면 종료 코드 4
+function Assert-KsBwKey($Vault, $Key) {
+    if (-not @($Vault.ciphers).Count) { return }
+    $c = @($Vault.ciphers)[0]
+    try { if ($c.key) { [void](Get-KsUnwrappedKey ([string]$c.key) $Key) } else { [void](ConvertFrom-KsEnc ([string]$c.name) $Key) } }
+    catch { throw (New-KsBwError '저장된 사용자 키로 금고를 풀지 못했습니다(키 교체). 셋업(setup)에서 다시 잠금 해제하십시오.' 4) }
 }
 
 # 셋업 값 저장: API 키는 자격 증명 관리자, 서버 주소는 설정 파일. client_secret 이 비면 저장된 값(같은 client_id)을 쓴다
@@ -520,18 +572,18 @@ function Save-KsBwSetup([string]$Server, [string]$ClientId, [string]$ClientSecre
 
 # ── 쓰기(온라인에서만) ──────────────────────────────────────
 
-# 서버에 쓰기 위한 준비: 사용자 키 · 최신 금고(로컬 사본도 바꿈) · keyring 폴더 항목
+# 서버에 쓰기 위한 준비: 사용자 키 · 최신 금고(로컬 사본도 바꿈) · 고른 폴더 항목 · 뺀 항목 수 · 같은 이름이 여럿인 이름
 function New-KsBwSession {
     $conf = Get-KsBwConfig
     $u = Get-KsBwUrls $conf.Server
     $key = Get-KsBwUserKey
     $remote = Get-KsBwRemoteVault $conf $u
+    Assert-KsBwKey $remote $key
     Save-KsBwVault $remote $key $conf
     $vault = Read-KsBwVault
-    return @{ Conf = $conf; Urls = $u; Key = $key; Vault = $vault; Items = (Get-KsBwItems $vault $key $conf).Items }
+    $r = Get-KsBwItems $vault $key $conf
+    return @{ Conf = $conf; Urls = $u; Key = $key; Vault = $vault; Items = $r.Items; Skipped = $r.Skipped; Dup = @($r.Dup) }
 }
-
-function Update-KsBwVault($S) { Save-KsBwVault (Get-KsBwRemoteVault $S.Conf $S.Urls) $S.Key $S.Conf }
 
 # keyring 폴더 ID. 없으면 만든다
 function Get-KsBwFolderId($S) {
@@ -616,117 +668,199 @@ function Write-KsBwItem($S, [string]$Name, [string]$User, [string]$Password, [st
     return $false
 }
 
-# ── 저장소 함수(kc.ps1 · save.ps1 · import.ps1 · with-keyring.ps1 이 쓴다) ──
+# ── 동기화(자격 증명 관리자 <-> Bitwarden, 3방향 병합) ──────
 
-# 이름 규칙: 영문 대문자 · 숫자 · _
-function Test-KsName([string]$Name) { return $Name -cmatch '^[A-Z0-9_]+$' }
-
-# KS_ 로 시작하는 이름은 스킬 내부용. 환경 변수 대상이 아님
-function Test-KsInternal([string]$Name) { return $Name.StartsWith('KS_') }
-
-# 항목 목록(Name · User · Site · Memo · Target). 알릴 것(규칙 위반 · 중복)은 $script:KsBwNotes
-function Get-KsList {
-    $conf = Get-KsBwConfig
-    $r = Get-KsBwItems (Read-KsBwVault) (Get-KsBwUserKey) $conf
-    $script:KsBwNotes = @()
-    if ($r.Skipped) { $script:KsBwNotes += "[agent-keyring 알림] Bitwarden $($conf.Folder) 폴더에 이름 규칙(keyring/ 뒤 영문 대문자 · 숫자 · _)에 맞지 않는 항목 $($r.Skipped)개가 있어 뺐습니다" }
-    if ($r.Dup.Count) { $script:KsBwNotes += "[agent-keyring 알림] Bitwarden $($conf.Folder) 폴더에 같은 이름이 여럿이라 뺀 항목: $($r.Dup -join ', ')" }
-    foreach ($n in @($r.Items.Keys | Sort-Object)) {
-        $it = $r.Items[$n]
-        [pscustomobject]@{
-            Name = $n; User = (ConvertFrom-KsEncString $it.Cipher.username $it.Key); Site = (ConvertFrom-KsEncString $it.Cipher.uri $it.Key)
-            Memo = (ConvertFrom-KsEncString $it.Cipher.notes $it.Key); Target = $script:KsBwPrefix + $n
-        }
-    }
+# 기준 상태의 값 해시 키(사용자 키에서 유도. 평문 대신 해시만 기준 파일에 둔다. macOS bw.js baseKey 와 같음)
+function Get-KsBwBaseKey($Key) {
+    $material = if ($Key.Kind -eq 'xaes') { $Key.Ks.K } else { $Key.Raw }
+    return , (Get-KsHmac $material (Join-KsBytes ([Text.Encoding]::UTF8.GetBytes('agent-keyring-base')) ([byte[]]@(1))))
 }
 
-# 항목 하나. 없으면 $null. -WithPassword 면 Password 도(고른 항목만 복호화)
-function Get-KsItem([string]$Name, [switch]$WithPassword) {
-    $conf = Get-KsBwConfig
-    $it = (Get-KsBwItems (Read-KsBwVault) (Get-KsBwUserKey) $conf).Items[$Name]
-    if (-not $it) { return $null }
-    $o = [pscustomobject]@{
-        Name = $Name; User = (ConvertFrom-KsEncString $it.Cipher.username $it.Key); Site = (ConvertFrom-KsEncString $it.Cipher.uri $it.Key)
-        Memo = (ConvertFrom-KsEncString $it.Cipher.notes $it.Key); Password = $null; Target = $script:KsBwPrefix + $Name
-    }
-    if ($WithPassword) { $o.Password = ConvertFrom-KsEncString $it.Cipher.password $it.Key }
-    return $o
+# 값 해시(사용자 이름 · 암호 · 웹사이트 · 메모). 칸마다 길이를 앞에 붙여 이어 경계가 섞이지 않게 한다
+function Get-KsBwValueHash([byte[]]$Hk, $It) {
+    $parts = foreach ($v in @($It.User, $It.Password, $It.Site, $It.Memo)) { $t = [string]$v; "$($t.Length):$t" }
+    return [Convert]::ToBase64String((Get-KsHmac $Hk ([Text.Encoding]::UTF8.GetBytes(($parts -join '|')))))
 }
 
-# 저장(Bitwarden). 같은 이름이면 고친다. 고쳤으면 $true
-function Save-KsItem([string]$Name, [string]$User, [string]$Password, [string]$Site, [string]$Memo) {
-    if (-not (Test-KsName $Name) -or (Test-KsInternal $Name)) { throw (New-KsBwError "이름 규칙에 맞지 않음: $Name" 1) }
-    if (-not $Password) { throw (New-KsBwError '암호가 비어 있어 저장하지 않음' 1) }
+# 수정 시각을 비교용 문자열로. PowerShell 7 의 ConvertFrom-Json 은 날짜 문자열을 DateTime 으로 바꾸므로 같은 형식으로 맞춘다
+function ConvertTo-KsRevText($V) {
+    if ($V -is [datetime]) { return $V.ToUniversalTime().ToString("yyyy-MM-dd'T'HH:mm:ss.fffffff'Z'") }
+    return [string]$V
+}
+
+function Get-KsUtcTime($V) {
+    if ($V -is [datetime]) { return $V.ToUniversalTime() }
+    $t = [DateTimeOffset]::MinValue
+    if ([DateTimeOffset]::TryParse([string]$V, [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::AssumeUniversal, [ref]$t)) { return $t.UtcDateTime }
+    return [datetime]::MinValue
+}
+
+# 자격 증명 관리자 keyring/ 항목과 Bitwarden(keyring 폴더 + 고른 다른 폴더)을 맞춘다(macOS bw.js cmdSync 와 같은 규칙).
+#   keyring 폴더는 양방향(한쪽만 바뀌면 그쪽, 양쪽이 다르면 최근 수정 우선, 삭제는 다른 쪽이 그대로일 때만),
+#   다른 폴더는 Bitwarden -> 자격 증명 관리자 읽기 전용 사본. 기준 상태는 bitwarden\base.json(항목 ID · 수정 시각 · 값 해시)
+#   결과 줄. 실패한 항목이 있으면 결과 줄을 담아 종료 코드 1 로 throw
+function Invoke-KsBwSync {
     $s = New-KsBwSession
-    $updated = Write-KsBwItem $s $Name $User $Password $Site $Memo
-    Update-KsBwVault $s
-    return $updated
-}
-
-# 이름 변경. 새 이름이 있으면 멈춘다
-function Rename-KsItem([string]$Old, [string]$New) {
-    if (-not (Test-KsName $New) -or (Test-KsInternal $New)) { throw (New-KsBwError "이름 규칙에 맞지 않음: $New" 1) }
-    $s = New-KsBwSession
-    $it = $s.Items[$Old]
-    if (-not $it) { throw (New-KsBwError "없음: keyring/$Old" 44) }
-    Assert-KsWritable $it $Old
-    if ($s.Items[$New]) { throw (New-KsBwError "이미 있음: $New" 1) }
-    $c = Get-KsBwFullCipher $s $it.Cipher.id
-    $c['name'] = ConvertTo-KsEncString ($script:KsBwPrefix + $New) $it.Key
-    $c['lastKnownRevisionDate'] = $c['revisionDate']
-    Send-KsBwCipher $s 'PUT' "/ciphers/$($c['id'])" $c
-    Update-KsBwVault $s
-}
-
-# 삭제: Bitwarden 휴지통으로 옮긴다(Bitwarden 앱에서 30일 안에 되살릴 수 있음). 없으면 종료 코드 44
-function Remove-KsItem([string]$Name) {
-    $s = New-KsBwSession
-    $it = $s.Items[$Name]
-    if (-not $it) { throw (New-KsBwError "없음: keyring/$Name" 44) }
-    Assert-KsWritable $it $Name
-    $res = Invoke-KsBwApi $s.Conf $s.Urls 'PUT' "/ciphers/$($it.Cipher.id)/delete"
-    if ($res.Status -ne 200 -and $res.Status -ne 204) { throw (New-KsBwError "삭제하지 못했습니다 ($(Get-KsBwErrText $res))" 1) }
-    Update-KsBwVault $s
-    return $true
-}
-
-# 2.x 가 자격 증명 관리자에 둔 keyring/ 항목(예전 접두어 aisecrets/ · env/ 포함)을 Bitwarden 으로 복사한다. 원본은 지우지 않는다
-function Move-KsFromCredMan([switch]$DryRun) {
-    $rows = [ordered]@{}
-    if (-not $env:KS_TEST_CRED_DIR) {
-        foreach ($prefix in @('keyring/', 'aisecrets/', 'env/')) {
-            foreach ($it in @([KsCred2]::List($prefix + '*') | Where-Object { $_ -and $_.Name.StartsWith($prefix) })) {
-                $n = $it.Name.Substring($prefix.Length)
-                if ($n.Contains('~') -or -not (Test-KsName $n) -or (Test-KsInternal $n) -or $rows.Contains($n)) { continue }
-                $rows[$n] = $prefix + $n
+    $hk = Get-KsBwBaseKey $s.Key
+    $bf = Get-KsBwBaseFile
+    $baseItems = @{}
+    if (Test-Path -LiteralPath $bf) {
+        try {
+            $saved = [IO.File]::ReadAllText($bf, [Text.Encoding]::UTF8) | ConvertFrom-Json
+            if ([string]$saved.userId -eq [string]$s.Vault.userId -and $saved.items) {
+                foreach ($p in $saved.items.PSObject.Properties) {
+                    $baseItems[$p.Name] = @{ Id = [string]$p.Value.id; Rev = (ConvertTo-KsRevText $p.Value.rev); H = [string]$p.Value.h; Ro = [bool]$p.Value.ro }
+                }
             }
-        }
-    } else {
-        # 시험용: KS_TEST_CRED_DIR 의 legacy-<NAME>.json 을 2.x 항목으로 본다
-        foreach ($f in @(Get-ChildItem -LiteralPath $env:KS_TEST_CRED_DIR -Filter 'legacy-*.json' -ErrorAction SilentlyContinue)) {
-            $rows[$f.BaseName.Substring(7)] = $f.FullName
+        } catch { $baseItems = @{} }
+    }
+    $local = @{}
+    foreach ($row in @(Get-KsLocalRows)) {
+        if (-not $row -or -not (Test-KsName $row.Name) -or (Test-KsInternal $row.Name)) { continue }
+        $it = Read-KsLocal $row.Name -WithPassword
+        if ($it) { $local[$row.Name] = $it }
+    }
+    $remote = @{}
+    foreach ($n in @($s.Items.Keys)) {
+        $it = $s.Items[$n]
+        $c = $it.Cipher
+        $k = $it.Key
+        $remote[$n] = [pscustomobject]@{
+            User = (ConvertFrom-KsEncString $c.username $k); Password = (ConvertFrom-KsEncString $c.password $k); Site = (ConvertFrom-KsEncString $c.uri $k)
+            Memo = (ConvertFrom-KsEncString $c.notes $k); Rev = (ConvertTo-KsRevText $c.revisionDate); Id = [string]$c.id; Primary = [bool]$it.Primary; Folder = $it.Folder
         }
     }
-    if (-not $rows.Count) { return '옮길 예전 항목이 없습니다.' }
-    $s = New-KsBwSession
-    $moved = 0
-    $skipped = 0
-    foreach ($n in @($rows.Keys | Sort-Object)) {
-        if ($s.Items[$n]) { "건너뜀(Bitwarden 에 이미 있음): $n"; $skipped++; continue }
-        if ($DryRun) { "옮길 항목: $n"; continue }
-        if ($env:KS_TEST_CRED_DIR) {
-            $o = [IO.File]::ReadAllText($rows[$n], [Text.Encoding]::UTF8) | ConvertFrom-Json
-            $src = [pscustomobject]@{ User = $o.User; Password = $o.Password; Site = $o.Site; Memo = $o.Memo }
+    $next = @{}
+    $pushed = New-Object Collections.Generic.List[string]
+    $out = New-Object Collections.Generic.List[string]
+    $count = @{ Up = 0; Down = 0; DelLocal = 0; DelRemote = 0; Conflict = 0; Fail = 0 }
+    $pull = {
+        param($n, $R, $why)
+        $ok = $false
+        try {
+            Write-KsLocal $n $R.User $R.Password $R.Site $R.Memo
+            $chk = Read-KsLocal $n -WithPassword
+            $ok = [bool]$chk -and ([string]$chk.Password -ceq [string]$R.Password)
+            if ($chk) { $chk.Password = $null }
+        } catch { $ok = $false }
+        if ($ok) {
+            $e = @{ Id = $R.Id; Rev = $R.Rev; H = (Get-KsBwValueHash $hk $R) }
+            if (-not $R.Primary) { $e.Ro = $true }
+            $next[$n] = $e
+            $count.Down++
+            if ($why) { $out.Add($why) }
         } else {
-            $src = [KsCred2]::Read($rows[$n], $true)
+            $count.Fail++
+            $out.Add("실패: $n 자격 증명 관리자에 쓰지 못했습니다(메모 256자 · 웹사이트 256바이트 한도)")
+            if ($baseItems.ContainsKey($n)) { $next[$n] = $baseItems[$n] }
         }
-        if (-not $src -or -not $src.Password) { "실패(암호를 읽지 못함): $n"; continue }
-        [void](Write-KsBwItem $s $n $src.User $src.Password $src.Site $src.Memo)
-        "옮김: $n"
-        $moved++
     }
-    if (-not $DryRun) { Update-KsBwVault $s; "옮긴 항목 ${moved}개, 건너뛴 항목 ${skipped}개. 자격 증명 관리자의 원본은 그대로 두었습니다." }
-    else { "옮길 항목 $($rows.Count - $skipped)개, 건너뛸 항목 ${skipped}개 (아직 옮기지 않았습니다)" }
+    $push = {
+        param($n, $L, $why)
+        try {
+            [void](Write-KsBwItem $s $n $L.User $L.Password $L.Site $L.Memo)
+            $pushed.Add($n)
+            $count.Up++
+            if ($why) { $out.Add($why) }
+        } catch {
+            $count.Fail++
+            $out.Add("실패: $n Bitwarden 에 올리지 못했습니다 ($($_.Exception.Message))")
+            if ($baseItems.ContainsKey($n)) { $next[$n] = $baseItems[$n] }
+        }
+    }
+    if ($s.Skipped) { $out.Add("Bitwarden $($s.Conf.Folder) 폴더에서 이름 규칙(keyring/ 뒤 영문 대문자 · 숫자 · _)에 맞지 않아 뺀 항목 $($s.Skipped)개") }
+    if ($s.Dup.Count) { $out.Add("Bitwarden $($s.Conf.Folder) 폴더에 같은 이름이 여럿이라 동기화하지 않은 항목: $($s.Dup -join ', ') (Bitwarden 앱에서 하나만 남기십시오)") }
+    $names = @(@($local.Keys) + @($remote.Keys) + @($baseItems.Keys) | Sort-Object -Unique)
+    foreach ($n in $names) {
+        $L = $local[$n]
+        $R = $remote[$n]
+        $B = $baseItems[$n]
+        if ($s.Dup -ccontains $n) {
+            # 어느 항목과 맞출지 정할 수 없으므로 양쪽 모두 그대로 둔다
+            if ($B) { $next[$n] = $B }
+            continue
+        }
+        $hL = if ($L) { Get-KsBwValueHash $hk $L } else { $null }
+        $hR = if ($R) { Get-KsBwValueHash $hk $R } else { $null }
+        if ($R -and -not $R.Primary) {
+            # 다른 폴더: 읽기 전용 사본
+            if ($L -and -not ($B -and $B.Ro) -and $hL -cne $hR) { $out.Add("이름이 겹쳐 $($R.Folder) 폴더 항목을 받지 않았습니다: $n (자격 증명 관리자 항목 유지)"); continue }
+            if (-not $L -or $hL -cne $hR) {
+                $why = ''
+                if ($L -and $B -and $B.Ro -and $hL -cne $B.H) { $why = "읽기 전용($($R.Folder)) 항목이라 Bitwarden 값으로 되돌렸습니다: $n" }
+                & $pull $n $R $why
+            } else {
+                $next[$n] = @{ Id = $R.Id; Rev = $R.Rev; H = $hR; Ro = $true }
+            }
+            continue
+        }
+        if ($B -and $B.Ro -and -not $R) {
+            # 읽기 전용 폴더에서 빠졌거나 폴더 선택에서 뺐다
+            if ($L) { [void](Remove-KsLocal $n); $count.DelLocal++ }
+            continue
+        }
+        if ($L -and $R) {
+            if ($hL -ceq $hR) { $next[$n] = @{ Id = $R.Id; Rev = $R.Rev; H = $hR }; continue }
+            $lChanged = (-not $B) -or ($hL -cne $B.H)
+            $rChanged = (-not $B) -or ($R.Rev -cne $B.Rev)
+            if ($lChanged -and -not $rChanged) { & $push $n $L '' }
+            elseif (-not $lChanged -and $rChanged) { & $pull $n $R '' }
+            elseif ((Get-KsUtcTime $L.Modified) -ge (Get-KsUtcTime $R.Rev)) {
+                $count.Conflict++
+                & $push $n $L "충돌: $n 양쪽에서 바뀌어 최근 수정(자격 증명 관리자)을 남겼습니다. Bitwarden 값은 암호 기록에 남습니다"
+            } else {
+                $count.Conflict++
+                & $pull $n $R "충돌: $n 양쪽에서 바뀌어 최근 수정(Bitwarden)을 남겼습니다"
+            }
+        } elseif ($L) {
+            if (-not $B) { & $push $n $L '' }
+            elseif ($hL -ceq $B.H) { [void](Remove-KsLocal $n); $count.DelLocal++ }
+            else { & $push $n $L "Bitwarden 에서 지워졌지만 자격 증명 관리자에서 바뀐 항목이라 다시 올렸습니다: $n" }
+        } elseif ($R) {
+            if (-not $B) { & $pull $n $R '' }
+            elseif ($R.Rev -ceq $B.Rev) {
+                try {
+                    $res = Invoke-KsBwApi $s.Conf $s.Urls 'PUT' "/ciphers/$($R.Id)/delete"
+                    if ($res.Status -ne 200 -and $res.Status -ne 204) { throw (New-KsBwError (Get-KsBwErrText $res) 1) }
+                    $count.DelRemote++
+                } catch {
+                    $count.Fail++
+                    $out.Add("실패: $n Bitwarden 휴지통으로 옮기지 못했습니다 ($($_.Exception.Message))")
+                    $next[$n] = $B
+                }
+            } else { & $pull $n $R "자격 증명 관리자에서 지워졌지만 Bitwarden 에서 바뀐 항목이라 다시 받았습니다: $n" }
+        }
+    }
+    # 올린 항목은 새 수정 시각 · ID 로 기준을 잡는다
+    if ($pushed.Count -or $count.DelRemote) {
+        Save-KsBwVault (Get-KsBwRemoteVault $s.Conf $s.Urls) $s.Key $s.Conf
+        $items2 = (Get-KsBwItems (Read-KsBwVault) $s.Key $s.Conf).Items
+        foreach ($n in $pushed) {
+            $it = $items2[$n]
+            if ($it) { $next[$n] = @{ Id = [string]$it.Cipher.id; Rev = (ConvertTo-KsRevText $it.Cipher.revisionDate); H = (Get-KsBwValueHash $hk $local[$n]) } }
+        }
+    }
+    $items = [ordered]@{}
+    foreach ($n in @($next.Keys | Sort-Object)) {
+        $e = $next[$n]
+        $o = [ordered]@{ id = $e.Id; rev = $e.Rev; h = $e.H }
+        if ($e.Ro) { $o.ro = $true }
+        $items[$n] = $o
+    }
+    $doc = [ordered]@{ version = 1; userId = [string]$s.Vault.userId; synced = (Get-Date).ToUniversalTime().ToString("yyyy-MM-dd'T'HH:mm:ss'Z'"); items = $items }
+    [void](New-Item -ItemType Directory -Force -Path (Split-Path $bf))
+    [IO.File]::WriteAllText("$bf.tmp", ($doc | ConvertTo-Json -Depth 5 -Compress), (New-Object Text.UTF8Encoding($false)))
+    Move-Item -LiteralPath "$bf.tmp" -Destination $bf -Force
+    $out.Insert(0, "동기화했습니다: 올림 $($count.Up), 받음 $($count.Down), 자격 증명 관리자에서 지움 $($count.DelLocal), Bitwarden 휴지통 $($count.DelRemote), 충돌 $($count.Conflict), 실패 $($count.Fail) (항목 $($next.Count)개)")
+    if ($count.Fail) { throw (New-KsBwError ($out -join "`n") 1) }
+    foreach ($l in $out) { $l }
+}
+
+# 기준 상태의 항목 수(상태 표시용). 없으면 $null
+function Get-KsBwSyncedCount {
+    $bf = Get-KsBwBaseFile
+    if (-not (Test-Path -LiteralPath $bf)) { return $null }
+    try { return @(([IO.File]::ReadAllText($bf, [Text.Encoding]::UTF8) | ConvertFrom-Json).items.PSObject.Properties).Count } catch { return $null }
 }
 
 # 상태 줄
@@ -740,7 +874,10 @@ function Get-KsBwStatus {
     "서버: $server"
     "계정: $(if ($v) { $v.email } else { '-' })"
     "잠금 해제: $(if ($unlocked) { '됨' } else { '안 됨' })"
-    "마지막으로 받은 시각: $(if ($v) { $v.fetched } else { '-' })"
+    $n = $null
+    if ($unlocked) { $n = Get-KsBwSyncedCount }
+    "동기화한 항목: $(if ($null -ne $n) { $n } else { '-' })"
+    "마지막으로 받은 시각: $(if ($v) { ConvertTo-KsRevText $v.fetched } else { '-' })"
 }
 
 # 이 기기의 Bitwarden 연결을 끊는다(macOS bw.js disconnect 와 같음): 자격 증명 관리자의 내부 항목, 로컬 사본, 설정의 bitwarden 부분을 지운다.
@@ -751,13 +888,13 @@ function Invoke-KsBwDisconnect {
         if (Read-KsCred $n) { Remove-KsCred $n; $removed += "keyring/$n" }
     }
     $script:KsBwToken = $null
-    Remove-Item -LiteralPath (Get-KsBwVaultFile) -Force -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath (Get-KsBwVaultFile), (Get-KsBwBaseFile) -Force -ErrorAction SilentlyContinue
     $c = Read-KsBwConfigFile
     if ($c.PSObject.Properties['bitwarden']) { $c.PSObject.Properties.Remove('bitwarden') }
     Write-KsBwConfigFile $c
     $list = if ($removed.Count) { $removed -join ', ' } else { '없음' }
-    "Bitwarden 연결을 해지했습니다. 지운 내부 항목: $list, 로컬 사본 · 설정"
-    'Bitwarden 금고의 항목은 그대로입니다. API 키를 더 쓰지 않으려면 Bitwarden 웹 금고에서 API 키를 교체(Rotate)하십시오.'
+    "Bitwarden 연결을 해지했습니다. 지운 내부 항목: $list, 로컬 사본 · 기준 상태 · 설정"
+    '자격 증명 관리자의 항목과 Bitwarden 금고의 항목은 그대로입니다. API 키를 더 쓰지 않으려면 Bitwarden 웹 금고에서 API 키를 교체(Rotate)하십시오.'
 }
 
 # 동기화할 폴더: keyring 을 뺀 금고의 폴더 이름(가나다순) · 지금 고른 폴더 · 다시 저장할 금고. 오프라인이면 로컬 사본 기준

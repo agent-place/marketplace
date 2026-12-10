@@ -1,25 +1,26 @@
-﻿# agent-keyring 의 Windows 핵심. 항목은 Bitwarden 금고 keyring 폴더에 둔다(bw.ps1). 자격 증명 관리자에는 내부 항목(KS_)만 둔다. 추가 설치 없음.
+﻿# agent-keyring 의 Windows 핵심. 항목은 자격 증명 관리자 keyring/<NAME> 에 두고, Bitwarden 이 연결돼 있으면 금고와 양방향으로 동기화한다(bw.ps1). 추가 설치 없음.
 # 사용:
 #   . kc.ps1                                 함수만 불러옴 (save.ps1 · sync.ps1 · with-keyring.ps1 · export-env.ps1 · import.ps1 이 사용)
 #   . kc.ps1; Invoke-WithKeyring JIRA { ... } 고른 항목 · 칸만(NAME[:칸+칸]) 환경 변수로 넣고 스크립트 블록을 실행한 뒤 바로 지움 (PowerShell 도구용)
 #   powershell -File kc.ps1 list             이름 · 사용자 이름 · 웹사이트 · 메모를 탭으로 구분해 출력 (암호 제외)
 #                                            알릴 것(업데이트 · 변경 내역)이 있으면 update.ps1 -Notice 의 출력을 덧붙인다 (KS_NOTICE=0 이면 하지 않음)
-#                                            받기 실패 알림은 Invoke-KsSyncNotice, 잠금 해제가 필요하면 [agent-keyring 알림] 줄
-#                                            자동 받기: 목록 전에 Invoke-KsAutoPull list (마지막으로 받은 지 하루가 지났으면 받고 15초까지 기다림).
-#                                            거른 목록은 로컬 사본에서 먼저 찾아, 있으면 받기를 기다리지 않고 뒤에서 돌리고(-NoWait),
-#                                            없으면 list(하루) · miss(1시간) 주기로 받기를 기다려 한 번 더 거른다. 결과는 "== 자동 받기 ==" 아래
+#                                            동기화 실패 알림은 Invoke-KsSyncNotice
+#                                            자동 받기: Bitwarden 이 연결돼 있으면 목록 전에 Invoke-KsAutoPull list (마지막 동기화가 하루보다 오래됐으면 동기화하고 15초까지 기다림).
+#                                            거른 목록은 이 PC 에서 먼저 찾아, 있으면 기다리지 않고 뒤에서 돌리고(-NoWait),
+#                                            없으면 list(하루) · miss(1시간) 주기로 동기화를 기다려 한 번 더 거른다. 결과는 "== 자동 받기 ==" 아래
 #                                            메모의 만료일이 지났거나 7일 안이면 [agent-keyring 알림] 만료 줄도 덧붙인다
 #   powershell -File kc.ps1 list [-Site 주소] [-Match 단어] [-Any] [-Save keyring/NAME [-SaveUser U] [-SaveSite S] [-SaveMemo M]]
 #                                            거른 목록 · 한 번에 찾기. -Save: 맞는 항목이 없으면 같은 프로세스에서 save.ps1 입력창을 띄움
 #   powershell -File kc.ps1 get NAME FIELD   속성 하나 출력 (FIELD: user | site | memo). 항목이 없으면 종료 코드 44
 #   powershell -File kc.ps1 rename OLD NEW   이름만 변경. 새 이름이 있으면 종료 코드 1
-#   powershell -File kc.ps1 delete NAME      Bitwarden 휴지통으로 옮김. 항목이 없으면 종료 코드 44
-#   powershell -File kc.ps1 migrate [-DryRun] 2.x 가 자격 증명 관리자에 둔 keyring/ 항목을 Bitwarden 으로 복사(원본 유지)
-#   powershell -File kc.ps1 setup            셋업 창(서버 주소 · API 키 · 마스터 암호)으로 잠금 해제
-#   powershell -File kc.ps1 unlock           표준 입력의 마스터 암호로 잠금 해제(셋업을 마친 뒤 · 시험용)
+#   powershell -File kc.ps1 delete NAME      삭제. 항목이 없으면 종료 코드 44
+#   powershell -File kc.ps1 migrate [-DryRun] 예전 접두어(aisecrets/ · env/) 항목을 keyring/ 로 옮김
 #   powershell -File kc.ps1 put              표준 입력(제목 · 사용자 이름 · 웹사이트 · 메모 한 줄씩, 나머지 전부가 암호)으로 저장(시험 · 자동화용)
-#   powershell -File kc.ps1 status           서버 · 계정 · 잠금 해제 여부 · 마지막으로 받은 시각
-#   powershell -File kc.ps1 disconnect       Bitwarden 연결 해지(내부 항목 · 로컬 사본 · 설정을 지움, Bitwarden 금고는 그대로)
+#                                            rename · delete · migrate · put · save.ps1 · import.ps1 뒤에는 자동 동기화(Bitwarden 연결 · autoSync 가 false 가 아닐 때)
+#   powershell -File kc.ps1 setup            Bitwarden 셋업 창(서버 주소 · API 키 · 마스터 암호)으로 잠금 해제
+#   powershell -File kc.ps1 unlock           표준 입력의 마스터 암호로 잠금 해제(셋업을 마친 뒤 · 시험용)
+#   powershell -File kc.ps1 status           서버 · 계정 · 잠금 해제 여부 · 동기화한 항목 수 · 마지막으로 받은 시각
+#   powershell -File kc.ps1 disconnect       Bitwarden 연결 해지(내부 항목 · 로컬 사본 · 기준 상태 · 설정을 지움, 자격 증명 관리자 항목과 금고는 그대로)
 #   powershell -File kc.ps1 folders [폴더,폴더] 동기화할 폴더 선택 창(keyring 폴더는 늘 포함, 다른 폴더는 읽기 전용). 이름을 주면 창 없이 그 폴더로
 # 종료 코드: 0 성공, 1 실패, 2 오프라인 · 사용법 오류, 4 잠금 해제 필요, 5 마스터 암호 틀림, 44 항목 없음
 # -Site · -Match 는 별칭. 이 파일을 점 소싱하면 param 변수가 부른 쪽 변수를 덮으므로(save.ps1 의 $Site 등) 겹치지 않는 이름을 쓴다
@@ -71,7 +72,7 @@ Import-KsNative
 
 $script:KsPrefix = 'keyring/'
 
-# Bitwarden 저장소 함수(Get-KsList · Get-KsItem · Save-KsItem · Rename-KsItem · Remove-KsItem 등)
+# 작업 저장소(자격 증명 관리자)와 Bitwarden 동기화 함수
 . (Join-Path $PSScriptRoot 'bw.ps1')
 
 # 설정 폴더(%APPDATA%\agent-keyring, 시험용 KS_CONF_DIR)
@@ -79,6 +80,93 @@ function Get-KsConfDir {
     $dir = Get-KsBwConfDir
     [void](New-Item -ItemType Directory -Force -Path $dir)
     return $dir
+}
+
+# ── 항목(자격 증명 관리자, bw.ps1 의 작업 저장소 함수 위) ─────
+
+# 사용자 항목 목록(KS_ 제외). Name · Target · User · Site · Memo · Modified
+function Get-KsList([switch]$Legacy) {
+    $all = @(Get-KsLocalRows | Where-Object { $_ -and (Test-KsName $_.Name) -and -not (Test-KsInternal $_.Name) } | Sort-Object Name)
+    # -Legacy 면 아직 예전 접두어로만 있는 항목만(옮길 대상)
+    if ($Legacy) { return @($all | Where-Object { -not $_.Target.StartsWith($script:KsPrefix) }) }
+    return $all
+}
+
+# 항목 하나. keyring/ 에 없으면 예전 접두어에서 찾는다. 없으면 $null. Target 에 실제 대상 이름이 들어감
+function Get-KsItem([string]$Name, [switch]$WithPassword) { return Read-KsLocal $Name -WithPassword:$WithPassword }
+
+# 모든 접두어의 같은 이름을 지운다. 하나라도 지웠으면 $true
+function Remove-KsItem([string]$Name) { return Remove-KsLocal $Name }
+
+# 저장. 같은 이름이 있으면 덮어씀 (Windows 는 대상 이름이 같으면 항목이 하나라 사용자 이름을 바꿔도 하나만 남음)
+function Save-KsItem([string]$Name, [string]$User, [string]$Password, [string]$Site, [string]$Memo) {
+    if (-not (Test-KsName $Name) -or (Test-KsInternal $Name)) { throw "이름 규칙에 맞지 않음: $Name" }
+    if (-not $User -or -not $Password) { throw '사용자 이름 · 암호가 비어 있음' }
+    if ($Memo.Length -gt 256) { throw "메모가 256자를 넘음 ($($Memo.Length)자)" }
+    if ([Text.Encoding]::UTF8.GetByteCount($Site) -gt 256) { throw '웹사이트가 256바이트를 넘음' }
+    Write-KsLocal $Name $User $Password $Site $Memo
+}
+
+# 이름만 변경. 새 항목 저장을 확인한 뒤에만 기존 항목을 지움
+function Rename-KsItem([string]$Old, [string]$New) {
+    if (-not (Test-KsName $New) -or (Test-KsInternal $New)) { throw "이름 규칙에 맞지 않음: $New" }
+    if (Get-KsItem $New) { throw "이미 있음: $New" }
+    $item = $null
+    if (-not (Test-KsInternal $Old)) { $item = Get-KsItem $Old -WithPassword }
+    if (-not $item) { throw "없음: $Old" }
+    try {
+        Write-KsLocal $New $item.User $item.Password $item.Site $item.Memo
+    } finally {
+        $item.Password = $null
+    }
+    if (-not (Get-KsItem $New)) { throw '새 이름 저장 실패, 기존 항목 유지' }
+    [void](Remove-KsItem $Old)
+}
+
+# 예전 접두어(aisecrets/ · env/) 항목을 keyring/ 로 옮김. 새 항목 저장을 확인한 뒤에만 예전 항목을 지움. 마지막 값은 성공 여부
+function Move-KsLegacy([switch]$DryRun) {
+    $failed = $false
+    $list = @(Get-KsList -Legacy)
+    if (-not $list.Count) { '옮길 예전 접두어 항목 없음'; return $true }
+    foreach ($entry in $list) {
+        $old = $entry.Target
+        $new = $script:KsPrefix + $entry.Name
+        if ($DryRun) { "옮길 대상: $old -> $new (사용자 이름 $($entry.User))"; continue }
+        $item = [KsCred2]::Read($old, $true)
+        if (-not $item) { "건너뜀: $old (읽지 못함)"; $failed = $true; continue }
+        $saved = $null
+        try {
+            [KsCred2]::Write($new, $item.User, $item.Password, $item.Site, $item.Memo)
+            $saved = [KsCred2]::Read($new, $true)
+            if ($saved -and $saved.Password -eq $item.Password -and $saved.User -eq $item.User) {
+                [void][KsCred2]::Delete($old)
+                "옮김: $old -> $new"
+            } else {
+                "실패: $new 저장을 확인하지 못해 $old 유지"
+                $failed = $true
+            }
+        } finally {
+            $item.Password = $null
+            if ($saved) { $saved.Password = $null }
+        }
+    }
+    return -not $failed
+}
+
+# Bitwarden 이 연결돼 있고 자동 동기화를 끄지 않았는지(config.json 의 bitwarden.server · autoSync)
+function Test-KsSyncOn {
+    $c = Read-KsBwConfigFile
+    return [bool]($c.bitwarden -and $c.bitwarden.server) -and $c.autoSync -ne $false
+}
+
+# 저장 · 이름 변경 · 삭제 · 옮기기 뒤 자동 동기화. save.ps1 · kc.ps1(rename · delete · migrate · put) · import.ps1 이 부른다
+#   "== 자동 동기화 ==" 아래에 sync.ps1 의 결과를 그대로 낸다(결과는 last-sync.log 에도 남음). 같은 프로세스에서 실행해 PowerShell 을 새로 띄우지 않는다.
+#   동기화가 실패해도 부른 스크립트의 종료 코드는 바꾸지 않는다
+function Invoke-KsAutoSync {
+    if (-not (Test-KsSyncOn)) { return }
+    '== 자동 동기화 =='
+    & (Join-Path $PSScriptRoot 'sync.ps1') 2>&1 | ForEach-Object { "$_" }
+    $global:LASTEXITCODE = 0
 }
 
 # 2.2.0 부터 셸 시작 때 항목을 환경 변수로 올리지 않는다. 비밀 값이 필요한 명령 하나에만, 필요한 항목 · 칸만 읽어 넣는다
@@ -149,15 +237,14 @@ function Invoke-WithKeyring([string[]]$Names, [scriptblock]$ScriptBlock) {
 }
 
 # 자동 받기. macOS sync.sh --pull 과 같은 규칙. list 는 목록 전, miss 는 찾는 항목이 없을 때(거른 목록이 빔 · with-keyring 의 없는 항목) 부른다
-#   자동 동기화가 켜져 있고, 진행 중인 동기화가 없고, 마지막 동기화(또는 받기 시작)가 list 는 KS_PULL_EVERY 분(기본 1440, 하루), miss 는 KS_PULL_MISS 분(기본 60)보다
+#   Bitwarden 이 연결돼 있고 자동 동기화가 켜져 있고, 진행 중인 동기화가 없고, 마지막 동기화(또는 받기 시작)가 list 는 KS_PULL_EVERY 분(기본 1440, 하루), miss 는 KS_PULL_MISS 분(기본 60)보다
 #   오래됐으면 sync.ps1 을 숨은 창으로 띄우고 KS_PULL_WAIT 초(기본 15)까지 기다린다. "== 자동 받기 ==" 아래에 결과를 낸다(-ToError 면 표준 오류로)
 #   숨은 창은 부른 쪽의 출력 파이프를 물려받지 않게(Start-Process 리디렉션 없이) 띄우고, 결과는 그 창이 파일에 쓴다
 #   -NoWait: 기다리지 않고 뒤에서 받는다(거른 목록에 찾는 항목이 이미 있을 때. 결과는 다음 목록 때 알림)
 #   반환: 0 받지 않음(출력 없음) · 3 끝남 · 4 시간 안에 끝나지 않아 뒤에서 계속
 function Invoke-KsAutoPull([string]$Mode = 'list', [switch]$ToError, [switch]$NoWait) {
+    if (-not (Test-KsSyncOn)) { return 0 }
     $confDir = Get-KsConfDir
-    $confFile = Join-Path $confDir 'config.json'
-    if (-not (Test-Path -LiteralPath $confFile)) { return 0 }
     $lock = Join-Path $confDir 'sync.lock'
     if (Test-Path -LiteralPath $lock) {
         # 진행 중인 동기화가 잠금 파일을 열어 두고 있으면 열리지 않음
@@ -289,7 +376,7 @@ function Test-KsListMatch($Item, [string]$Site, [string]$Match, [switch]$Any) {
     return $true
 }
 
-# 마지막 받기가 실패했으면 알림 줄(macOS sync.sh --notice 와 같음)
+# 마지막 동기화가 실패했으면 알림 줄(macOS sync.sh --notice 와 같음)
 function Invoke-KsSyncNotice {
     $log = Join-Path (Get-KsConfDir) 'last-sync.log'
     if (-not (Test-Path -LiteralPath $log)) { return }
@@ -297,7 +384,7 @@ function Invoke-KsSyncNotice {
     if ($lines.Count -and $lines[-1] -match '^== 결과: 종료 코드 (\d+) · (\S+) ==$' -and [int]$Matches[1] -ne 0) {
         $when = $Matches[2]
         $reason = @($lines | Select-Object -First ($lines.Count - 1) | Where-Object { "$_".Trim() }) | Select-Object -Last 1
-        "[agent-keyring 알림] Bitwarden 금고를 받지 못했습니다 ($when): $("$reason" -replace '^실패: ', '')"
+        "[agent-keyring 알림] Bitwarden 과 동기화하지 못했습니다 ($when): $("$reason" -replace '^실패: ', '')"
     }
 }
 
@@ -311,18 +398,7 @@ switch ($Command) {
         if (-not $ListMatch -and $Name) { $ListMatch = $Name }
         $filtered = [bool]($ListSite -or $ListMatch)
         $notice = $env:KS_NOTICE -ne '0'
-        $read = {
-            try {
-                $all = @(Get-KsList)
-                foreach ($n in @($script:KsBwNotes)) { if ($n) { [Console]::Error.WriteLine($n) } }
-                @($all | Where-Object { -not $filtered -or (Test-KsListMatch $_ $ListSite $ListMatch -Any:$ListAny) })
-            } catch {
-                # 잠금 해제가 필요하면 알림 줄을 내고 빈 목록(macOS kc.js 와 같음)
-                if ((Get-KsErrorCode $_) -ne 4) { throw }
-                [Console]::Error.WriteLine("[agent-keyring 알림] $($_.Exception.Message)")
-                @()
-            }
-        }
+        $read = { @(Get-KsList | Where-Object { -not $filtered -or (Test-KsListMatch $_ $ListSite $ListMatch -Any:$ListAny) }) }
         $pulled = 0
         $items = @()
         if ($filtered) {
@@ -359,7 +435,8 @@ switch ($Command) {
         }
     }
     'get' {
-        try { $item = Get-KsItem $Name } catch { [Console]::Error.WriteLine($_.Exception.Message); exit (Get-KsErrorCode $_) }
+        $item = $null
+        if (-not (Test-KsInternal "$Name")) { $item = Get-KsItem $Name }
         if (-not $item) { exit 44 }
         switch ($Arg) {
             'user' { $item.User }
@@ -369,15 +446,27 @@ switch ($Command) {
         }
     }
     'rename' {
-        try { Rename-KsItem $Name $Arg; "이름을 바꿨습니다: keyring/$Name -> keyring/$Arg" }
-        catch { Write-Output $_.Exception.Message; exit (Get-KsErrorCode $_) }
+        try {
+            Rename-KsItem $Name $Arg
+        } catch {
+            Write-Output $_.Exception.Message
+            exit 1
+        }
+        "변경됨: keyring/$Name -> keyring/$Arg"
+        Invoke-KsAutoSync
     }
     'delete' {
-        try { [void](Remove-KsItem $Name); "휴지통으로 옮겼습니다: keyring/$Name (Bitwarden 앱의 휴지통에서 되살릴 수 있음)" }
-        catch { Write-Output $_.Exception.Message; exit (Get-KsErrorCode $_) }
+        if ((Test-KsInternal "$Name") -or -not (Get-KsItem $Name)) { exit 44 }
+        [void](Remove-KsItem $Name)
+        "삭제됨: keyring/$Name"
+        Invoke-KsAutoSync
     }
     'migrate' {
-        try { Move-KsFromCredMan -DryRun:$DryRun } catch { Write-Output $_.Exception.Message; exit (Get-KsErrorCode $_) }
+        $results = @(Move-KsLegacy -DryRun:$DryRun)
+        $ok = $results[-1]
+        $results[0..($results.Count - 2)] | Where-Object { $_ -is [string] }
+        if (-not $DryRun -and $ok -is [bool] -and $ok) { Invoke-KsAutoSync }
+        if (-not ($ok -is [bool] -and $ok)) { exit 1 }
     }
     'setup' {
         try { $r = Show-KsBwSetup } catch { Write-Output $_.Exception.Message; exit (Get-KsErrorCode $_) }
@@ -396,11 +485,12 @@ switch ($Command) {
         $pwText = ''
         if ($parts.Count -gt 4) { $pwText = ($parts[4..($parts.Count - 1)] -join "`n") }
         try {
-            $updated = Save-KsItem $n "$($parts[1])".Trim() $pwText "$($parts[2])".Trim() "$($parts[3])".Trim()
-            "제목: keyring/$n"
-            "암호 길이: $($pwText.Length)"
-            if ($updated) { 'Bitwarden 항목을 고쳤습니다.' } else { 'Bitwarden keyring 폴더에 저장했습니다.' }
-        } catch { [Console]::Error.WriteLine($_.Exception.Message); exit (Get-KsErrorCode $_) }
+            Save-KsItem $n "$($parts[1])".Trim() $pwText "$($parts[2])".Trim() "$($parts[3])".Trim()
+        } catch { $pwText = $null; [Console]::Error.WriteLine($_.Exception.Message); exit 1 }
+        "제목: keyring/$n"
+        "암호 길이: $($pwText.Length)"
+        $pwText = $null
+        Invoke-KsAutoSync
     }
     'status' { Get-KsBwStatus }
     'disconnect' { Invoke-KsBwDisconnect }
@@ -418,7 +508,7 @@ switch ($Command) {
         } catch { Write-Output $_.Exception.Message; exit (Get-KsErrorCode $_) }
     }
     default {
-        Write-Error '사용: kc.ps1 list [-Site 주소] [-Match 단어] [-Any] [-Save keyring/NAME -SaveUser U -SaveSite S -SaveMemo M] | get NAME user|site|memo | rename OLD NEW | delete NAME | migrate [-DryRun] | setup | disconnect | folders [폴더,폴더] | unlock | put | status'
+        Write-Error '사용: kc.ps1 list [-Site 주소] [-Match 단어] [-Any] [-Save keyring/NAME -SaveUser U -SaveSite S -SaveMemo M] | get NAME user|site|memo | rename OLD NEW | delete NAME | migrate [-DryRun] | put | setup | unlock | status | disconnect | folders [폴더,폴더]'
         exit 2
     }
 }

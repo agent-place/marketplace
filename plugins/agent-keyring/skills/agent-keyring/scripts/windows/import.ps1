@@ -340,4 +340,5 @@ if ($RemoveSource -and $rmLines.Count) {
 } elseif (-not $RemoveSource -and $moved) {
     '원본 파일의 값은 그대로 남아 있음. 지우려면 -RemoveSource 로 다시 실행'
 }
+if ($moved) { Invoke-KsAutoSync }
 exit $failed

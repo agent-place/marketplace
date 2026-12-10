@@ -1,4 +1,4 @@
-﻿# 고른 Bitwarden keyring 폴더 항목만 bash 용 export 줄로 출력한다.
+﻿# 고른 keyring/<NAME> 항목(옮기기 전 예전 접두어 aisecrets/ · env/ 포함)만 bash 용 export 줄로 출력한다.
 # Git Bash(Windows 의 Claude Code Bash 도구)에서 서브셸 안의 eval 로만 쓴다. 값은 그 서브셸의 명령에만 있고 끝나면 사라진다:
 #   ( e=$(powershell.exe -NoProfile -ExecutionPolicy Bypass -File export-env.ps1 JIRA) && eval "$e" && unset e && curl ... )
 # 출력에는 암호가 들어 있으므로 화면 · 파일로 보내지 않고 eval 에만 넘긴다.
