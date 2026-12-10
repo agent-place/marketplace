@@ -1,4 +1,4 @@
-﻿# 고른 keyring/<NAME> 항목만 환경 변수(<NAME>_USER · _PW · _URL · _MEMO)로 넣고 명령 하나를 실행한다.
+﻿# 고른 Bitwarden keyring 폴더 항목만 환경 변수(<NAME>_USER · _PW · _URL · _MEMO)로 넣고 명령 하나를 실행한다.
 # 변수는 이 프로세스와 그 하위 프로세스에만, 명령이 도는 동안만 있다. cmd · PowerShell 7 에서 쓴다
 # (Git Bash 는 PowerShell 5.1 이 인자의 큰따옴표를 깨뜨리므로 export-env.ps1 을, PowerShell 도구는 kc.ps1 의 Invoke-WithKeyring 을 쓴다).
 # 사용: powershell -NoProfile -ExecutionPolicy Bypass -File with-keyring.ps1 NAME[:칸+칸][,NAME...] 명령 [인자...]
@@ -21,12 +21,12 @@ try {
     [void](Resolve-KsNames $names)
 } catch {
     [Console]::Error.WriteLine($_.Exception.Message)
-    exit 44
+    exit (Get-KsErrorCode $_)
 }
 try {
     Invoke-WithKeyring $names { & $command @rest }
 } catch {
     [Console]::Error.WriteLine($_.Exception.Message)
-    exit 44
+    exit (Get-KsErrorCode $_)
 }
 exit $LASTEXITCODE

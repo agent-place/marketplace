@@ -1,4 +1,4 @@
-﻿# 고른 keyring/<NAME> 항목(옮기기 전 예전 접두어 aisecrets/ · env/ 포함)만 bash 용 export 줄로 출력한다.
+﻿# 고른 Bitwarden keyring 폴더 항목만 bash 용 export 줄로 출력한다.
 # Git Bash(Windows 의 Claude Code Bash 도구)에서 서브셸 안의 eval 로만 쓴다. 값은 그 서브셸의 명령에만 있고 끝나면 사라진다:
 #   ( e=$(powershell.exe -NoProfile -ExecutionPolicy Bypass -File export-env.ps1 JIRA) && eval "$e" && unset e && curl ... )
 # 출력에는 암호가 들어 있으므로 화면 · 파일로 보내지 않고 eval 에만 넘긴다.
@@ -18,7 +18,7 @@ try {
     $pairs = Get-KsEnvPairs $requested
 } catch {
     [Console]::Error.WriteLine($_.Exception.Message)
-    exit 44
+    exit (Get-KsErrorCode $_)
 }
 # PowerShell 의 줄 출력은 CRLF 라 bash 에서 값 끝에 \r 이 붙으므로, LF 로 이은 UTF-8(BOM 없음) 바이트를 직접 씀
 $text = (@($pairs.Keys) | ForEach-Object { "export $_=$(ConvertTo-BashQuoted $pairs[$_])" }) -join "`n"

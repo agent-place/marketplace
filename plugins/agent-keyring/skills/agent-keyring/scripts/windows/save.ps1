@@ -1,8 +1,7 @@
-﻿# 입력창을 띄워 자격 증명 관리자의 keyring/<NAME> 항목을 저장한다. 같은 이름이 있으면 그 값으로 창을 채우고 덮어쓴다.
-# 예전 접두어(aisecrets/ · env/) 항목이 있으면 그 값으로 채우고, 저장한 뒤 지운다(keyring/ 로 옮겨짐)
+﻿# 입력창을 띄워 Bitwarden 금고 keyring 폴더에 항목을 저장한다. 같은 이름이 있으면 그 값으로 창을 채우고 고친다. 저장은 온라인에서만 된다
 # 사용: powershell -NoProfile -ExecutionPolicy Bypass -File save.ps1 [keyring/NAME] [사용자 이름] [웹사이트] [메모] (aisecrets/NAME · env/NAME 도 받음)
 #   인자가 비면 기존 항목 값으로 채움
-# 입력창 상단 오른쪽 톱니바퀴 버튼을 누르면 셋업 창(settings.ps1)을 띄운 뒤, 입력하던 제목 · 사용자 이름 · 웹사이트 · 메모로
+# 입력창 상단 오른쪽 톱니바퀴 버튼을 누르면 Bitwarden 셋업 창(kc.ps1 setup)을 띄운 뒤, 입력하던 제목 · 사용자 이름 · 웹사이트 · 메모로
 # 입력창을 다시 연다. 암호는 넘기지 않으므로 다시 입력한다
 # 출력: 저장한 제목 · 사용자 이름 · 웹사이트 · 메모와 암호 길이. 암호는 출력하지 않는다. 취소하면 종료 코드 1
 param([string]$Title = 'keyring/', [string]$User = '', [string]$Site = '', [string]$Memo = '')
@@ -18,7 +17,7 @@ $existing = $null
 if ($Title.StartsWith('env/')) { $Title = 'keyring/' + $Title.Substring(4) }
 if ($Title.StartsWith('aisecrets/')) { $Title = 'keyring/' + $Title.Substring(10) }
 if ($Title.StartsWith('keyring/') -and $Title.Length -gt 8) {
-    $existing = Get-KsItem $Title.Substring(8)
+    try { $existing = Get-KsItem $Title.Substring(8) } catch { $existing = $null }
 }
 if ($existing) {
     if (-not $User) { $User = $existing.User }
@@ -157,7 +156,7 @@ while ($true) {
     $User = $r.User
     $Site = $r.Site
     $Memo = $r.Memo
-    & (Join-Path $PSScriptRoot 'settings.ps1')
+    [void](Show-KsBwSetup)
 }
 if ($r.Result -ne 'OK') {
     'Cancelled'
@@ -180,11 +179,11 @@ if ($title -cnotmatch '^keyring/[A-Z0-9_]+$') {
 }
 $name = $title.Substring(8)
 try {
-    Save-KsItem $name $user $pw $site $memo
+    $updated = Save-KsItem $name $user $pw $site $memo
 } catch {
     $pw = $null
     "저장 실패: $($_.Exception.Message)"
-    exit 1
+    exit (Get-KsErrorCode $_)
 }
 $pw = $null
 $saved = Get-KsItem $name -WithPassword
@@ -194,6 +193,5 @@ $saved = Get-KsItem $name -WithPassword
 "메모: $($saved.Memo)"
 "암호 길이: $($saved.Password.Length)"
 $saved.Password = $null
-Invoke-KsAutoSync
-# 저장됨. kc.ps1 list -Save 가 같은 프로세스에서 부를 때 자동 동기화의 종료 코드가 남지 않게 0 으로 끝냄
+if ($updated) { 'Bitwarden 항목을 고쳤습니다.' } else { 'Bitwarden keyring 폴더에 저장했습니다.' }
 exit 0
