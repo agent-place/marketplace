@@ -164,7 +164,7 @@ if ($Notice) {
     foreach ($l in $applied) { $out.Add($l) }
     # 새 버전: GitHub 을 확인한 뒤 처음 한 번만 알림 (확인이 일주일에 한 번이므로 알림도 일주일에 한 번)
     if ($latest -and (ConvertTo-KsVersion $latest) -gt (ConvertTo-KsVersion $current) -and $last -gt $notified) {
-        $out.Add("== 새 버전 $latest 있음 (현재 $current). 설치 방법 대신 "지금 이 세션에서 업데이트할까요?" 라고 묻고, 동의하면 update.ps1 ==")
+        $out.Add("== 새 버전 $latest 있음 (현재 $current). 설치 방법 대신 '지금 이 세션에서 업데이트할까요?' 라고 묻고, 동의하면 update.ps1 ==")
         foreach ($l in @(Write-KsUpcoming)) { $out.Add($l) }
         Write-KsText $notifiedFile "$now"
     }
