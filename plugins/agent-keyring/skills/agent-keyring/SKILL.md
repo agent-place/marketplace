@@ -23,7 +23,7 @@ description: 에이전트 키링. 로그인 자동화(터미널 DB 접속 · API
 - 쓰려는 항목의 메모에 `우선 사용` 이 있을 때. 그 항목의 웹사이트 · 용도에는 키링을 먼저 쓴다
 
 다른 방법을 쓸지 사용자에게 묻지 않는다. 먼저 시도하고, 안 되면 키링으로 넘어가며 한 줄로 알린다
-(예: "Bitwarden 확장 자동 채우기가 비어 있어 키링 항목 JIRA 를 씀"). 키링에도 맞는 항목이 없으면 아래 "필요할 때 저장" 을 따른다.
+(예: "Bitwarden 확장 자동 채우기가 비어 있어 키링 항목 GITHUB 를 씀"). 키링에도 맞는 항목이 없으면 아래 "필요할 때 저장" 을 따른다.
 
 비밀 값은 OS 저장소에 저장한다. macOS 는 로그인 키체인의 일반 암호 항목, Windows 는 자격 증명 관리자의 일반 자격 증명이다.
 Bitwarden 을 연결하면 같은 항목이 Bitwarden 금고의 `keyring` 폴더에도 암호화된 채로 동기화된다(`references/sync.md`).
@@ -44,7 +44,7 @@ Windows 의 PowerShell 스크립트는 `powershell.exe -NoProfile -ExecutionPoli
 
 | 칸 | macOS 키체인 | Windows 자격 증명 | 규칙 |
 |---|---|---|---|
-| 제목 | 서비스 이름 · 레이블 | 대상 이름 | `keyring/<NAME>`. `NAME` 은 영문 대문자 · 숫자 · `_`, 서비스 단위 (예: `keyring/JIRA`). 이름 하나에 항목 하나 |
+| 제목 | 서비스 이름 · 레이블 | 대상 이름 | `keyring/<NAME>`. `NAME` 은 영문 대문자 · 숫자 · `_`, 서비스 단위 (예: `keyring/GITHUB`). 이름 하나에 항목 하나 |
 | 사용자 이름 | 계정 | 사용자 이름 | 함께 쓰는 로그인 ID. 없으면 OS 사용자 이름 |
 | 암호 | 암호 | 자격 증명 값(UTF-8) | 토큰 · 비밀번호. 어떤 문자든 넣을 수 있다. 긴 값은 `<제목>~2` · `~3` … 에 나눠 저장한다(macOS 1,200바이트, Windows 2,560바이트 단위) |
 | 웹사이트 | 일반 속성(`-G`) | 속성 `url` | 값을 보낼 곳. 이 호스트로만 보낸다. 256바이트 이하(두 OS 공통) |
@@ -52,7 +52,7 @@ Windows 의 PowerShell 스크립트는 `powershell.exe -NoProfile -ExecutionPoli
 
 `keyring/<NAME>` 항목은 등록 없이 이름만으로 명령에 넣을 수 있다. 서비스마다 따로 설정하지 않는다.
 - 넣으면 생기는 변수: `<NAME>_USER` = 사용자 이름, `<NAME>_PW` = 암호, `<NAME>_URL` = 웹사이트, `<NAME>_MEMO` = 메모 (웹사이트 · 메모는 있을 때만)
-- 예: `keyring/JIRA` → `JIRA_USER` · `JIRA_PW`, `keyring/DEV_MEMBER_DB` → `DEV_MEMBER_DB_USER` · `DEV_MEMBER_DB_PW` · `DEV_MEMBER_DB_URL`
+- 예: `keyring/GITHUB` → `GITHUB_USER` · `GITHUB_PW`, `keyring/DEV_DB` → `DEV_DB_USER` · `DEV_DB_PW` · `DEV_DB_URL`
 - 셸 시작 때 등록하지 않는다. 2.1.x 이하가 `~/.zshrc` · PowerShell 프로필에 넣은 로드 줄은 아무것도 하지 않는다(정리: `references/maintenance.md`)
 
 값(암호)은 출력 · 파일 저장 · 로그 · 대화에 남기지 않는다. 확인이 필요하면 길이나 종료 코드만 본다.
@@ -78,15 +78,15 @@ Windows 의 PowerShell 스크립트는 `powershell.exe -NoProfile -ExecutionPoli
 osascript -l JavaScript $D/kc.js list        # macOS
 $PS $D/windows/kc.ps1 list                   # Windows
 # 찾기: 작업 주소 + 용도 단어(한 번만 부른다)
-osascript -l JavaScript $D/kc.js list --site https://jira.example.com/rest/api --query "지라 jira 토큰" --any   # macOS
-$PS $D/windows/kc.ps1 list -Site https://jira.example.com/rest/api -Query "지라 jira 토큰" -Any                # Windows
-node $D/linux/keyring.js list --site https://jira.example.com/rest/api --query "지라 jira 토큰" --any          # 리눅스
+osascript -l JavaScript $D/kc.js list --site https://api.github.com/user --query "깃허브 github 토큰" --any   # macOS
+$PS $D/windows/kc.ps1 list -Site https://api.github.com/user -Query "깃허브 github 토큰" -Any                # Windows
+node $D/linux/keyring.js list --site https://api.github.com/user --query "깃허브 github 토큰" --any          # 리눅스
 ```
 - 항목을 고를 때는 거른 목록부터 본다(작업과 무관한 항목 정보를 대화에 들이지 않기 위해). 주소도 용도도 모를 때만 전체 목록을 본다
 - **목록은 한 번만 부른다.** `--site`(Windows `-Site`)에는 작업 대상 주소를 그대로 준다(API URL, git remote, DB 접속 주소, 로그인 페이지).
   `--query`(`-Query`)에는 요청의 서비스 이름 · 용도 단어를 준다. `--any`(`-Any`)를 붙인다. 주소만 알면 `--site` 만, 주소를 모르면 `--query` 만 준다
   - `--query` 는 영문을 단어 단위로, 한글을 두 글자씩 비교한다. 영문 세 글자 이상은 앞부분만 맞아도 된다(`jenk` → `jenkins`).
-    한글 음차와 영문 이름은 서로 맞지 않으므로("지라"와 `JIRA`) 서비스 이름은 한글과 영문을 함께 넣는다
+    한글 음차와 영문 이름은 서로 맞지 않으므로("깃허브"와 `GITHUB`) 서비스 이름은 한글과 영문을 함께 넣는다
   - 이름 · 메모의 글자로 정확히 거를 때는 `--match`(`-Match`)를 쓴다. `--any` 없이 주면 주소와 함께 맞아야 한다
 - **출력 순서와 묶음**: 주소가 맞는 항목이 먼저, 가까운 순서로 나온다(최대 10개, `--top N`).
   - 주소가 맞는다는 것은 호스트가 같거나 하위 · 상위 도메인이라는 뜻이다. 그 안에서 호스트 일치 → 포트 일치 → 경로 일치 → 용도 단어가 많이 맞는 순이다.
@@ -114,26 +114,26 @@ node $D/linux/keyring.js list --site https://jira.example.com/rest/api --query "
 
 **저장할 때**
 - 요청 · 대화에서 알 수 있는 내용으로 메모 제안값을 만든다. 형식: `<용도>. 인증: <방식>. 범위: <권한>. 주의: <제약>. 만료: <YYYY-MM-DD>`
-  - 예: `Jira Cloud API. 인증: Basic, 사용자 이름은 Atlassian 이메일. 범위: 이슈 읽기/쓰기. 만료: 2027-11-26`
-  - 예: `회원 DB dev (MySQL). 인증: 사용자/암호. 주의: 읽기 전용, SELECT 만`
+  - 예: `GitHub API. 인증: Bearer. 범위: 저장소 읽기/쓰기. 만료: 2027-11-26`
+  - 예: `개발 DB (MySQL). 인증: 사용자/암호. 주의: 읽기 전용, SELECT 만`
 - 모르는 항목은 빼고, 추측한 값은 넣지 않는다. Windows 는 메모 256자 제한
 - 사용자가 그 사이트에는 키링을 먼저 쓰라고 하면 메모 끝에 `우선 사용` 을 넣는다
 
 ## 필요할 때 저장 (작업 중 항목이 없을 때)
 사용자가 미리 "키링에 저장해줘" 라고 하지 않아도 된다. 작업에 인증이 필요한데 다른 방법(우선순위 절)이 안 되고 키링에도 맞는 항목이 없으면, 멈추고 안내하는 대신 저장 입력창을 바로 띄운다.
-- 먼저 한 줄로 알린다 (예: "ex.atlassian.net 로그인 정보가 없어 저장 창을 띄움. 저장하면 이어서 진행함")
+- 먼저 한 줄로 알린다 (예: "api.github.com 로그인 정보가 없어 저장 창을 띄움. 저장하면 이어서 진행함")
 - 제안값은 작업 맥락에서 채운다
-  - 제목: 서비스 이름 (`keyring/JIRA`, `keyring/DEV_MEMBER_DB`)
+  - 제목: 서비스 이름 (`keyring/GITHUB`, `keyring/DEV_DB`)
   - 웹사이트: 지금 페이지 · API 의 `scheme://host` (경로 · 쿼리 제외). DB 는 `mysql://host:port/db` 처럼, git 은 원격 주소의 `https://host`
   - 사용자 이름: 화면 · 설정 파일 · 명령에 보이는 로그인 ID. 모르면 비운다
   - 메모: 메모 절 형식의 초안 (용도 · 인증 방식 · 대상 환경)
 - **찾기와 저장 창을 명령 하나로 한다.** 작업에 항목이 필요하면 처음부터 목록과 저장을 묶어 부른다. 있으면 목록만 나오고, 없으면 바로 창이 뜬다
   ```bash
   # Windows: 같은 PowerShell 프로세스에서 창을 띄움(-Save 제목, -SaveUser · -SaveSite · -SaveMemo 는 제안값)
-  $PS $D/windows/kc.ps1 list -Site https://jira.example.com -Query "지라 jira" -Any -Save keyring/JIRA -SaveUser "" -SaveSite https://jira.example.com -SaveMemo "Jira Cloud API. 인증: Basic"
+  $PS $D/windows/kc.ps1 list -Site https://api.github.com -Query "깃허브 github" -Any -Save keyring/GITHUB -SaveUser "" -SaveSite https://api.github.com -SaveMemo "GitHub API. 인증: Bearer"
   # macOS · 리눅스: 한 번의 Bash 호출로 이어 실행 (종료 코드 1 = 없음일 때만 저장 창)
-  osascript -l JavaScript $D/kc.js list --site https://jira.example.com --query "지라 jira" --any || $D/save.sh keyring/JIRA "" https://jira.example.com "Jira Cloud API. 인증: Basic"
-  node $D/linux/keyring.js list --site https://jira.example.com --query "지라 jira" --any || node $D/linux/keyring.js save keyring/JIRA "" https://jira.example.com "Jira Cloud API. 인증: Basic"
+  osascript -l JavaScript $D/kc.js list --site https://api.github.com --query "깃허브 github" --any || $D/save.sh keyring/GITHUB "" https://api.github.com "GitHub API. 인증: Bearer"
+  node $D/linux/keyring.js list --site https://api.github.com --query "깃허브 github" --any || node $D/linux/keyring.js save keyring/GITHUB "" https://api.github.com "GitHub API. 인증: Bearer"
   ```
   - 출력에 `== 찾는 항목이 없어 저장 창을 띄움 ==`(Windows) 또는 저장 결과(`제목:` 줄)가 있으면 창을 띄운 것이다. 사용자가 입력할 때까지 기다리므로 timeout 300000
   - 목록 줄이 나오면(종료 코드 0) 창 없이 첫 줄 항목을 쓴다
@@ -142,7 +142,7 @@ node $D/linux/keyring.js list --site https://jira.example.com/rest/api --query "
 - 저장되면(종료 코드 0) 하던 작업을 이어서 한다. 취소하면(종료 코드 1) 그 작업을 멈추고 알린다. 같은 작업에서 창을 다시 띄우지 않는다
 
 키링 값으로 했는데 로그인되지 않으면(401, 로그인 화면에 머묾, "아이디 또는 암호가 틀림") 값이 바뀐 것으로 본다.
-- 한 줄로 알리고 같은 제목으로 입력창을 다시 띄운다 (예: "keyring/JIRA 값으로 로그인 실패. 새 값을 넣을 창을 띄움"). 기존 사용자 이름 · 웹사이트 · 메모가 채워진 채로 열린다
+- 한 줄로 알리고 같은 제목으로 입력창을 다시 띄운다 (예: "keyring/GITHUB 값으로 로그인 실패. 새 값을 넣을 창을 띄움"). 기존 사용자 이름 · 웹사이트 · 메모가 채워진 채로 열린다
 - 저장되면 한 번만 다시 시도한다. 또 실패하면 멈추고 알린다
 - 권한 부족(403 등) · 네트워크 · 주소 오류처럼 값 문제가 아니면 창을 띄우지 않고 그 내용을 알린다
 
@@ -156,8 +156,8 @@ node $D/linux/keyring.js list --site https://jira.example.com/rest/api --query "
   모르면 빈 문자열로 둔다. 같은 이름이 있으면 빈 제안값을 기존 값으로 채운다. 사용자가 창에서 고칠 수 있다.
   사용자가 입력할 때까지 기다리므로 timeout 을 넉넉히(300000) 준다
   ```bash
-  $D/save.sh keyring/JIRA user@example.com https://example.atlassian.net "Jira Cloud API. 인증: Basic. 범위: ..."           # macOS
-  $PS $D/windows/save.ps1 keyring/JIRA user@example.com https://example.atlassian.net "Jira Cloud API. 인증: Basic. 범위: ..."  # Windows
+  $D/save.sh keyring/GITHUB octocat https://api.github.com "GitHub API. 인증: Bearer. 범위: ..."           # macOS
+  $PS $D/windows/save.ps1 keyring/GITHUB octocat https://api.github.com "GitHub API. 인증: Bearer. 범위: ..."  # Windows
   ```
 - 출력은 저장한 칸 값과 암호 길이. 취소하면 종료 코드 1. 사용자 이름을 바꿔 저장해도 이름당 항목은 하나만 남는다
 - 입력창은 암호 칸에 붙여 넣은 값을 창 안에서만 살핀다. 값은 AI 에게 오지 않는다
@@ -186,10 +186,10 @@ node $D/linux/keyring.js list --site https://jira.example.com/rest/api --query "
 2. 그 명령에 필요한 칸만 고른다. 지정 형식 `NAME[:칸+칸]`, 여러 항목은 쉼표로 잇는다
    | 지정 | 넣는 변수 | 쓰는 경우 |
    |---|---|---|
-   | `JIRA` | `JIRA_USER` · `JIRA_PW` · `JIRA_URL` (기본) | 사용자 이름 + 암호 + 주소가 모두 필요한 Basic 인증 등 |
+   | `API` | `API_USER` · `API_PW` · `API_URL` (기본) | 사용자 이름 + 암호 + 주소가 모두 필요한 Basic 인증 등 |
    | `GITHUB:PW` | `GITHUB_PW` 만 | 토큰만 쓰는 Bearer 인증. 주소를 명령에 직접 쓸 때 |
    | `DB:USER+PW` | `DB_USER` · `DB_PW` | 주소가 필요 없을 때 |
-   | `JIRA,GITHUB:PW` | 두 항목 | 한 명령에 둘 다 필요할 때 |
+   | `API,GITHUB:PW` | 두 항목 | 한 명령에 둘 다 필요할 때 |
    - 칸: `USER` · `PW` · `URL` · `MEMO`. 기본값에 `MEMO` 는 없다(명령에 필요 없음). `PW` 를 고르지 않으면 암호는 저장소에서 읽지도 않는다
    - 필요 없는 항목 · 칸은 넣지 않는다. 전체 항목을 넣는 방법은 없다
 3. 아래 OS · 도구별 형식으로 명령 하나를 실행한다. 없는 항목 · 규칙에 맞지 않는 이름 · 모르는 칸이면 명령을 실행하지 않고 종료 코드 44 로 끝난다.
@@ -198,25 +198,25 @@ node $D/linux/keyring.js list --site https://jira.example.com/rest/api --query "
 **OS · 도구별 형식**
 - macOS (Bash 도구): `with-keyring.sh` 로 감싼다. 바깥 셸이 먼저 풀지 않게 `sh -c '...'` 를 작은따옴표로 감싼다
   ```bash
-  $D/with-keyring.sh JIRA sh -c 'curl -s -u "$JIRA_USER:$JIRA_PW" "$JIRA_URL/rest/api/3/myself"'
+  $D/with-keyring.sh API sh -c 'curl -s -u "$API_USER:$API_PW" "$API_URL/v1/me"'
   $D/with-keyring.sh GITHUB:PW sh -c 'curl -s -H "Authorization: Bearer $GITHUB_PW" https://api.github.com/user'
   ```
 - Windows Git Bash (Bash 도구): 서브셸 `( ... )` 안에서 export 줄을 eval 로만 받고 같은 서브셸에서 명령을 실행한다. 출력을 화면 · 파일로 보내지 않는다.
   서브셸이 끝나면 변수가 사라진다. `&&` 로 이어 항목이 없으면 명령이 실행되지 않게 한다
   (Windows PowerShell 5.1 은 외부 명령 인자의 큰따옴표를 깨뜨려 with-keyring.ps1 에 `sh -c '..."..."'` 를 넘기지 않는다)
   ```bash
-  ( e=$($PS $D/windows/export-env.ps1 JIRA) && eval "$e" && unset e && curl -s -u "$JIRA_USER:$JIRA_PW" "$JIRA_URL/rest/api/3/myself" )
+  ( e=$($PS $D/windows/export-env.ps1 API) && eval "$e" && unset e && curl -s -u "$API_USER:$API_PW" "$API_URL/v1/me" )
   ```
 - Windows PowerShell 도구: `kc.ps1` 을 불러와 `Invoke-WithKeyring` 의 스크립트 블록 안에서만 쓴다. 블록이 끝나면(오류여도) 변수를 원래대로 되돌린다.
   실행 정책으로 막히면 `Set-ExecutionPolicy -Scope Process Bypass -Force` 를 앞에 둔다(이 프로세스에만 적용)
   ```powershell
   . "$D\windows\kc.ps1"
-  Invoke-WithKeyring JIRA {
-      $auth = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes("$($env:JIRA_USER):$($env:JIRA_PW)"))
-      Invoke-RestMethod "$env:JIRA_URL/rest/api/3/myself" -Headers @{ Authorization = "Basic $auth" }
+  Invoke-WithKeyring API {
+      $auth = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes("$($env:API_USER):$($env:API_PW)"))
+      Invoke-RestMethod "$env:API_URL/v1/me" -Headers @{ Authorization = "Basic $auth" }
   }
   ```
-- Windows cmd · PowerShell 7 등 그 밖의 셸: `$PS $D/windows/with-keyring.ps1 JIRA <명령> [인자...]`
+- Windows cmd · PowerShell 7 등 그 밖의 셸: `$PS $D/windows/with-keyring.ps1 API <명령> [인자...]`
 
 **어디에 넣나 (터미널 · 브라우저 · 앱)**
 원칙: AI 는 어디에 어떤 항목을 넣을지만 정하고, 값을 실제로 입력하는 것은 위 형식으로 감싼 자동화 프로그램(명령 · 스크립트) 하나다.
@@ -248,8 +248,8 @@ AI 가 값을 도구 호출 인자 · 타이핑할 글자로 직접 적지는 �
 나머지 칸은 그대로 두고 이름만 바꾼다. 새 이름이 있으면 멈추고, 새 항목 저장을 확인한 뒤에만 기존 항목을 지운다.
 사용자가 새 이름을 정하지 않았으면 대화로 묻는다. 끝나면 그 이름을 쓰던 곳(메모리 · 다른 스킬의 명령)도 고친다.
 ```bash
-$D/rename.sh JIRA JIRA_CLOUD                    # macOS
-$PS $D/windows/kc.ps1 rename JIRA JIRA_CLOUD    # Windows
+$D/rename.sh GITHUB GITHUB_WORK                 # macOS
+$PS $D/windows/kc.ps1 rename GITHUB GITHUB_WORK # Windows
 ```
 다른 칸(사용자 이름 · 웹사이트 · 메모)을 고칠 때는 저장 입력창을 같은 제목으로 띄운다.
 

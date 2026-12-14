@@ -96,14 +96,14 @@ agy plugin install marketplace/plugins/agent-keyring
 
 항목은 미리 저장하지 않아도 된다. 작업 중 로그인이 필요한데 기본 인증 방법으로 로그인되지 않고 키링에도 항목이 없으면, 에이전트는 상황을 한 줄로 알리고 입력창을 표시한다. 입력창에서 저장하면 에이전트는 작업을 이어서 진행한다.
 
-미리 저장하려면 에이전트에 "Jira 토큰 키링에 저장해줘"처럼 요청한다. 어느 경우든 에이전트는 비밀 값을 대화로 받지 않고 입력창을 표시한다.
+미리 저장하려면 에이전트에 "GitHub 토큰 키링에 저장해줘"처럼 요청한다. 어느 경우든 에이전트는 비밀 값을 대화로 받지 않고 입력창을 표시한다.
 
 | 칸 | 입력 내용 | 예 |
 |---|---|---|
-| 제목 | `keyring/<NAME>`. `NAME`에는 영문 대문자, 숫자, `_`만 사용한다 | `keyring/JIRA` |
-| 사용자 이름 | 로그인 아이디 또는 이메일 | `me@example.com` |
+| 제목 | `keyring/<NAME>`. `NAME`에는 영문 대문자, 숫자, `_`만 사용한다 | `keyring/GITHUB` |
+| 사용자 이름 | 로그인 아이디 또는 이메일 | `octocat` |
 | 암호 | 암호 또는 토큰. 입력 내용은 가려진다 | |
-| 웹사이트 | 값을 전송할 주소. 값은 이 주소로만 전송한다 | `https://example.atlassian.net` |
+| 웹사이트 | 값을 전송할 주소. 값은 이 주소로만 전송한다 | `https://api.github.com` |
 | 메모 | 항목의 용도와 사용 제약 | 아래 참고 |
 
 - 에이전트는 요청과 작업 내용(접속한 페이지 주소, DB 호스트, git 원격 주소)에서 확인한 제목, 사용자 이름, 웹사이트, 메모 초안을 입력창에 미리 채운다. 사용자는 입력창에서 내용을 수정한 뒤 저장한다
@@ -112,7 +112,7 @@ agy plugin install marketplace/plugins/agent-keyring
 - 토큰 인식과 경고는 입력창 안에서만 수행한다. 값은 에이전트에 전달되지 않는다
 - 저장한 값으로 로그인에 실패하면 에이전트는 같은 제목으로 입력창을 다시 표시한다. 새 값을 저장하면 한 번 다시 시도한다
 - 메모는 AI가 항목을 선택하고 사용할 때 따르는 규칙이다. 형식: `<용도>. 인증: <방식>. 범위: <권한>. 주의: <제약>. 만료: <YYYY-MM-DD>`
-  - 예: `회원 DB dev (MySQL). 인증: 사용자/암호. 주의: 읽기 전용, SELECT 만`
+  - 예: `개발 DB (MySQL). 인증: 사용자/암호. 주의: 읽기 전용, SELECT 만`
   - 요청이 메모의 제약과 어긋나면 AI는 명령을 실행하지 않고 사유를 알린다(예: 읽기 전용 항목에 대한 수정 요청, 만료일 경과)
   - `만료: YYYY-MM-DD`가 지났거나 7일 이내이면 목록을 조회할 때 에이전트가 알린다
   - `우선 사용`을 기록하면 해당 항목의 사이트에서는 기본 인증 방법보다 키링을 먼저 사용한다
@@ -137,10 +137,10 @@ agy plugin install marketplace/plugins/agent-keyring
 | 요청 예 | 동작 |
 |---|---|
 | "키링 목록 보여줘" | 이름, 사용자 이름, 웹사이트, 메모를 표시한다. 암호는 표시하지 않는다 |
-| "키링에서 jira 항목 찾아줘" | 이름, 사용자 이름, 웹사이트, 메모에 jira가 포함되거나 단어가 많이 일치하는 항목을 순서대로 표시한다 |
-| "JIRA를 JIRA_CLOUD로 이름 바꿔줘" | 다른 칸은 유지하고 이름만 변경한다 |
-| "JIRA 메모 고쳐줘" | 같은 제목으로 입력창을 다시 표시한다 |
-| "JIRA 지워줘" | 삭제할 항목을 표시하고 사용자 확인을 받은 뒤 삭제한다. Bitwarden을 연결했으면 Bitwarden 항목은 휴지통으로 이동한다 |
+| "키링에서 github 항목 찾아줘" | 이름, 사용자 이름, 웹사이트, 메모에 github가 포함되거나 단어가 많이 일치하는 항목을 순서대로 표시한다 |
+| "GITHUB를 GITHUB_WORK로 이름 바꿔줘" | 다른 칸은 유지하고 이름만 변경한다 |
+| "GITHUB 메모 고쳐줘" | 같은 제목으로 입력창을 다시 표시한다 |
+| "GITHUB 지워줘" | 삭제할 항목을 표시하고 사용자 확인을 받은 뒤 삭제한다. Bitwarden을 연결했으면 Bitwarden 항목은 휴지통으로 이동한다 |
 
 ## 5. 로그인 자동화 적용
 
@@ -150,8 +150,8 @@ agy plugin install marketplace/plugins/agent-keyring
 
 | 요청 예 | 에이전트의 처리 |
 |---|---|
-| "Jira에서 내 이슈 조회해줘" | `JIRA`의 사용자 이름, 암호, 웹사이트를 API 호출 명령 하나에 전달한다 |
-| "dev DB에서 회원 수 세어줘" | 메모의 제약(읽기 전용)을 확인한 뒤 DB 클라이언트 명령에 전달한다 |
+| "GitHub에서 내 저장소 목록 조회해줘" | `gh` 로그인을 먼저 사용한다. 로그인되어 있지 않으면 `GITHUB`의 암호(토큰)를 API 호출 명령 하나에 전달한다 |
+| "개발 DB에서 테이블 목록 조회해줘" | 메모의 제약(읽기 전용)을 확인한 뒤 DB 클라이언트 명령에 전달한다 |
 | "사내 포털에 로그인해줘" | 기존 세션과 브라우저에 설치한 Bitwarden 확장(또는 내장 암호 관리자)의 자동 입력을 먼저 사용한다. 자동화용 브라우저가 평소 쓰는 브라우저와 동기화되지 않으면 그 프로필에 Bitwarden 확장을 따로 설치한다. 로그인되지 않으면 접속한 사이트가 웹사이트 칸의 주소와 일치하는지 확인하고, 브라우저 자동화 도구나 스크립트가 아이디와 암호 입력란을 채운다 |
 | "이 앱에 로그인해줘" | 로그인 창이 최상단에 있는지 확인한다. 앱의 로그인 명령이나 입력 자동화 스크립트가 값을 입력한다 |
 
@@ -161,9 +161,9 @@ agy plugin install marketplace/plugins/agent-keyring
 
 | 지정 | 전달하는 환경 변수 |
 |---|---|
-| `JIRA` | `JIRA_USER`, `JIRA_PW`, `JIRA_URL` (기본값) |
+| `GITHUB` | `GITHUB_USER`, `GITHUB_PW`, `GITHUB_URL` (기본값) |
 | `GITHUB:PW` | `GITHUB_PW` |
-| `JIRA,DB:USER+PW` | `JIRA_USER`, `JIRA_PW`, `JIRA_URL`, `DB_USER`, `DB_PW` |
+| `GITHUB,DB:USER+PW` | `GITHUB_USER`, `GITHUB_PW`, `GITHUB_URL`, `DB_USER`, `DB_PW` |
 
 ### 5.2 터미널에서 직접 실행
 
@@ -171,13 +171,13 @@ agy plugin install marketplace/plugins/agent-keyring
 
 ```bash
 # macOS
-<스킬 폴더>/scripts/with-keyring.sh JIRA sh -c 'curl -s -u "$JIRA_USER:$JIRA_PW" "$JIRA_URL/rest/api/3/myself"'
+<스킬 폴더>/scripts/with-keyring.sh GITHUB:PW sh -c 'curl -s -H "Authorization: Bearer $GITHUB_PW" https://api.github.com/user'
 ```
 
 ```powershell
 # Windows PowerShell: 환경 변수는 블록 안에서만 유지되고, 블록이 끝나면 복원된다
 . <스킬 폴더>\scripts\windows\kc.ps1
-Invoke-WithKeyring JIRA { Invoke-RestMethod "$env:JIRA_URL/rest/api/3/myself" -Headers @{ Authorization = 'Basic ' + [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes("$($env:JIRA_USER):$($env:JIRA_PW)")) } }
+Invoke-WithKeyring GITHUB:PW { Invoke-RestMethod https://api.github.com/user -Headers @{ Authorization = "Bearer $env:GITHUB_PW" } }
 ```
 
 항목이 존재하지 않거나 지정이 잘못되면 스크립트는 명령을 실행하지 않고 종료 코드 44로 종료한다.
@@ -316,6 +316,7 @@ Bitwarden을 연결하면 OS 저장소의 항목과 Bitwarden 금고의 `keyring
 
 | 버전 | 주요 변경 |
 |---|---|
+| 3.0.5 | 설명서와 SKILL.md의 예시를 일반적인 항목(GitHub, 일반 API, 개발 DB)으로 변경. 동작은 같음 |
 | 3.0.4 | 기존 항목을 고쳐 저장해도 Bitwarden 값이 바뀌지 않고 다음 동기화가 OS 저장소를 예전 값으로 되돌리던 문제 수정(수정 요청에서 `data` 칸 제외, 올린 뒤 값 확인, 반영되지 않은 수정은 다시 올림). macOS 저장 창 암호 칸에 눈 버튼 추가, 저장 창 제목을 "키링에 저장"으로 통일, 제목 규칙 안내 글 삭제 |
 | 3.0.3 | 브라우저 로그인은 브라우저에 설치한 Bitwarden 확장의 자동 입력을 먼저 사용(자동화 브라우저는 그 프로필에 따로 설치). 환경 변수를 물려받지 않는 스크립트 실행기의 사용법 추가. MCP 브라우저 · 화면 조작 도구로 포커스만 두고 다른 프로그램이 키 입력하는 안내 삭제. 2단계 인증 화면의 "이 브라우저에서 다시 묻지 않기" 선택지를 켜 둠 |
 | 3.0.2 | Windows 에서 Bitwarden 셋업 · 동기화가 "이 verb-type으로 content-body를 보낼 수 없습니다" 로 실패하던 문제 수정(GET 요청에 빈 본문이 붙던 문제). Windows 셋업 창과 저장 창의 암호 칸에 "보기" 체크 추가 |
