@@ -1,0 +1,91 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 548" width="960" height="548" role="img" aria-labelledby="t d" font-family="-apple-system, BlinkMacSystemFont, 'Apple SD Gothic Neo', 'Malgun Gothic', 'Noto Sans KR', 'Segoe UI', sans-serif">
+  <title id="t">agent-keyring 동작 방식</title>
+  <desc id="d">AI 에이전트는 OS 저장소에서 항목의 이름과 메모만 조회해 항목을 선택한다. 비밀 값은 OS 저장소에서 자동화 명령으로 직접 전달되고 대화에는 남지 않는다.</desc>
+  <defs>
+    <marker id="a-gray" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 10 5 0 10z" fill="#57606a"/></marker>
+    <marker id="a-blue" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 10 5 0 10z" fill="#0969da"/></marker>
+    <marker id="a-orange" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 10 5 0 10z" fill="#bc4c00"/></marker>
+  </defs>
+
+  <rect x="0.5" y="0.5" width="959" height="547" rx="12" fill="#ffffff" stroke="#d0d7de"/>
+
+  <!-- 대화에 남는 범위 -->
+  <rect x="24" y="24" width="560" height="238" rx="10" fill="#f6f8fa" stroke="#8c959f" stroke-dasharray="6 5"/>
+  <text x="40" y="48" font-size="13" fill="#57606a">대화와 로그에 남는 범위 (비밀 값 없음)</text>
+
+  <!-- 사용자 -->
+  <rect x="48" y="70" width="210" height="110" rx="8" fill="#ffffff" stroke="#d0d7de"/>
+  <text x="64" y="96" font-size="15" font-weight="700" fill="#1f2328">사용자</text>
+  <text x="64" y="124" font-size="13" fill="#1f2328">"GitHub에서 내 저장소</text>
+  <text x="64" y="144" font-size="13" fill="#1f2328">목록 조회해줘"</text>
+
+  <!-- AI 에이전트 -->
+  <rect x="330" y="70" width="230" height="170" rx="8" fill="#ffffff" stroke="#d0d7de"/>
+  <text x="346" y="96" font-size="15" font-weight="700" fill="#1f2328">AI 에이전트</text>
+  <text x="346" y="124" font-size="13" fill="#1f2328">① 목록에서 항목 선택</text>
+  <text x="362" y="144" font-size="12" fill="#57606a">이름, 사용자 이름, 웹사이트,</text>
+  <text x="362" y="161" font-size="12" fill="#57606a">메모만 조회</text>
+  <text x="346" y="189" font-size="13" fill="#1f2328">② 명령과 전달할 칸 결정</text>
+  <text x="362" y="209" font-size="12" fill="#57606a">암호는 조회하지 않음</text>
+
+  <!-- 자동화 명령 -->
+  <rect x="640" y="70" width="296" height="170" rx="8" fill="#fff8f0" stroke="#bc4c00"/>
+  <text x="656" y="96" font-size="15" font-weight="700" fill="#1f2328">자동화 명령 1개</text>
+  <rect x="656" y="108" width="264" height="30" rx="5" fill="#ffffff" stroke="#e8c9ae"/>
+  <text x="666" y="128" font-size="12" fill="#1f2328" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">with-keyring GITHUB:PW curl …</text>
+  <text x="656" y="164" font-size="13" fill="#1f2328">③ 환경 변수 GITHUB_PW로 값 수신</text>
+  <text x="656" y="189" font-size="13" fill="#1f2328">④ 명령 종료 시 환경 변수 소멸</text>
+
+  <!-- OS 저장소 -->
+  <rect x="330" y="340" width="230" height="150" rx="8" fill="#ffffff" stroke="#d0d7de"/>
+  <text x="346" y="366" font-size="15" font-weight="700" fill="#1f2328">OS 저장소</text>
+  <rect x="346" y="378" width="128" height="26" rx="5" fill="#f6f8fa" stroke="#d0d7de"/>
+  <text x="356" y="396" font-size="12" fill="#1f2328" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">keyring/GITHUB</text>
+  <text x="346" y="428" font-size="12" fill="#57606a">macOS 키체인</text>
+  <text x="346" y="446" font-size="12" fill="#57606a">Windows 자격 증명 관리자</text>
+  <text x="346" y="464" font-size="12" fill="#57606a">리눅스 Secret Service</text>
+
+  <!-- 로그인 대상 -->
+  <rect x="640" y="340" width="296" height="150" rx="8" fill="#ffffff" stroke="#d0d7de"/>
+  <text x="656" y="366" font-size="15" font-weight="700" fill="#1f2328">로그인 대상</text>
+  <text x="656" y="396" font-size="13" fill="#1f2328">터미널: DB 접속, API 호출, git 인증</text>
+  <text x="656" y="420" font-size="13" fill="#1f2328">브라우저: 로그인 입력란</text>
+  <text x="656" y="444" font-size="13" fill="#1f2328">앱: 로그인 명령, 로그인 창</text>
+
+  <!-- Bitwarden -->
+  <rect x="48" y="340" width="210" height="150" rx="8" fill="#ffffff" stroke="#8c959f" stroke-dasharray="6 5"/>
+  <text x="64" y="366" font-size="15" font-weight="700" fill="#1f2328">Bitwarden 금고 (선택)</text>
+  <text x="64" y="396" font-size="13" fill="#1f2328">keyring 폴더</text>
+  <text x="64" y="420" font-size="12" fill="#57606a">다른 PC, 폰과 같은 항목 사용</text>
+
+  <!-- 화살표: 요청 -->
+  <line x1="258" y1="125" x2="328" y2="125" stroke="#57606a" stroke-width="1.6" marker-end="url(#a-gray)"/>
+  <text x="293" y="116" font-size="12" fill="#57606a" text-anchor="middle">요청</text>
+
+  <!-- 화살표: 실행 (항목 이름과 칸만) -->
+  <line x1="560" y1="110" x2="638" y2="110" stroke="#0969da" stroke-width="1.6" marker-end="url(#a-blue)"/>
+  <text x="599" y="101" font-size="12" fill="#0969da" text-anchor="middle">실행</text>
+
+  <!-- 화살표: 목록 (암호 제외) -->
+  <line x1="400" y1="340" x2="400" y2="242" stroke="#0969da" stroke-width="1.6" marker-end="url(#a-blue)"/>
+  <text x="390" y="296" font-size="12" fill="#0969da" text-anchor="end">목록 (암호 제외)</text>
+
+  <!-- 화살표: 비밀 값 -->
+  <path d="M560 415 H612 V215 H638" fill="none" stroke="#bc4c00" stroke-width="2.2" marker-end="url(#a-orange)"/>
+  <text x="604" y="300" font-size="12" font-weight="700" fill="#bc4c00" text-anchor="end">비밀 값</text>
+  <text x="604" y="317" font-size="12" fill="#bc4c00" text-anchor="end">AI를 거치지 않음</text>
+
+  <!-- 화살표: 입력 -->
+  <line x1="788" y1="240" x2="788" y2="338" stroke="#bc4c00" stroke-width="2.2" marker-end="url(#a-orange)"/>
+  <text x="798" y="294" font-size="12" fill="#bc4c00">값 입력, 전송</text>
+
+  <!-- 화살표: 동기화 -->
+  <line x1="260" y1="415" x2="328" y2="415" stroke="#57606a" stroke-width="1.6" marker-start="url(#a-gray)" marker-end="url(#a-gray)"/>
+  <text x="294" y="406" font-size="12" fill="#57606a" text-anchor="middle">동기화</text>
+
+  <!-- 범례 -->
+  <line x1="48" y1="520" x2="78" y2="520" stroke="#0969da" stroke-width="1.6"/>
+  <text x="86" y="524" font-size="12" fill="#57606a">항목 정보 (이름, 사용자 이름, 웹사이트, 메모)</text>
+  <line x1="370" y1="520" x2="400" y2="520" stroke="#bc4c00" stroke-width="2.2"/>
+  <text x="408" y="524" font-size="12" fill="#57606a">비밀 값 (암호, 토큰)</text>
+</svg>

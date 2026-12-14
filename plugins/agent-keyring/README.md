@@ -23,6 +23,12 @@ agent-keyring은 macOS, Windows, 리눅스(Android Termux 포함)를 지원한�
 
 ## 1. 동작 방식
 
+![agent-keyring 동작 방식: AI 에이전트는 항목 정보만 조회하고, 비밀 값은 OS 저장소에서 자동화 명령으로 직접 전달된다](images/how-it-works.svg)
+
+그림은 "GitHub에서 내 저장소 목록 조회해줘" 요청을 처리하는 흐름이다. 파란색 선은 항목 정보(이름, 사용자 이름, 웹사이트, 메모)의 경로이고, 주황색 선은 비밀 값의 경로이다.
+
+비밀 값은 OS 저장소에서 자동화 명령으로 직접 전달되며 AI 에이전트와 대화를 거치지 않는다.
+
 - **보관**: 비밀 값은 OS 저장소(macOS 키체인, Windows 자격 증명 관리자, 리눅스 Secret Service)의 `keyring/<NAME>` 항목에 저장한다. Secret Service가 없는 리눅스(서버, Termux)는 암호화 파일 저장소를 사용한다. 파일과 셸 설정에는 비밀 값을 기록하지 않는다
 - **우선순위**: 에이전트와 도구의 기본 인증 방법(브라우저 암호 관리자 자동 입력, 로그인된 세션, SSO, 패스키, `gh auth`, git 자격 증명, SSH 키)을 먼저 사용한다. 키링은 기본 방법이 없거나 로그인에 실패했을 때, 또는 사용자가 키링 사용을 요청했을 때 사용한다
 - **선택**: AI는 목록의 이름, 사용자 이름, 웹사이트, 메모만 조회해 사용할 항목을 선택한다. AI는 암호를 조회하지 않는다
@@ -105,6 +111,24 @@ agy plugin install marketplace/plugins/agent-keyring
 | 암호 | 암호 또는 토큰. 입력 내용은 가려진다 | |
 | 웹사이트 | 값을 전송할 주소. 값은 이 주소로만 전송한다 | `https://api.github.com` |
 | 메모 | 항목의 용도와 사용 제약 | 아래 참고 |
+
+입력창은 OS마다 모양이 다르고 받는 칸은 같다. 아래 그림의 값은 모두 예시이다.
+
+**macOS**
+
+<img src="images/save-macos.png" width="452" alt="macOS 저장 입력창: 제목, 사용자 이름, 암호, 웹사이트, 메모 칸과 취소, 저장 버튼">
+
+암호 칸 오른쪽의 눈 버튼으로 입력한 값을 확인한다. 오른쪽 위 톱니바퀴 버튼은 Bitwarden 셋업 창을 연다.
+
+**리눅스, Termux (터미널 화면)**
+
+<img src="images/save-linux.png" width="640" alt="리눅스 저장 입력창: 터미널 화면에 표시한 제목, 사용자 이름, 암호, 웹사이트, 메모 칸">
+
+글꼴과 색은 터미널 설정에 따라 다르다.
+
+**Windows**
+
+macOS와 같은 칸으로 구성한 창을 표시한다. 암호 칸 오른쪽에는 눈 버튼 대신 "보기" 체크 상자가 있다.
 
 - 에이전트는 요청과 작업 내용(접속한 페이지 주소, DB 호스트, git 원격 주소)에서 확인한 제목, 사용자 이름, 웹사이트, 메모 초안을 입력창에 미리 채운다. 사용자는 입력창에서 내용을 수정한 뒤 저장한다
 - 입력창은 암호 칸에 붙여 넣은 토큰의 형식(GitHub, GitLab, Slack, Anthropic, OpenAI, Atlassian, npm, PyPI, JWT)을 인식해 빈 웹사이트와 메모를 채운다
@@ -193,6 +217,16 @@ Bitwarden을 연결하면 OS 저장소의 항목과 Bitwarden 금고의 `keyring
 ### 6.1 셋업
 
 에이전트에 "키링 셋업해줘" 또는 "Bitwarden 연결해줘"라고 요청하면 셋업 창이 표시된다. 셋업 창은 저장 입력창 오른쪽 위의 톱니바퀴 버튼으로도 열 수 있다.
+
+**macOS**
+
+<img src="images/setup-macos.png" width="550" alt="macOS 셋업 창: 서버 주소, client_id, client_secret, 마스터 암호 칸과 취소, 저장 버튼">
+
+**리눅스, Termux (터미널 화면)**
+
+<img src="images/setup-linux.png" width="640" alt="리눅스 셋업 창: 터미널 화면에 표시한 서버 주소, client_id, client_secret, 마스터 암호 칸">
+
+Windows는 macOS와 같은 칸으로 구성한 창을 표시한다. 그림의 값은 모두 예시이다.
 
 1. Bitwarden 웹 금고의 설정 > 보안 > 키 > API 키 보기에서 개인 API 키(client_id, client_secret)를 확인한다
 2. 셋업 창에 서버 주소, client_id, client_secret, 마스터 암호를 입력한다
