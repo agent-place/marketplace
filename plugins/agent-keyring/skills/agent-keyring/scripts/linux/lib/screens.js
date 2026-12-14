@@ -24,7 +24,6 @@ async function saveScreen(req, store, term) {
     title: 'agent-keyring  키링에 저장',
     items: fields,
     start,
-    info: [{ text: '값은 이 창에서 바로 저장소에 들어가고 AI 에게 가지 않음', style: 'dim' }],
     help: 'Tab 다음 칸  Enter 다음/저장  Ctrl+S 저장  Esc 취소',
     buttons: [
       {

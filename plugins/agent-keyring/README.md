@@ -114,7 +114,7 @@ agy plugin install marketplace/plugins/agent-keyring
 
 입력창은 OS마다 모양이 다르고 받는 칸은 같다. 아래 그림의 값은 모두 예시이다.
 
-**macOS**
+**macOS (Windows도 동일 구성)**
 
 <img src="images/save-macos.png" width="452" alt="macOS 저장 입력창: 제목, 사용자 이름, 암호, 웹사이트, 메모 칸과 취소, 저장 버튼">
 
@@ -125,10 +125,6 @@ agy plugin install marketplace/plugins/agent-keyring
 <img src="images/save-linux.png" width="640" alt="리눅스 저장 입력창: 터미널 화면에 표시한 제목, 사용자 이름, 암호, 웹사이트, 메모 칸">
 
 글꼴과 색은 터미널 설정에 따라 다르다.
-
-**Windows**
-
-macOS와 같은 칸으로 구성한 창을 표시한다. 암호 칸 오른쪽에는 눈 버튼 대신 "보기" 체크 상자가 있다.
 
 - 에이전트는 요청과 작업 내용(접속한 페이지 주소, DB 호스트, git 원격 주소)에서 확인한 제목, 사용자 이름, 웹사이트, 메모 초안을 입력창에 미리 채운다. 사용자는 입력창에서 내용을 수정한 뒤 저장한다
 - 입력창은 암호 칸에 붙여 넣은 토큰의 형식(GitHub, GitLab, Slack, Anthropic, OpenAI, Atlassian, npm, PyPI, JWT)을 인식해 빈 웹사이트와 메모를 채운다
@@ -218,7 +214,7 @@ Bitwarden을 연결하면 OS 저장소의 항목과 Bitwarden 금고의 `keyring
 
 에이전트에 "키링 셋업해줘" 또는 "Bitwarden 연결해줘"라고 요청하면 셋업 창이 표시된다. 셋업 창은 저장 입력창 오른쪽 위의 톱니바퀴 버튼으로도 열 수 있다.
 
-**macOS**
+**macOS (Windows도 동일 구성)**
 
 <img src="images/setup-macos.png" width="550" alt="macOS 셋업 창: 서버 주소, client_id, client_secret, 마스터 암호 칸과 취소, 저장 버튼">
 
@@ -226,7 +222,7 @@ Bitwarden을 연결하면 OS 저장소의 항목과 Bitwarden 금고의 `keyring
 
 <img src="images/setup-linux.png" width="640" alt="리눅스 셋업 창: 터미널 화면에 표시한 서버 주소, client_id, client_secret, 마스터 암호 칸">
 
-Windows는 macOS와 같은 칸으로 구성한 창을 표시한다. 그림의 값은 모두 예시이다.
+그림의 값은 모두 예시이다.
 
 1. Bitwarden 웹 금고의 설정 > 보안 > 키 > API 키 보기에서 개인 API 키(client_id, client_secret)를 확인한다
 2. 셋업 창에 서버 주소, client_id, client_secret, 마스터 암호를 입력한다
@@ -350,6 +346,7 @@ Windows는 macOS와 같은 칸으로 구성한 창을 표시한다. 그림의 �
 
 | 버전 | 주요 변경 |
 |---|---|
+| 3.0.6 | 리눅스 저장 입력창의 안내 글 삭제. 설명서에 동작 방식 도식과 저장 창, 셋업 창 화면 추가 |
 | 3.0.5 | 설명서와 SKILL.md의 예시를 일반적인 항목(GitHub, 일반 API, 개발 DB)으로 변경. 동작은 같음 |
 | 3.0.4 | 기존 항목을 고쳐 저장해도 Bitwarden 값이 바뀌지 않고 다음 동기화가 OS 저장소를 예전 값으로 되돌리던 문제 수정(수정 요청에서 `data` 칸 제외, 올린 뒤 값 확인, 반영되지 않은 수정은 다시 올림). macOS 저장 창 암호 칸에 눈 버튼 추가, 저장 창 제목을 "키링에 저장"으로 통일, 제목 규칙 안내 글 삭제 |
 | 3.0.3 | 브라우저 로그인은 브라우저에 설치한 Bitwarden 확장의 자동 입력을 먼저 사용(자동화 브라우저는 그 프로필에 따로 설치). 환경 변수를 물려받지 않는 스크립트 실행기의 사용법 추가. MCP 브라우저 · 화면 조작 도구로 포커스만 두고 다른 프로그램이 키 입력하는 안내 삭제. 2단계 인증 화면의 "이 브라우저에서 다시 묻지 않기" 선택지를 켜 둠 |
