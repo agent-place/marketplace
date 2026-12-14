@@ -89,6 +89,27 @@ function isTermux() {
   return !!process.env.TERMUX_VERSION || /com\.termux/.test(process.env.PREFIX || '');
 }
 
+/**
+ * 주소를 사용자의 브라우저로 연다. Termux 는 termux-open-url, 데스크톱 세션(DISPLAY · WAYLAND_DISPLAY)은 xdg-open.
+ * 열 수단이 없으면(화면 없는 서버 · SSH) false
+ * @return {boolean} 여는 명령을 실행했으면 true
+ */
+function openUrl(url) {
+  const { spawn } = require('child_process');
+  const cmd = isTermux() ? which('termux-open-url') : (process.env.DISPLAY || process.env.WAYLAND_DISPLAY) ? which('xdg-open') : '';
+  if (!cmd) {
+    return false;
+  }
+  try {
+    const child = spawn(cmd, [url], { detached: true, stdio: 'ignore' });
+    child.on('error', () => {});
+    child.unref();
+    return true;
+  } catch (e) {
+    return false;
+  }
+}
+
 function nowIso() {
   return new Date().toISOString().replace(/\.\d+Z$/, 'Z');
 }
@@ -254,6 +275,6 @@ function sleep(ms) {
 }
 
 module.exports = {
-  PREFIX, NAME_RE, home, confDir, dataDir, ensureDir, readConfig, writeConfig, writeFileAtomic, run, which, isTermux,
+  PREFIX, NAME_RE, home, confDir, dataDir, ensureDir, readConfig, writeConfig, writeFileAtomic, run, which, isTermux, openUrl,
   nowIso, nameOf, byteLen, charLen, checkItem, expiryNotes, inspectSecret, shq, lock, unlock, sleep,
 };

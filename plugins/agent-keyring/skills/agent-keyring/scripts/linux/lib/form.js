@@ -1,5 +1,5 @@
 'use strict';
-// 입력 양식(TUI). 칸 · 선택 · 체크 · 버튼을 세로로 두고 Tab 으로 옮겨 다닌다.
+// 입력 양식(TUI). 칸 · 선택 · 체크 · 링크 · 버튼을 세로로 두고 Tab 으로 옮겨 다닌다.
 // 그리기는 term.js 의 Screen(이중 버퍼)에 맡기고, 키 입력이 여러 개 몰려 와도(붙여 넣기 · 빠른 입력) 한 틱에 한 번만 그린다.
 // 넓은 터미널은 "이름  [값]" 한 줄, 좁은 터미널(휴대폰 Termux 세로 화면 등)은 이름 줄 아래에 값 줄을 둔다.
 // 칸이 화면보다 많으면 지금 칸이 보이게 위아래로 밀어 그린다. 터미널 커서를 입력 위치에 두어 한글 입력기의
@@ -249,9 +249,30 @@ class Check {
   }
 }
 
+/** 링크 줄. 값은 없고 Enter 로 action 을 실행한다(버튼의 action 과 같은 형식). 이름 칸 없이 값 자리에 그린다 */
+class Link {
+  constructor(o) {
+    this.type = 'link';
+    this.key = o.key;
+    this.label = '';
+    this.text = o.text;
+    this.action = o.action;
+    this.show = o.show || (() => true);
+  }
+
+  handle() {
+    return false;
+  }
+
+  render(scr, x, y, w, focused) {
+    scr.text(x, y, fit(this.text, w), focused ? 'focus' : 'link', x + w);
+    return null;
+  }
+}
+
 /**
  * 양식 하나를 띄우고 끝날 때까지 기다린다
- * @param {object} o title · items(Field · Choice · Check) · buttons([{label, action}]) · info(처음 안내 줄) · help
+ * @param {object} o title · items(Field · Choice · Check · Link) · buttons([{label, action}]) · info(처음 안내 줄) · help
  *   action(form) 은 {done: 값} (양식을 닫고 그 값을 돌려줌) · {message: [{text, style}]} (안내를 바꾸고 계속) 를 돌려준다(Promise 가능)
  * @return {Promise<any>} 취소(Esc · Ctrl+C)면 null
  */
@@ -331,7 +352,10 @@ function runForm(o, term = new Terminal()) {
             rows.push({ it, pad: true });
           }
         } else {
-          rows.push({ it, label: true });
+          // 이름이 없는 줄(링크)은 이름 줄을 두지 않는다
+          if (it.label) {
+            rows.push({ it, label: true });
+          }
           rows.push({ it, value: true, n });
           for (let i = 1; i < n; i++) {
             rows.push({ it, pad: true });
@@ -475,6 +499,10 @@ function runForm(o, term = new Terminal()) {
           activate(current);
           return;
         }
+        if (current.type === 'link') {
+          activate(current);
+          return;
+        }
         if (current.type === 'check') {
           current.checked = !current.checked;
         } else {
@@ -522,4 +550,4 @@ function runForm(o, term = new Terminal()) {
   });
 }
 
-module.exports = { Field, Choice, Check, runForm };
+module.exports = { Field, Choice, Check, Link, runForm };

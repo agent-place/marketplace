@@ -23,6 +23,7 @@ const STYLES = {
   dim: '0;2',
   rev: '0;7',
   under: '0;4',
+  link: '0;4;36',
   label: '0;1;36',
   focus: '0;1;7',
   field: '0;4',

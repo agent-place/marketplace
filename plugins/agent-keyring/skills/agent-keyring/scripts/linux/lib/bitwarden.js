@@ -194,6 +194,20 @@ function urls(server) {
   return { api: `${s}/api`, identity: `${s}/identity` };
 }
 
+/**
+ * 웹 금고의 API 키 화면 주소. bitwarden.com · bitwarden.eu 는 vault 주소, 자체 서버는 그 주소 (macOS bw.js apiKeyPage 와 같음)
+ * @param {string} server
+ * @return {string}
+ */
+function apiKeyPage(server) {
+  let s = String(server || '').trim().replace(/\/+$/, '');
+  const cloud = /^https:\/\/(?:vault\.)?bitwarden\.(com|eu)$/.exec(s);
+  if (cloud) {
+    s = `https://vault.bitwarden.${cloud[1]}`;
+  }
+  return `${s || 'https://vault.bitwarden.com'}/#/settings/security/security-keys`;
+}
+
 /** 응답 필드. camelCase · PascalCase 둘 다 본다 */
 function f(o, k) {
   if (!o) {
@@ -956,4 +970,4 @@ function syncedCount() {
   }
 }
 
-module.exports = { BwError, unlock, sync, syncedCount, saveSetup, folderChoices, applyFolders, disconnect, config, loadVault, vaultFile, baseFile, decrypt, stretch, symKey };
+module.exports = { BwError, apiKeyPage, unlock, sync, syncedCount, saveSetup, folderChoices, applyFolders, disconnect, config, loadVault, vaultFile, baseFile, decrypt, stretch, symKey };

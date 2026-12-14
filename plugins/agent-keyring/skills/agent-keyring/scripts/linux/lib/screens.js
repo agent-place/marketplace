@@ -2,8 +2,8 @@
 // 입력창 화면 두 가지: 저장(제목 · 사용자 이름 · 암호 · 웹사이트 · 메모) · 셋업(동기화 방식).
 // 값(암호 · 토큰)은 이 프로세스 안에서 바로 저장소에 넣고, 밖으로는 저장한 칸과 암호 길이만 돌려준다
 const path = require('path');
-const { Field, Choice, Check, runForm } = require('./form');
-const { checkItem, inspectSecret, readConfig, writeConfig, home } = require('./common');
+const { Field, Choice, Check, Link, runForm } = require('./form');
+const { checkItem, inspectSecret, readConfig, writeConfig, home, openUrl } = require('./common');
 const { describeStore } = require('./store');
 
 /** 저장 입력창. 저장하면 {status: 'saved', title, user, site, memo, pwLength}, 취소하면 {status: 'cancel'} */
@@ -93,12 +93,20 @@ async function bitwardenScreen(req, store, term) {
     new Field({ key: 'pw', label: '마스터 암호', secret: true, placeholder: '저장하지 않음' }),
   ];
   const f = (k) => fields.find((x) => x.key === k);
+  // 입력 칸 위 링크: 서버 주소 칸에 맞는 웹 금고의 API 키 화면(macOS 셋업 창의 링크와 같음). 브라우저를 열 수 없으면 주소만 보인다
+  const apiKeyLink = new Link({
+    key: 'apikey',
+    text: 'Bitwarden 웹 금고에서 API 키 보기 (설정 > 보안 > 키)',
+    action: () => {
+      const url = bw.apiKeyPage(f('server').value);
+      return { message: [{ text: openUrl(url) ? `브라우저에서 열었음: ${url}` : `브라우저에서 열 주소: ${url}` }] };
+    },
+  });
   let confirmDisconnect = false;
   const result = await runForm({
     title: 'agent-keyring  Bitwarden 저장소',
-    items: fields,
+    items: [apiKeyLink].concat(fields),
     start: req.clientId ? (old ? 'pw' : 'secret') : 'id',
-    info: [{ text: 'API 키: Bitwarden 웹 금고 > 설정 > 보안 > 키 > API 키 보기. 항목은 금고의 keyring 폴더에서만 읽음. 값은 이 창에서만 쓰고 AI 에게 가지 않음', style: 'dim' }],
     help: 'Tab 다음 칸  Enter 다음/저장  Ctrl+S 저장  Esc 취소',
     buttons: [
       {
