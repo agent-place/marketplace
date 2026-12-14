@@ -1,4 +1,4 @@
-// 저장 입력창(Bitwarden). 암호 앱의 새 암호 창처럼 제목 · 사용자 이름 · 암호 · 웹사이트 · 메모를 한 창에서 받는다.
+// 저장 입력창. 암호 앱의 새 암호 창처럼 제목 · 사용자 이름 · 암호 · 웹사이트 · 메모를 한 창에서 받는다. 암호 칸 옆 눈 버튼으로 입력한 값을 평문으로 확인할 수 있다.
 // 사용: osascript -l JavaScript prompt.js [제목] [사용자 이름] [웹사이트] [메모]
 // 저장을 누르면 stdout 에 제목 · 사용자 이름 · 웹사이트 · 메모 · 암호를 한 줄씩 쓰고 종료 코드 0.
 // 암호를 마지막 줄에 두어 앞 칸에 무엇이 들어가도 암호 줄 위치가 바뀌지 않게 함. 취소하면 출력 없이 종료 코드 1
@@ -70,6 +70,9 @@ function inspectSecret(pw, user, site, memo) {
   return r;
 }
 
+// 암호 칸의 가린 칸 · 평문 칸 · 눈 버튼. 눈 버튼 동작(toggleSecret:)이 쓴다
+let KS_PW_PAIR = null;
+
 function run(argv) {
   const app = $.NSApplication.sharedApplication;
   app.setActivationPolicy($.NSApplicationActivationPolicyAccessory);
@@ -81,12 +84,33 @@ function run(argv) {
     name: 'KSPromptController',
     methods: {
       'openSetup:': { types: ['void', ['id']], implementation: () => app.stopModalWithCode(SETUP_RESPONSE) },
+      'toggleSecret:': {
+        types: ['void', ['id']],
+        implementation: () => {
+          const p = KS_PW_PAIR;
+          if (!p) {
+            return;
+          }
+          // 보이는 칸의 값을 다른 칸으로 옮기고 바꿔 보인다
+          const from = p.shown ? p.plain : p.secure;
+          const to = p.shown ? p.secure : p.plain;
+          to.stringValue = from.stringValue;
+          from.hidden = true;
+          to.hidden = false;
+          p.shown = !p.shown;
+          const img = $.NSImage.imageWithSystemSymbolNameAccessibilityDescription(p.shown ? 'eye.slash' : 'eye', '암호 보기');
+          if (img && !img.isNil()) {
+            p.btn.image = img;
+          }
+          to.window.makeFirstResponder(to);
+        },
+      },
     },
   });
   const controller = $.KSPromptController.alloc.init;
 
   let values = { title: argv[0] || 'keyring/', user: argv[1] || '', pw: '', site: argv[2] || '', memo: argv[3] || '' };
-  let info = '제목은 keyring/ 로 시작 (keyring/ 뒤는 영문 대문자 · 숫자 · _)';
+  let info = '';
   let checked = false;
   for (;;) {
     const r = ask(app, controller, SETUP_RESPONSE, values, info);
@@ -121,7 +145,7 @@ function run(argv) {
  */
 function ask(app, controller, setupResponse, values, info) {
   const alert = $.NSAlert.alloc.init;
-  alert.messageText = 'Bitwarden 에 저장';
+  alert.messageText = '키링에 저장';
   alert.informativeText = info;
   alert.addButtonWithTitle('저장');
   alert.addButtonWithTitle('취소');
@@ -139,9 +163,10 @@ function ask(app, controller, setupResponse, values, info) {
   ];
   const labelWidth = 90;
   const inputWidth = 300;
+  const eyeWidth = 30;
   const row = 30;
   const header = 28;
-  const view = $.NSView.alloc.initWithFrame($.NSMakeRect(0, 0, labelWidth + inputWidth, row * fields.length + header));
+  const view = $.NSView.alloc.initWithFrame($.NSMakeRect(0, 0, labelWidth + inputWidth + eyeWidth, row * fields.length + header));
 
   const gear = $.NSImage.imageWithSystemSymbolNameAccessibilityDescription('gearshape', '셋업');
   const setupButton = gear && !gear.isNil()
@@ -149,33 +174,55 @@ function ask(app, controller, setupResponse, values, info) {
     : $.NSButton.buttonWithTitleTargetAction('셋업', controller, 'openSetup:');
   setupButton.bezelStyle = $.NSBezelStyleRecessed;
   setupButton.toolTip = 'Bitwarden 셋업 (서버 · API 키 · 잠금 해제)';
-  setupButton.frame = $.NSMakeRect(labelWidth + inputWidth - 30, row * fields.length + 2, 28, 24);
+  setupButton.frame = $.NSMakeRect(labelWidth + inputWidth + eyeWidth - 28, row * fields.length + 2, 28, 24);
   view.addSubview(setupButton);
 
   const inputs = fields.map((f, i) => {
     const top = row * (fields.length - 1 - i);
     const label = $.NSTextField.labelWithString(f.label);
     label.frame = $.NSMakeRect(0, top + 3, labelWidth - 8, 18);
-    const input = (f.secure ? $.NSSecureTextField : $.NSTextField).alloc
-      .initWithFrame($.NSMakeRect(labelWidth, top, inputWidth, 24));
-    input.stringValue = values[f.key];
+    const frame = $.NSMakeRect(labelWidth, top, inputWidth, 24);
+    const plain = $.NSTextField.alloc.initWithFrame(frame);
+    plain.stringValue = values[f.key];
     view.addSubview(label);
-    view.addSubview(input);
-    return input;
+    view.addSubview(plain);
+    if (!f.secure) {
+      return plain;
+    }
+    // 암호 칸: 가린 칸과 평문 칸을 겹쳐 두고 오른쪽 눈 버튼으로 바꾼다
+    const secure = $.NSSecureTextField.alloc.initWithFrame(frame);
+    secure.stringValue = values[f.key];
+    plain.hidden = true;
+    view.addSubview(secure);
+    const eye = $.NSImage.imageWithSystemSymbolNameAccessibilityDescription('eye', '암호 보기');
+    const btn = eye && !eye.isNil()
+      ? $.NSButton.buttonWithImageTargetAction(eye, controller, 'toggleSecret:')
+      : $.NSButton.buttonWithTitleTargetAction('보기', controller, 'toggleSecret:');
+    btn.bezelStyle = $.NSBezelStyleRecessed;
+    btn.toolTip = '암호 보기 / 가리기';
+    btn.frame = $.NSMakeRect(labelWidth + inputWidth + 4, top, eyeWidth - 4, 24);
+    view.addSubview(btn);
+    KS_PW_PAIR = { plain, secure, btn, shown: false };
+    return { pair: KS_PW_PAIR };
   });
-  inputs.forEach((input, i) => {
-    input.nextKeyView = inputs[(i + 1) % inputs.length];
+  // 지금 보이는 입력칸(암호 칸은 가린 칸 또는 평문 칸)
+  const current = (x) => (x.pair ? (x.pair.shown ? x.pair.plain : x.pair.secure) : x);
+  // Tab 순서. 암호 칸은 가린 칸 · 평문 칸을 모두 넣는다(숨긴 칸은 건너뜀)
+  const chain = [];
+  inputs.forEach((x) => (x.pair ? chain.push(x.pair.secure, x.pair.plain) : chain.push(x)));
+  chain.forEach((input, i) => {
+    input.nextKeyView = chain[(i + 1) % chain.length];
   });
   alert.accessoryView = view;
   // 비어 있는 첫 칸에서 시작. 모두 채워져 있으면 암호 칸
-  alert.window.initialFirstResponder = inputs.find((input) => input.stringValue.js.length === 0) || inputs[2];
+  alert.window.initialFirstResponder = inputs.map(current).find((input) => input.stringValue.js.length === 0) || current(inputs[2]);
 
   app.activateIgnoringOtherApps(true);
   const answer = alert.runModal;
   const out = {};
   fields.forEach((f, i) => {
     // 제목 · 사용자 이름 · 웹사이트 · 메모는 한 줄 값이라 줄바꿈을 공백으로 바꾼다. 암호는 바꾸지 않는다(맨 끝에 두어 save.sh 가 나머지 전부를 암호로 읽음)
-    const v = inputs[i].stringValue.js;
+    const v = current(inputs[i]).stringValue.js;
     out[f.key] = f.secure ? v : v.replace(/[\r\n]+/g, ' ');
   });
   // runModal 이 JXA 에서 문자열로 올 수 있어 숫자로 바꿔 비교

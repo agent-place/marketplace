@@ -652,6 +652,8 @@ function Write-KsBwItem($S, [string]$Name, [string]$User, [string]$Password, [st
         $c['login'] = $login
         $c['notes'] = ConvertTo-KsEncString $Memo $k
         $c['lastKnownRevisionDate'] = $c['revisionDate']
+        # 응답의 data(고치기 전 칸을 담은 JSON)를 그대로 보내면 서버가 login · notes 대신 그 값을 써서 수정이 반영되지 않는다
+        $c.Remove('data')
         Send-KsBwCipher $S 'PUT' "/ciphers/$($c['id'])" $c
         return $true
     }
@@ -805,6 +807,10 @@ function Invoke-KsBwSync {
             $rChanged = (-not $B) -or ($R.Rev -cne $B.Rev)
             if ($lChanged -and -not $rChanged) { & $push $n $L '' }
             elseif (-not $lChanged -and $rChanged) { & $pull $n $R '' }
+            elseif (-not $lChanged -and -not $rChanged) {
+                # 기준과 같은 수정 시각인데 서버 값이 기준 해시와 다르다: 전에 올린 수정이 서버에 반영되지 않은 것이므로 자격 증명 관리자 값을 다시 올린다
+                & $push $n $L "Bitwarden 에 반영되지 않았던 수정을 다시 올렸습니다: $n"
+            }
             elseif ((Get-KsUtcTime $L.Modified) -ge (Get-KsUtcTime $R.Rev)) {
                 $count.Conflict++
                 & $push $n $L "충돌: $n 양쪽에서 바뀌어 최근 수정(자격 증명 관리자)을 남겼습니다. Bitwarden 값은 암호 기록에 남습니다"
@@ -837,7 +843,23 @@ function Invoke-KsBwSync {
         $items2 = (Get-KsBwItems (Read-KsBwVault) $s.Key $s.Conf).Items
         foreach ($n in $pushed) {
             $it = $items2[$n]
-            if ($it) { $next[$n] = @{ Id = [string]$it.Cipher.id; Rev = (ConvertTo-KsRevText $it.Cipher.revisionDate); H = (Get-KsBwValueHash $hk $local[$n]) } }
+            if (-not $it) { continue }
+            $c2 = $it.Cipher
+            $k2 = $it.Key
+            $hL2 = Get-KsBwValueHash $hk $local[$n]
+            $hR2 = Get-KsBwValueHash $hk ([pscustomobject]@{
+                User = (ConvertFrom-KsEncString $c2.username $k2); Password = (ConvertFrom-KsEncString $c2.password $k2)
+                Site = (ConvertFrom-KsEncString $c2.uri $k2); Memo = (ConvertFrom-KsEncString $c2.notes $k2)
+            })
+            if ($hR2 -ceq $hL2) {
+                $next[$n] = @{ Id = [string]$c2.id; Rev = (ConvertTo-KsRevText $c2.revisionDate); H = $hL2 }
+                continue
+            }
+            # 서버가 받았다고 답했지만 값이 다르다. 기준을 서버 값으로 잡아 자격 증명 관리자 값을 그대로 두고 다음 동기화가 다시 올리게 한다
+            $next[$n] = @{ Id = [string]$c2.id; Rev = (ConvertTo-KsRevText $c2.revisionDate); H = $hR2 }
+            $count.Up--
+            $count.Fail++
+            $out.Add("실패: $n Bitwarden 에 올렸지만 값이 반영되지 않았습니다(자격 증명 관리자 값은 그대로 둠)")
         }
     }
     $items = [ordered]@{}

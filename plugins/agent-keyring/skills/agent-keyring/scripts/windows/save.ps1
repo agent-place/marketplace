@@ -29,7 +29,7 @@ if ($existing) {
 # 입력창을 띄우고 결과를 돌려줌. Result 는 OK(저장) · Cancel(취소) · Retry(셋업 버튼)
 function Show-SaveForm([string]$Title, [string]$User, [string]$Site, [string]$Memo) {
     $form = New-Object System.Windows.Forms.Form
-    $form.Text = '키체인 저장'
+    $form.Text = '키링에 저장'
     $form.StartPosition = 'CenterScreen'
     $form.FormBorderStyle = 'FixedDialog'
     $form.MaximizeBox = $false
@@ -53,7 +53,7 @@ function Show-SaveForm([string]$Title, [string]$User, [string]$Site, [string]$Me
     [void]$header.ColumnStyles.Add((New-Object System.Windows.Forms.ColumnStyle([System.Windows.Forms.SizeType]::Percent, 100)))
     [void]$header.ColumnStyles.Add((New-Object System.Windows.Forms.ColumnStyle([System.Windows.Forms.SizeType]::AutoSize)))
     $hint = New-Object System.Windows.Forms.Label
-    $hint.Text = '제목은 keyring/ 로 시작 (keyring/ 뒤는 영문 대문자 · 숫자 · _)'
+    $hint.Text = ''
     $hint.AutoSize = $true
     $hint.Anchor = 'Left'
     $setup = New-Object System.Windows.Forms.Button

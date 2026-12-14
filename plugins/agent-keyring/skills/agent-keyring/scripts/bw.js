@@ -1115,6 +1115,8 @@ function putItem(s, name, user, site, memo, pw) {
     c.login = login;
     c.notes = encStr(memo, k);
     c.lastKnownRevisionDate = c.revisionDate;
+    // 응답의 data(고치기 전 칸을 담은 JSON)를 그대로 보내면 서버가 login · notes 대신 그 값을 써서 수정이 반영되지 않는다
+    delete c.data;
     putCipher(s, 'PUT', `/ciphers/${c.id}`, c);
   } else {
     // 새 항목 키(64바이트)를 사용자 키로 감싸 두고, 칸은 항목 키로 암호화(공식 클라이언트와 같은 형식)
@@ -1429,6 +1431,9 @@ function cmdSync() {
         push(n, L);
       } else if (!lChanged && rChanged) {
         pull(n, R, L);
+      } else if (!lChanged && !rChanged) {
+        // 기준과 같은 수정 시각인데 서버 값이 기준 해시와 다르다: 전에 올린 수정이 서버에 반영되지 않은 것이므로 키체인 값을 다시 올린다
+        push(n, L, `Bitwarden 에 반영되지 않았던 수정을 다시 올렸습니다: ${n}`);
       } else if (timeOf(L.mtime) >= timeOf(R.rev)) {
         count.conflict++;
         push(n, L, `충돌: ${n} 양쪽에서 바뀌어 최근 수정(키체인)을 남겼습니다. Bitwarden 값은 암호 기록에 남습니다`);
@@ -1472,9 +1477,21 @@ function cmdSync() {
     const items2 = vaultItems(v2, s.key, s.conf).items;
     pushed.forEach((n) => {
       const it = items2[n];
-      if (it) {
-        next[n] = { id: it.cipher.id, rev: it.cipher.revisionDate, h: valueHash(hk, local[n]) };
+      if (!it) {
+        return;
       }
+      const c = it.cipher;
+      const hL = valueHash(hk, local[n]);
+      const hR = valueHash(hk, { user: decStr(c.username, it.key), pw: decStr(c.password, it.key), site: decStr(c.uri, it.key), memo: decStr(c.notes, it.key) });
+      if (hR === hL) {
+        next[n] = { id: c.id, rev: c.revisionDate, h: hL };
+        return;
+      }
+      // 서버가 받았다고 답했지만 값이 다르다. 기준을 서버 값으로 잡아 키체인 값을 그대로 두고 다음 동기화가 다시 올리게 한다
+      next[n] = { id: c.id, rev: c.revisionDate, h: hR };
+      count.up--;
+      count.fail++;
+      out.push(`실패: ${n} Bitwarden 에 올렸지만 값이 반영되지 않았습니다(키체인 값은 그대로 둠)`);
     });
   }
   writePrivate(BASE, JSON.stringify({ version: 1, userId: s.vault.userId, synced: new Date().toISOString(), items: next }));

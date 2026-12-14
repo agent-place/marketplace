@@ -633,6 +633,8 @@ async function putItem(s, name, item) {
     c.login = login;
     c.notes = encStr(memo, k);
     c.lastKnownRevisionDate = c.revisionDate;
+    // 응답의 data(고치기 전 칸을 담은 JSON)를 그대로 보내면 서버가 login · notes 대신 그 값을 써서 수정이 반영되지 않는다
+    delete c.data;
     await putCipher(s, 'PUT', `/ciphers/${c.id}`, c);
     return true;
   }
@@ -873,6 +875,9 @@ async function sync(base) {
         await push(n, L);
       } else if (!lChanged && rChanged) {
         pull(n, R);
+      } else if (!lChanged && !rChanged) {
+        // 기준과 같은 수정 시각인데 서버 값이 기준 해시와 다르다: 전에 올린 수정이 서버에 반영되지 않은 것이므로 바탕 저장소 값을 다시 올린다
+        await push(n, L, `Bitwarden 에 반영되지 않았던 수정을 다시 올렸습니다: ${n}`);
       } else if (timeOf(L.mtime) >= timeOf(R.rev)) {
         count.conflict++;
         await push(n, L, `충돌: ${n} 양쪽에서 바뀌어 최근 수정(바탕 저장소)을 남겼습니다. Bitwarden 값은 암호 기록에 남습니다`);
@@ -916,9 +921,21 @@ async function sync(base) {
     const items2 = vaultItems(v2, s.key, s.conf).items;
     pushed.forEach((n) => {
       const it = items2[n];
-      if (it) {
-        next[n] = { id: it.cipher.id, rev: it.cipher.revisionDate, h: valueHash(hk, local[n]) };
+      if (!it) {
+        return;
       }
+      const { cipher: c, key: k } = it;
+      const hL = valueHash(hk, local[n]);
+      const hR = valueHash(hk, { user: decStr(c.username, k), pw: decStr(c.password, k), site: decStr(c.uri, k), memo: decStr(c.notes, k) });
+      if (hR === hL) {
+        next[n] = { id: c.id, rev: c.revisionDate, h: hL };
+        return;
+      }
+      // 서버가 받았다고 답했지만 값이 다르다. 기준을 서버 값으로 잡아 바탕 저장소 값을 그대로 두고 다음 동기화가 다시 올리게 한다
+      next[n] = { id: c.id, rev: c.revisionDate, h: hR };
+      count.up--;
+      count.fail++;
+      out.push(`실패: ${n} Bitwarden 에 올렸지만 값이 반영되지 않았습니다(바탕 저장소 값은 그대로 둠)`);
     });
   }
   ensureDir(path.dirname(baseFile()));
