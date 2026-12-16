@@ -4,6 +4,11 @@
 업데이트 스크립트(`update.sh` · `update.ps1`)가 이 파일에서 올린 버전 사이의 절을 골라 보여 준다.
 형식: `## <버전> (<YYYY-MM-DD>)` 아래에 `- ` 줄. 올릴 때 할 일은 `- 올릴 때:` 로 시작한다.
 
+## 3.0.9 (2026-12-16)
+- macOS 동기화가 드물게 `오류: $.NSRunLoop.currentRunLoop.runUntilDate is not a function` 으로 멈추던 문제를 막는다. 키체인 저장은 끝났지만 그 변경이 Bitwarden 에 오르지 않았고, 다음 동기화 때 올라갔다
+  - Bitwarden 응답을 백그라운드 스레드에서 받던 것을 메인 스레드에서 받는다. 응답을 기다리는 동안 두 스레드가 동시에 스크립트를 실행하지 않는다
+  - 한 번만 일어났고 다시 만들지 못해 원인은 확정하지 못했다. 이 경우가 유일하게 확인된 위험이다
+
 ## 3.0.8 (2026-12-16)
 - 사용자 이름 · 웹사이트 · 메모 중 준 칸만 고치는 명령을 더한다. 입력창을 띄우지 않고 암호는 그대로 둔다(세 OS 공통)
   - macOS `edit.sh NAME --memo "..."`, Windows `kc.ps1 edit NAME -EditMemo "..."`, 리눅스 `keyring.js edit NAME --memo "..."`. `--user` · `--site` 도 같다

@@ -584,7 +584,9 @@ function http(method, url, opt) {
   if (!URL_SESSION) {
     const conf = $.NSURLSessionConfiguration.ephemeralSessionConfiguration;
     conf.timeoutIntervalForRequest = 20;
-    URL_SESSION = $.NSURLSession.sessionWithConfiguration(conf);
+    // 완료 콜백을 메인 큐에서 받는다. 아래 runUntilDate 가 메인 런루프를 돌릴 때 메인 스레드에서 실행되어, 대기 루프와 콜백이 서로 다른 스레드에서 동시에 JS 를 실행하지 않는다.
+    // 기본 큐(백그라운드 스레드)로 받으면 드물게 대기 루프의 ObjC 호출이 "runUntilDate is not a function" 으로 실패했다(재현 안 됨)
+    URL_SESSION = $.NSURLSession.sessionWithConfigurationDelegateDelegateQueue(conf, $(), $.NSOperationQueue.mainQueue);
   }
   const session = URL_SESSION;
   let done = null;
