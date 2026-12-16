@@ -1,4 +1,4 @@
-# Bitwarden 이 연결돼 있으면(config.json 의 bitwarden.server) sync.sh 로 Bitwarden 과 양방향 동기화하고 끝날 때까지 기다린다. save.sh · rename.sh · delete.sh · import.sh · migrate.sh 가 source 한다(호출한 스크립트의 $dir 사용)
+# Bitwarden 이 연결돼 있으면(config.json 의 bitwarden.server) sync.sh 로 Bitwarden 과 양방향 동기화하고 끝날 때까지 기다린다. save.sh · edit.sh · rename.sh · delete.sh · import.sh · migrate.sh 가 source 한다(호출한 스크립트의 $dir 사용)
 # 출력은 "== 자동 동기화 ==" 아래에 동기화 결과(승인 대기 · 실패 줄 포함)를 그대로 붙인다. 에이전트는 references/sync.md 의 출력 규칙을 따른다
 # 결과는 sync.sh 가 ${XDG_CONFIG_HOME:-~/.config}/agent-keyring/last-sync.log 에도 남긴다(값은 출력하지 않음).
 # 동기화가 실패해도 0 을 돌려준다(저장 · 이름 변경 · 삭제 자체는 끝났으므로 호출한 스크립트의 결과를 바꾸지 않음)

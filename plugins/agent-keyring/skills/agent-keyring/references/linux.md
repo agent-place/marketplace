@@ -9,6 +9,7 @@ SKILL.md 와 다른 문서의 macOS 명령은 아래 표로 바꿔 읽는다.
 | `osascript -l JavaScript $D/kc.js list [--site 주소] [--query 단어] [--match 단어] [--any]` | `$K list [--site 주소] [--query 단어] [--match 단어] [--any]` |
 | `osascript -l JavaScript $D/kc.js get NAME user\|site\|memo` | `$K get NAME user\|site\|memo` |
 | `$D/save.sh keyring/NAME 사용자 웹사이트 "메모"` | `$K save keyring/NAME 사용자 웹사이트 "메모"` |
+| `$D/edit.sh NAME [--user U] [--site S] [--memo M]` | `$K edit NAME [--user U] [--site S] [--memo M]` |
 | `$D/rename.sh OLD NEW` · `$D/delete.sh NAME` | `$K rename OLD NEW` · `$K delete NAME` |
 | `$D/with-keyring.sh NAME[:칸+칸] 명령 ...` | `$K with NAME[:칸+칸] 명령 ...` |
 | `$D/sync.sh` | `$K sync` |

@@ -1,4 +1,4 @@
-# 키체인 항목의 암호(값) 읽기 · 쓰기 · 지우기 (macOS). with-keyring.sh · save.sh · migrate.sh · rename.sh · delete.sh 가 source 한다
+# 키체인 항목의 암호(값) 읽기 · 쓰기 · 지우기 (macOS). with-keyring.sh · save.sh · edit.sh · migrate.sh · rename.sh · delete.sh 가 source 한다
 #   쓰기: security -i 명령 줄에 -X <hex> 로 넘긴다. 값이 프로세스 인자에 드러나지 않고, " \ 줄바꿈 한글도 그대로 저장된다
 #   읽기: -w 는 출력할 수 없는 문자(" \ 줄바꿈 한글 등)가 든 값을 hex 로 내보내 평문과 구분되지 않으므로 -g 출력을 읽는다
 #         password: "평문"   또는   password: 0x<HEX>  "..."
@@ -115,8 +115,8 @@ ks_pw_write() {
   hex=$(print -rn -- "$5" | xxd -p | tr -d '\n')
   qa=$(ks_q "$acct")
   cmd="add-generic-password -U -a $qa -s $(ks_q "$svc") -l $(ks_q "$svc")"
-  [[ -n $site ]] && cmd+=" -G $(ks_q "$site")"
-  [[ -n $memo ]] && cmd+=" -j $(ks_q "$memo")"
+  # 빈 웹사이트 · 메모도 넘긴다. 빼면 add -U 가 이미 있는 항목의 예전 값을 그대로 둔다
+  cmd+=" -G $(ks_q "$site") -j $(ks_q "$memo")"
   cmds=("$cmd -X \"${hex[1,size]}\"$kc")
   for (( off = size + 1; off <= ${#hex}; off += size, i++ )); do
     qs=$(ks_q "$svc~$i")

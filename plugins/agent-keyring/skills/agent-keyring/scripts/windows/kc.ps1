@@ -16,11 +16,14 @@
 #                                            -Any: 그 뒤에 "== 주소가 다른 후보 ==" 줄과 요청 단어 · -Match 로만 찾은 항목. 최대 N개(-Query · -Site 를 줄 때 기본 10)
 #                                            주소가 맞는 항목(-Site 가 없으면 거른 항목)이 없으면 종료 코드 1(다른 후보는 출력함)
 #   powershell -File kc.ps1 get NAME FIELD   속성 하나 출력 (FIELD: user | site | memo). 항목이 없으면 종료 코드 44
+#   powershell -File kc.ps1 edit NAME [-EditUser U] [-EditSite S] [-EditMemo M]
+#                                            준 칸만 고침. 입력창 없이, 암호는 그대로(빈 문자열은 그 칸을 비움, 사용자 이름은 비울 수 없음).
+#                                            바뀐 칸이 없으면 "바뀐 칸 없음", 항목이 없으면 종료 코드 44
 #   powershell -File kc.ps1 rename OLD NEW   이름만 변경. 새 이름이 있으면 종료 코드 1
 #   powershell -File kc.ps1 delete NAME      삭제. 항목이 없으면 종료 코드 44
 #   powershell -File kc.ps1 migrate [-DryRun] 예전 접두어(aisecrets/ · env/) 항목을 keyring/ 로 옮김
 #   powershell -File kc.ps1 put              표준 입력(제목 · 사용자 이름 · 웹사이트 · 메모 한 줄씩, 나머지 전부가 암호)으로 저장(시험 · 자동화용)
-#                                            rename · delete · migrate · put · save.ps1 · import.ps1 뒤에는 자동 동기화(Bitwarden 연결 · autoSync 가 false 가 아닐 때)
+#                                            edit · rename · delete · migrate · put · save.ps1 · import.ps1 뒤에는 자동 동기화(Bitwarden 연결 · autoSync 가 false 가 아닐 때)
 #   powershell -File kc.ps1 setup            Bitwarden 셋업 창(서버 주소 · API 키 · 마스터 암호)으로 잠금 해제
 #   powershell -File kc.ps1 unlock           표준 입력의 마스터 암호로 잠금 해제(셋업을 마친 뒤 · 시험용)
 #   powershell -File kc.ps1 status           서버 · 계정 · 잠금 해제 여부 · 동기화한 항목 수 · 마지막으로 받은 시각
@@ -29,7 +32,8 @@
 # 종료 코드: 0 성공, 1 실패, 2 오프라인 · 사용법 오류, 4 잠금 해제 필요, 5 마스터 암호 틀림, 44 항목 없음
 # -Site · -Match 는 별칭. 이 파일을 점 소싱하면 param 변수가 부른 쪽 변수를 덮으므로(save.ps1 의 $Site 등) 겹치지 않는 이름을 쓴다
 param([string]$Command, [string]$Name, [string]$Arg, [switch]$DryRun, [Alias('Site')][string]$ListSite, [Alias('Match')][string]$ListMatch,
-    [Alias('Any')][switch]$ListAny, [Alias('Query')][string]$ListQuery, [Alias('Top')][int]$ListTop = 0, [Alias('Save')][string]$SaveTitle, [string]$SaveUser = '', [string]$SaveSite = '', [string]$SaveMemo = '')
+    [Alias('Any')][switch]$ListAny, [Alias('Query')][string]$ListQuery, [Alias('Top')][int]$ListTop = 0, [Alias('Save')][string]$SaveTitle, [string]$SaveUser = '', [string]$SaveSite = '', [string]$SaveMemo = '',
+    [string]$EditUser, [string]$EditSite, [string]$EditMemo)
 
 # 2.0.0 이하의 KsCred(UTF-16 저장)가 같은 세션에 올라와 있어도 섞이지 않게 이름을 바꿈
 # 네이티브 코드(ks.cs: 자격 증명 관리자 · HTTPS · Argon2id · Bitwarden v2 암호화).
@@ -125,6 +129,40 @@ function Rename-KsItem([string]$Old, [string]$New) {
     }
     if (-not (Get-KsItem $New)) { throw '새 이름 저장 실패, 기존 항목 유지' }
     [void](Remove-KsItem $Old)
+}
+
+# 사용자 이름 · 웹사이트 · 메모 중 준 칸만 고침($Set 의 키: User · Site · Memo). 입력창 없이, 암호는 읽어 같은 값으로 다시 씀(macOS edit.sh 와 같음)
+# 예전 접두어 항목이면 keyring/ 로 옮김. 다시 읽어 확인한 뒤 결과(Changed · Moved · User · Site · Memo · PwLength)를 돌려줌
+function Edit-KsItem([string]$Name, [hashtable]$Set) {
+    $item = $null
+    if (-not (Test-KsInternal $Name)) { $item = Get-KsItem $Name -WithPassword }
+    if (-not $item) { throw (New-KsBwError "없음: keyring/$Name" 44) }
+    $back = $null
+    try {
+        $old = @{ User = [string]$item.User; Site = [string]$item.Site; Memo = [string]$item.Memo }
+        $new = @{}
+        foreach ($k in 'User', 'Site', 'Memo') { $new[$k] = if ($Set.ContainsKey($k)) { [string]$Set[$k] } else { $old[$k] } }
+        if (-not $new.User) { throw '사용자 이름은 비울 수 없음' }
+        if ("$($new.User)$($new.Site)$($new.Memo)" -match '[\r\n]') { throw '사용자 이름 · 웹사이트 · 메모에는 줄바꿈을 넣을 수 없음' }
+        if ($new.Memo.Length -gt 256) { throw "메모가 256자를 넘어 고치지 않음 ($($new.Memo.Length)자)" }
+        if ([Text.Encoding]::UTF8.GetByteCount($new.Site) -gt 256) { throw '웹사이트가 256바이트를 넘어 고치지 않음' }
+        $labels = [ordered]@{ User = '사용자 이름'; Site = '웹사이트'; Memo = '메모' }
+        $changed = @($labels.Keys | Where-Object { $new[$_] -cne $old[$_] } | ForEach-Object { $labels[$_] })
+        $moved = $item.Target -ne ($script:KsPrefix + $Name)
+        $pwLength = ([string]$item.Password).Length
+        if ($changed.Count -or $moved) {
+            Write-KsLocal $Name $new.User $item.Password $new.Site $new.Memo
+            $back = Get-KsItem $Name -WithPassword
+            if (-not $back -or $back.Target -ne ($script:KsPrefix + $Name) -or [string]$back.Password -cne [string]$item.Password -or
+                [string]$back.User -cne $new.User -or [string]$back.Site -cne $new.Site -or [string]$back.Memo -cne $new.Memo) {
+                throw '고치지 못함 (다시 읽은 값이 다름)'
+            }
+        }
+        return [pscustomobject]@{ Changed = $changed; Moved = $moved; From = $item.Target; User = $new.User; Site = $new.Site; Memo = $new.Memo; PwLength = $pwLength }
+    } finally {
+        $item.Password = $null
+        if ($back) { $back.Password = $null }
+    }
 }
 
 # 예전 접두어(aisecrets/ · env/) 항목을 keyring/ 로 옮김. 새 항목 저장을 확인한 뒤에만 예전 항목을 지움. 마지막 값은 성공 여부
@@ -607,6 +645,25 @@ switch ($Command) {
             default { Write-Error 'FIELD: user | site | memo'; exit 2 }
         }
     }
+    'edit' {
+        $set = @{}
+        if ($PSBoundParameters.ContainsKey('EditUser')) { $set.User = $EditUser }
+        if ($PSBoundParameters.ContainsKey('EditSite')) { $set.Site = $EditSite }
+        if ($PSBoundParameters.ContainsKey('EditMemo')) { $set.Memo = $EditMemo }
+        if (-not $Name -or -not $set.Count) { Write-Output '사용: kc.ps1 edit NAME [-EditUser U] [-EditSite S] [-EditMemo M]'; exit 2 }
+        $n = $Name
+        if ($n.StartsWith('keyring/')) { $n = $n.Substring(8) }
+        try { $r = Edit-KsItem $n $set } catch { Write-Output $_.Exception.Message; exit (Get-KsErrorCode $_) }
+        if (-not $r.Changed.Count -and -not $r.Moved) { "바뀐 칸 없음: keyring/$n"; exit 0 }
+        if ($r.Changed.Count) { "고친 칸: $($r.Changed -join ' · ')" }
+        if ($r.Moved) { "옮김: $($r.From) -> keyring/$n" }
+        "제목: keyring/$n"
+        "사용자 이름: $($r.User)"
+        "웹사이트: $($r.Site)"
+        "메모: $($r.Memo)"
+        "암호 길이: $($r.PwLength) (그대로)"
+        Invoke-KsAutoSync
+    }
     'rename' {
         try {
             Rename-KsItem $Name $Arg
@@ -670,7 +727,7 @@ switch ($Command) {
         } catch { Write-Output $_.Exception.Message; exit (Get-KsErrorCode $_) }
     }
     default {
-        Write-Error '사용: kc.ps1 list [-Query 요청 [-Top N]] [-Site 주소] [-Match 단어] [-Any] [-Save keyring/NAME -SaveUser U -SaveSite S -SaveMemo M] | get NAME user|site|memo | rename OLD NEW | delete NAME | migrate [-DryRun] | put | setup | unlock | status | disconnect | folders [폴더,폴더]'
+        Write-Error '사용: kc.ps1 list [-Query 요청 [-Top N]] [-Site 주소] [-Match 단어] [-Any] [-Save keyring/NAME -SaveUser U -SaveSite S -SaveMemo M] | get NAME user|site|memo | edit NAME [-EditUser U] [-EditSite S] [-EditMemo M] | rename OLD NEW | delete NAME | migrate [-DryRun] | put | setup | unlock | status | disconnect | folders [폴더,폴더]'
         exit 2
     }
 }

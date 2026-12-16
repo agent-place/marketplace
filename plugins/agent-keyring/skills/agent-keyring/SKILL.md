@@ -251,7 +251,18 @@ AI 가 값을 도구 호출 인자 · 타이핑할 글자로 직접 적지는 �
 $D/rename.sh GITHUB GITHUB_WORK                 # macOS
 $PS $D/windows/kc.ps1 rename GITHUB GITHUB_WORK # Windows
 ```
-다른 칸(사용자 이름 · 웹사이트 · 메모)을 고칠 때는 저장 입력창을 같은 제목으로 띄운다.
+
+## 칸 고치기
+사용자 이름 · 웹사이트 · 메모 중 준 칸만 고친다. 입력창을 띄우지 않고 암호는 그대로 둔다(스크립트 안에서만 읽어 같은 값으로 다시 씀).
+```bash
+$D/edit.sh GITHUB --memo "GitHub API. 인증: Bearer. 만료: 2027-06-30"           # macOS
+$PS $D/windows/kc.ps1 edit GITHUB -EditMemo "GitHub API. 인증: Bearer. 만료: 2027-06-30"   # Windows
+```
+- 칸: `--user` · `--site` · `--memo`(Windows `-EditUser` · `-EditSite` · `-EditMemo`). 여러 칸을 한 번에 줄 수 있다
+- 빈 문자열을 주면 그 칸을 비운다. 사용자 이름은 비울 수 없다
+- 출력은 고친 칸과 저장한 칸 값, 암호 길이. 바뀐 칸이 없으면 `바뀐 칸 없음`, 항목이 없으면 종료 코드 44
+- 메모 절의 형식 · 한도(메모 256자, 웹사이트 256바이트)는 저장과 같다
+- 암호(값)를 바꿀 때만 저장 입력창을 같은 제목으로 띄운다
 
 ## 삭제
 삭제할 항목의 목록 줄을 보여 주고 확인을 받은 뒤 실행한다.
@@ -259,5 +270,5 @@ $PS $D/windows/kc.ps1 rename GITHUB GITHUB_WORK # Windows
 $D/delete.sh NAME                               # macOS
 $PS $D/windows/kc.ps1 delete NAME               # Windows
 ```
-Bitwarden 이 연결돼 있으면 저장 · 이름 변경 · 삭제가 Bitwarden 동기화까지 마치고, 목록 · `with-keyring` 은 다른 PC 의 변경을 먼저 받는다(timeout 180000 이상).
+Bitwarden 이 연결돼 있으면 저장 · 칸 고치기 · 이름 변경 · 삭제가 Bitwarden 동기화까지 마치고, 목록 · `with-keyring` 은 다른 PC 의 변경을 먼저 받는다(timeout 180000 이상).
 삭제한 항목은 Bitwarden 휴지통으로 옮겨진다(Bitwarden 앱에서 30일 안에 되살릴 수 있다). `== 자동 동기화 ==` · `== 자동 받기 ==` 아래 결과는 `references/sync.md` 대로 알린다.

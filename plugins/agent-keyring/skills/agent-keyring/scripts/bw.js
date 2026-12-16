@@ -1268,13 +1268,8 @@ function writeLocal(name, item, previous) {
   const svc = PREFIX + name;
   const kc = KEYCHAIN ? ` ${secQ(KEYCHAIN)}` : '';
   const h = hex(utf8(item.pw || ''));
-  let first = `add-generic-password -U -a ${secQ(item.user || '')} -s ${secQ(svc)} -l ${secQ(svc)}`;
-  if (item.site) {
-    first += ` -G ${secQ(item.site)}`;
-  }
-  if (item.memo) {
-    first += ` -j ${secQ(item.memo)}`;
-  }
+  // 빈 웹사이트 · 메모도 넘긴다. 빼면 add -U 가 이미 있는 항목의 예전 값을 그대로 둔다(Bitwarden 에서 지운 칸이 키체인에 남음)
+  const first = `add-generic-password -U -a ${secQ(item.user || '')} -s ${secQ(svc)} -l ${secQ(svc)} -G ${secQ(item.site || '')} -j ${secQ(item.memo || '')}`;
   const size = KC_CHUNK * 2;
   const lines = [`${first} -X "${h.slice(0, size)}"${kc}`];
   for (let off = size, i = 2; off < h.length; off += size, i++) {

@@ -16,8 +16,10 @@
 //   save [keyring/NAME] [사용자 이름] [웹사이트] [메모]
 //                                               입력창(TUI)을 사용자가 보는 터미널에 띄워 받는다(lib/launch.js). 같은 이름이면 고친다.
 //                                               띄울 터미널이 없으면 종료 코드 3 과 사용자가 직접 실행할 명령
+//   edit NAME [--user U] [--site S] [--memo M] 준 칸만 고침. 입력창 없이, 암호는 그대로(빈 문자열은 그 칸을 비움, 사용자 이름은 비울 수 없음).
+//                                               바뀐 칸이 없으면 "바뀐 칸 없음", 항목이 없으면 종료 코드 44
 //   rename OLD NEW · delete NAME               이름 변경 · 삭제
-//                                               save · rename · delete · import 뒤에는 자동 동기화(Bitwarden 연결 · autoSync 가 false 가 아닐 때)
+//                                               save · edit · rename · delete · import 뒤에는 자동 동기화(Bitwarden 연결 · autoSync 가 false 가 아닐 때)
 //   with NAME[:칸+칸][,NAME...] 명령 [인자...]  고른 칸만 환경 변수(<NAME>_USER · _PW · _URL · _MEMO)로 넣고 명령 하나 실행
 //   sync | sync --notice                        Bitwarden 과 양방향 동기화 · 마지막 동기화 실패 알림
 //   setup                                       Bitwarden 셋업 입력창(서버 주소 · API 키 · 마스터 암호)
@@ -257,6 +259,61 @@ async function cmdRename(args) {
   }
   store.remove(oldName);
   out(`변경됨: keyring/${oldName} -> keyring/${newName}`);
+  await autoSync();
+  return 0;
+}
+
+/** 사용자 이름 · 웹사이트 · 메모 중 준 칸만 고친다. 입력창 없이, 암호는 저장소에서 읽어 같은 값으로 다시 쓴다(macOS edit.sh 와 같음) */
+async function cmdEdit(args) {
+  const usage = '사용: keyring.js edit NAME [--user 사용자 이름] [--site 웹사이트] [--memo 메모]';
+  const name = C.nameOf(args[0]);
+  const set = {};
+  for (let i = 1; i < args.length; i += 2) {
+    const m = /^--(user|site|memo)$/.exec(args[i]);
+    if (!m || i + 1 >= args.length) {
+      out(usage);
+      return 2;
+    }
+    set[m[1]] = args[i + 1];
+  }
+  if (!name || !Object.keys(set).length) {
+    out(usage);
+    return 2;
+  }
+  const store = openStore();
+  const it = name.startsWith('KS_') ? null : store.get(name, true);
+  if (!it) {
+    out(`없음: keyring/${name}`);
+    return 44;
+  }
+  const next = { user: it.user, pw: it.pw, site: it.site, memo: it.memo };
+  Object.assign(next, set);
+  if (!next.user) {
+    out('사용자 이름은 비울 수 없음');
+    return 1;
+  }
+  const bad = C.checkItem(name, next);
+  if (bad) {
+    out(bad.replace('저장하지 않음', '고치지 않음'));
+    return 1;
+  }
+  const changed = [['user', '사용자 이름'], ['site', '웹사이트'], ['memo', '메모']].filter(([k]) => (next[k] || '') !== (it[k] || '')).map(([, label]) => label);
+  if (!changed.length) {
+    out(`바뀐 칸 없음: keyring/${name}`);
+    return 0;
+  }
+  try {
+    store.save(name, next);
+  } catch (e) {
+    out(`고치지 못함, 기존 항목 유지: ${e.message}`);
+    return 1;
+  }
+  out(`고친 칸: ${changed.join(' · ')}`);
+  out(`제목: keyring/${name}`);
+  out(`사용자 이름: ${next.user}`);
+  out(`웹사이트: ${next.site || ''}`);
+  out(`메모: ${next.memo || ''}`);
+  out(`암호 길이: ${Array.from(next.pw).length} (그대로)`);
   await autoSync();
   return 0;
 }
@@ -636,6 +693,7 @@ async function main(argv) {
     case 'get': return cmdGet(args);
     case 'save': return cmdSave(args);
     case 'rename': return cmdRename(args);
+    case 'edit': return cmdEdit(args);
     case 'delete': return cmdDelete(args);
     case 'with': return cmdWith(args);
     case 'sync': return cmdSync(args);
@@ -647,7 +705,7 @@ async function main(argv) {
     case 'update': return require('./lib/update').runUpdate(args, out, err, [NODE, SELF]);
     case 'bitwarden': return cmdBitwarden(args);
     default:
-      out('사용: keyring.js list | get | save | rename | delete | with | sync | setup | store | import | migrate | update | bitwarden');
+      out('사용: keyring.js list | get | save | edit | rename | delete | with | sync | setup | store | import | migrate | update | bitwarden');
       return 2;
   }
 }
