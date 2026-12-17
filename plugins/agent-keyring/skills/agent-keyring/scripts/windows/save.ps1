@@ -2,8 +2,8 @@
 # 예전 접두어(aisecrets/ · env/) 항목이 있으면 그 값으로 채우고, 저장한 뒤 지운다(keyring/ 로 옮겨짐). Bitwarden 이 연결돼 있으면 저장 뒤 동기화한다
 # 사용: powershell -NoProfile -ExecutionPolicy Bypass -File save.ps1 [keyring/NAME] [사용자 이름] [웹사이트] [메모] (aisecrets/NAME · env/NAME 도 받음)
 #   인자가 비면 기존 항목 값으로 채움
-# 입력창 상단 오른쪽 톱니바퀴 버튼을 누르면 Bitwarden 셋업 창(kc.ps1 setup)을 띄운 뒤, 입력하던 제목 · 사용자 이름 · 웹사이트 · 메모로
-# 입력창을 다시 연다. 암호는 넘기지 않으므로 다시 입력한다
+# 입력창 상단 오른쪽 톱니바퀴 버튼(동기화 설정)을 누르면 셋업 창(키링 동기화, kc.ps1 setup)을 띄운 뒤, 입력하던 제목 · 사용자 이름 · 웹사이트 · 메모로
+# 입력창을 다시 연다. 암호는 넘기지 않으므로 다시 입력한다. 셋업 창의 결과 줄(연결 · 첫 동기화 · 해지)은 출력에 남긴다
 # 출력: 저장한 제목 · 사용자 이름 · 웹사이트 · 메모와 암호 길이. 암호는 출력하지 않는다. 취소하면 종료 코드 1
 param([string]$Title = 'keyring/', [string]$User = '', [string]$Site = '', [string]$Memo = '')
 
@@ -63,7 +63,7 @@ function Show-SaveForm([string]$Title, [string]$User, [string]$Site, [string]$Me
     $setup.Anchor = 'Right'
     $setup.DialogResult = 'Retry'
     $tip = New-Object System.Windows.Forms.ToolTip
-    $tip.SetToolTip($setup, '셋업 (동기화 방식)')
+    $tip.SetToolTip($setup, '동기화 설정')
     $header.Controls.Add($hint, 0, 0)
     $header.Controls.Add($setup, 1, 0)
     $layout.Controls.Add($header, 0, 0)
@@ -100,6 +100,15 @@ function Show-SaveForm([string]$Title, [string]$User, [string]$Site, [string]$Me
             $cell.Controls.Add($cb)
             $layout.Controls.Add($cell, 1, $row)
         } else {
+            if ($label -eq '메모') {
+                # 메모: 긴 글이 보이게 5줄 높이로 줄을 바꿔 보인다(값은 한 줄. Enter 는 저장)
+                $t.Multiline = $true
+                $t.WordWrap = $true
+                $t.AcceptsReturn = $false
+                $t.ScrollBars = 'Vertical'
+                $t.Height = $t.Font.Height * 5 + 8
+                $l.Anchor = 'Top, Left'
+            }
             $layout.Controls.Add($t, 1, $row)
         }
         $boxes[$label] = $t
@@ -175,7 +184,7 @@ while ($true) {
     $User = $r.User
     $Site = $r.Site
     $Memo = $r.Memo
-    [void](Show-KsBwSetup)
+    try { $setupOut = Show-KsSyncSetup; if ($setupOut) { $setupOut } } catch { Get-KsInnerMessage $_ }
 }
 if ($r.Result -ne 'OK') {
     'Cancelled'

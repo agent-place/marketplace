@@ -1,6 +1,6 @@
 ---
 name: agent-keyring
-description: 에이전트 키링. 로그인 자동화(터미널 DB 접속 · API 호출 · git, 브라우저 아이디 · 암호 칸, 앱 로그인)에서 그 도구 · 에이전트의 기본 인증(브라우저 암호 관리자 자동 채우기 · 로그인된 세션 · SSO · gh auth · git 자격 증명 · SSH 키 등)이 없거나 실패했을 때, 또는 사용자가 키링을 쓰라고 할 때 아이디 · 암호 · 토큰을 대화에 드러내지 않고 꺼내 쓴다. 또 그 값을 OS 저장소(macOS 키체인 · Windows 자격 증명 관리자 · 리눅스 Secret Service)에 저장 · 조회 · 이름 변경 · 삭제하고 Bitwarden 과 동기화(선택, PC · 폰 간 전달)하고, .env · .netrc 등 평문 파일의 비밀 값을 저장소로 옮길 때. "에이전트 키링", "키링", "키링에 저장해줘", "토큰 저장해줘", "키링 목록", "비밀 값 지워줘", ".env 비밀 값 옮겨줘", 다른 인증 방법으로 로그인이 안 되는 Jira · GitHub · DB · 사내 시스템 작업 포함
+description: 에이전트 키링. 로그인 자동화(터미널 DB 접속 · API 호출 · git, 브라우저 아이디 · 암호 칸, 앱 로그인)에서 그 도구 · 에이전트의 기본 인증(브라우저 암호 관리자 자동 채우기 · 로그인된 세션 · SSO · gh auth · git 자격 증명 · SSH 키 등)이 없거나 실패했을 때, 또는 사용자가 키링을 쓰라고 할 때 아이디 · 암호 · 토큰을 대화에 드러내지 않고 꺼내 쓴다. 또 그 값을 OS 저장소(macOS 키체인 · Windows 자격 증명 관리자 · 리눅스 Secret Service)에 저장 · 조회 · 이름 변경 · 삭제하고 Bitwarden 과 동기화(선택, PC · 폰 간 전달)하거나 동기화 폴더의 암호화 파일로 인터넷이 닿지 않는 내부망 PC 와 주고받고(폴더 동기화, 선택), .env · .netrc 등 평문 파일의 비밀 값을 저장소로 옮길 때. "에이전트 키링", "키링", "키링에 저장해줘", "토큰 저장해줘", "키링 목록", "비밀 값 지워줘", ".env 비밀 값 옮겨줘", "키링 동기화해줘", "폴더 동기화 연결해줘", "내부망 PC 에서 키링 쓰기", 다른 인증 방법으로 로그인이 안 되는 Jira · GitHub · DB · 사내 시스템 작업 포함
 ---
 
 # agent-keyring (에이전트 키링)
@@ -27,6 +27,7 @@ description: 에이전트 키링. 로그인 자동화(터미널 DB 접속 · API
 
 비밀 값은 OS 저장소에 저장한다. macOS 는 로그인 키체인의 일반 암호 항목, Windows 는 자격 증명 관리자의 일반 자격 증명이다.
 Bitwarden 을 연결하면 같은 항목이 Bitwarden 금고의 `keyring` 폴더에도 암호화된 채로 동기화된다(`references/sync.md`).
+동기화 폴더를 연결하면 기기마다 암호화 파일(`<기기 이름>.keyring`)을 그 폴더에 쓰고 다른 기기 파일을 읽어 맞춘다. 파일은 사용자가 내부망 PC 와 옮긴다(USB · 망연계).
 셸 설정 · 파일에 값을 적지 않는다. 셸 시작 때 환경 변수로 올리지도 않는다(2.2.0~).
 비밀 값이 필요한 명령을 실행할 때만, 그 작업에 필요한 항목만 저장소에서 읽어 그 명령 하나에 환경 변수로 넣는다(아래 사용 절). 명령이 끝나면 사라진다.
 
@@ -62,14 +63,15 @@ Windows 의 PowerShell 스크립트는 `powershell.exe -NoProfile -ExecutionPoli
 
 | 요청 · 상황 | 문서 |
 |---|---|
-| "셋업해줘", "Bitwarden 연결해줘", "동기화 설정", "동기화할 폴더 바꿔줘", 동기화가 "잠금 해제가 필요합니다" · "로그인에 실패했습니다" 로 멈춤 | `references/setup.md` |
-| "동기화해줘", "Bitwarden 연결 해지해줘", 동기화 · 자동 동기화 · 자동 받기 출력, 목록 알림 "Bitwarden 과 동기화하지 못했습니다", 2.x(age · git) 동기화에서 옮기기 | `references/sync.md` |
+| "셋업해줘", "Bitwarden 연결해줘", "폴더 동기화 연결해줘", "내부망 PC 연결", "동기화 설정", "동기화할 폴더 바꿔줘", 동기화가 "잠금 해제가 필요합니다" · "로그인에 실패했습니다" 로 멈춤 | `references/setup.md` |
+| "동기화해줘", "Bitwarden 연결 해지해줘", "폴더 동기화 해지해줘", "동기화 폴더 상태", 동기화 암호 분실, 동기화 · 자동 동기화 · 자동 받기 출력(폴더 줄 · 기기 파일 목록 포함), 목록 알림 "Bitwarden 과 · 폴더와 동기화하지 못했습니다", 2.x(age · git) 동기화에서 옮기기 | `references/sync.md` |
 | "업데이트 확인해줘" · "스킬 업데이트해줘", 셸 로드 줄 정리, 예전 이름 · 접두어(`aisecrets/` · `env/`) 항목 옮기기 | `references/maintenance.md` |
 | ".env 비밀 값 옮겨줘", "평문 비밀 정리해줘", 작업 중 `.env` · `.netrc` · `.pgpass` · `~/.aws/credentials` · `~/.git-credentials` 에 비밀 값이 평문으로 있는 것을 봄 | `references/import.md` |
 
 - 목록 출력 끝에 `[agent-keyring 알림]` 으로 시작하는 줄이 있으면 하던 작업을 마친 뒤 사용자에게 짧게 전한다. 새 버전 알림이면 설치 방법 대신 "지금 이 세션에서 업데이트할까요?" 라고 묻고, 동의하면 적용 명령을 실행한다. 업데이트는 사용자 동의 없이 적용하지 않는다(`references/maintenance.md`)
-- Bitwarden 연결은 선택이다. 연결하지 않으면 OS 저장소만 쓰고, 아래 모든 절이 그대로 동작한다
-- 동기화 출력의 "충돌:", "되돌렸습니다", "다시 올렸습니다", "다시 받았습니다", "실패:" 줄은 사용자에게 그대로 알린다. 연결 해지 · Bitwarden 항목 정리는 AI 가 스스로 하지 않는다
+- 동기화(Bitwarden · 동기화 폴더) 연결은 선택이다. 연결하지 않으면 OS 저장소만 쓰고, 아래 모든 절이 그대로 동작한다
+- 동기화 출력의 "충돌:", "되돌렸습니다", "다시 올렸습니다", "다시 받았습니다", "남겼습니다", "건너뛰었습니다", "폴더에 접근할 수 없습니다", "실패:" 줄은 사용자에게 그대로 알린다. 연결 해지 · Bitwarden 항목 정리 · 폴더 파일 삭제는 AI 가 스스로 하지 않는다
+- 동기화 암호 · 마스터 암호는 대화로 받지 않는다. 셋업 창에서만 입력받는다
 - 설정 파일(비밀 없음): macOS · 리눅스 `~/.config/agent-keyring/config.json`, Windows `%APPDATA%\agent-keyring\config.json`. `KS_` 로 시작하는 이름은 스킬 내부용(목록 · 동기화 · 명령 주입 대상 아님)이다
 
 ## 목록
@@ -168,6 +170,9 @@ node $D/linux/keyring.js list --site https://api.github.com/user --query "깃허
 - 입력창의 암호 칸은 한 줄 입력칸이라, 여러 줄 값(개인 키 · 인증서 등)을 붙여 넣으면 OS 에 따라 줄바꿈이 사라지거나 첫 줄만 들어갈 수 있다.
   여러 줄 값이면 base64 한 줄로 바꿔 저장하게 안내하고 메모에 `base64` 를 적는다. 쓸 때는 명령 안에서 디코드한다(예: `printf %s "$KEY_PW" | base64 -d | ssh-add -`).
   저장 출력의 암호 길이가 원래 값 길이와 다르면 사용자에게 알린다
+- Bitwarden 은 암호 칸을 원문 약 3,690바이트까지만 받는다(암호화 뒤 5000자). 더 긴 암호는 동기화가 앞 3,000바이트를 암호 칸에, 나머지를 숨김 사용자 지정 칸
+  `keyring-pw-2` … 에 나눠 넣고 Bitwarden 메모 끝에 그 안내를 붙인다(60,000바이트까지). 다른 PC 는 이어 붙여 받는다. 폰 · 웹 금고에서는 전체 값을 한 번에 복사할 수 없다.
+  사용자 이름은 나누지 않는다(약 690바이트 넘으면 Bitwarden 에 올리지 않고 `Bitwarden 한도를 넘어 올리지 않았습니다: NAME (...)` 줄, 실패로 세지 않음)
 - 메모 256자, 웹사이트 256바이트를 넘으면 두 OS 모두 저장하지 않는다. 빈 사용자 이름 · 암호도 저장하지 않는다
 - 입력창을 쓸 수 없을 때(SSH 등, macOS)는 터미널에서 직접 실행할 명령을 준다. `-w` 를 마지막에 두면 값을 보이지 않게 두 번 입력받는다
   ```bash
@@ -227,6 +232,14 @@ AI 가 값을 도구 호출 인자 · 타이핑할 글자로 직접 적지는 �
   $D/with-keyring.sh DEV_DB:USER+PW sh -c 'MYSQL_PWD="$DEV_DB_PW" mysql -h db.dev.example.com -u "$DEV_DB_USER" -e "SELECT 1"'
   $D/with-keyring.sh DEV_PG:USER+PW sh -c 'PGPASSWORD="$DEV_PG_PW" psql -h pg.dev.example.com -U "$DEV_PG_USER" -c "select 1"'
   ```
+  - 클라이언트가 없어 컨테이너(docker run)로 실행할 때도 값은 환경 변수로 넘긴다. `-e 변수` 처럼 이름만 주면 docker 가 자기 환경의 값을 컨테이너로 옮긴다(값이 명령 인자 · 파일에 남지 않음)
+    ```bash
+    $D/with-keyring.sh DEV_DB:USER+PW sh -c 'MYSQL_PWD="$DEV_DB_PW" docker run --rm -i -e MYSQL_PWD mariadb:11 mariadb -h db.dev.example.com -u "$DEV_DB_USER" -e "SELECT 1"'
+    ```
+  - 설정 파일(my.cnf · .pgpass 등)에 값을 쓰지 않는다. 암호에 `#` · `"` · `\` · `:` 가 있으면 따옴표 없이 쓴 값은 주석 · 이스케이프로 잘려 로그인이 실패한다.
+    파일밖에 받지 않는 도구면 그 명령 안에서 권한 600 임시 파일을 만들고 끝나면 지우며, 형식의 인용 규칙을 따른다
+    - MySQL · MariaDB 옵션 파일: 값을 큰따옴표로 감싸고 `\` 는 `\\`, `"` 는 `\"` 로 바꾼다(`password="..."`)
+    - PostgreSQL `.pgpass`: `\` 는 `\\`, `:` 는 `\:` 로 바꾼다
 - 브라우저: 먼저 브라우저의 Bitwarden 확장 자동 채우기를 쓴다(위 우선순위). 그래도 안 될 때 브라우저 자동화 도구(Playwright · CDP 등)의 입력 명령이나, AI 가 만든 자동화 스크립트를 위 형식으로 감싸 아이디 · 암호 칸을 채운다
   - 셸 환경 변수를 물려받지 않는 스크립트 실행기는 위 형식으로 감쌀 수 없다. 이때는 스크립트 안에서 키링 조회 명령을 자식 프로세스로 실행해 값을 변수로만 받고, 출력 · 반환 · 파일 기록 없이 입력칸에 채운다. 스크립트에 값을 적지 않는다
 - 앱: 앱의 로그인 명령이나, AI 가 만든 자동화 스크립트(AppleScript · System Events, PowerShell UI Automation · SendKeys 등)를 위 형식으로 감싸 넣는다
@@ -270,5 +283,5 @@ $PS $D/windows/kc.ps1 edit GITHUB -EditMemo "GitHub API. 인증: Bearer. 만료:
 $D/delete.sh NAME                               # macOS
 $PS $D/windows/kc.ps1 delete NAME               # Windows
 ```
-Bitwarden 이 연결돼 있으면 저장 · 칸 고치기 · 이름 변경 · 삭제가 Bitwarden 동기화까지 마치고, 목록 · `with-keyring` 은 다른 PC 의 변경을 먼저 받는다(timeout 180000 이상).
-삭제한 항목은 Bitwarden 휴지통으로 옮겨진다(Bitwarden 앱에서 30일 안에 되살릴 수 있다). `== 자동 동기화 ==` · `== 자동 받기 ==` 아래 결과는 `references/sync.md` 대로 알린다.
+Bitwarden 이나 동기화 폴더가 연결돼 있으면 저장 · 칸 고치기 · 이름 변경 · 삭제가 동기화(Bitwarden 전송 · 이 PC 폴더 파일 갱신)까지 마치고, 목록 · `with-keyring` 은 다른 PC 의 변경을 먼저 받는다(timeout 180000 이상).
+삭제한 항목은 Bitwarden 휴지통으로 옮겨진다(Bitwarden 앱에서 30일 안에 되살릴 수 있다). 동기화 폴더로는 이 PC 파일에서 빠진 항목이 그 파일을 받은 PC 에서도 지워진다(그 PC 가 고치지 않았으면). `== 자동 동기화 ==` · `== 자동 받기 ==` 아래 결과는 `references/sync.md` 대로 알린다.

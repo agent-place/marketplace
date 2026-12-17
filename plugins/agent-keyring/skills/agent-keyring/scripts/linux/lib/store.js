@@ -7,11 +7,12 @@
 //   file:   화면 없는 서버 · Termux 처럼 Secret Service 가 없을 때. 전체 항목을 AES-256-GCM 으로 암호화한 파일
 //           (${XDG_DATA_HOME:-~/.local/share}/agent-keyring/store.enc) 하나에 두고, 키는 설정 폴더의 store.key(권한 600)에 둔다.
 //           SSH 개인 키와 같은 보호 수준이다(이 사용자로 실행되는 프로그램은 읽을 수 있음)
-// 시험용 환경 변수 KS_STORE=secret|file 로 고를 수 있다
+// 시험용 환경 변수 KS_STORE=secret|file 로 고를 수 있다.
+// 동기화 시험용: KS_TEST_LIST_FAIL(1 이면 목록 읽기가 실패한 것으로), KS_TEST_UNREADABLE(쉼표로 나눈 이름. 목록에는 있지만 값을 읽지 못한 것으로). readLocal 만 본다
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
-const { PREFIX, confDir, dataDir, ensureDir, readConfig, writeConfig, writeFileAtomic, run, which, nowIso, lock, unlock } = require('./common');
+const { PREFIX, NAME_RE, confDir, dataDir, ensureDir, readConfig, writeConfig, writeFileAtomic, run, which, nowIso, lock, unlock } = require('./common');
 
 const APP = 'agent-keyring';
 
@@ -41,8 +42,9 @@ class SecretStore {
     this.check();
     // secret-tool 은 항목 정보를 표준 출력 · 표준 오류에 나눠 쓰는 판이 있어 순서를 지키려고 한 흐름으로 합쳐 읽음
     const r = run('sh', ['-c', 'exec secret-tool "$@" 2>&1', 'sh', 'search', '--all'].concat(attrs));
-    if (r.code !== 0 && r.out.trim() && !/^\[/m.test(r.out)) {
-      throw new Error(`Secret Service 에 접근할 수 없음: ${r.out.trim().split('\n')[0]}`);
+    // 찾은 것이 없으면 종료 코드 1 에 출력 없음. 그 밖의 실패를 빈 목록으로 보면 동기화가 모든 항목을 지운 것으로 판정한다
+    if (r.code !== 0 && !/^\[/m.test(r.out) && (r.code !== 1 || r.out.trim())) {
+      throw new Error(`Secret Service 에 접근할 수 없음: ${r.out.trim().split('\n')[0] || `secret-tool 종료 코드 ${r.code}`}`);
     }
     const blocks = [];
     let cur = null;
@@ -265,6 +267,33 @@ class FileStore {
 }
 
 /**
+ * 동기화용 사용자 항목. items = {이름: {user, pw, site, memo, mtime}}(KS_ 와 이름 규칙에 맞지 않는 것은 뺌),
+ * unreadable = 목록에는 있지만 값을 읽지 못한 이름(잠긴 Secret Service 컬렉션 등). 동기화는 이 이름을 지운 것으로 보지 않고 건드리지 않는다.
+ * 목록 자체를 읽지 못하면 예외(빈 목록으로 보면 모든 항목이 지워진 것으로 판정되므로)
+ * @return {{items: Object, unreadable: string[]}}
+ */
+function readLocal(store) {
+  if (process.env.KS_TEST_LIST_FAIL) {
+    throw new Error('목록을 읽지 못함 (KS_TEST_LIST_FAIL)');
+  }
+  const fake = String(process.env.KS_TEST_UNREADABLE || '').split(',');
+  const items = {};
+  const unreadable = [];
+  store.list().filter((r) => NAME_RE.test(r.name) && !r.name.startsWith('KS_')).forEach((r) => {
+    const it = fake.indexOf(r.name) >= 0 ? null : store.get(r.name, true);
+    if (it && typeof it.pw === 'string') {
+      items[r.name] = it;
+    } else {
+      unreadable.push(r.name);
+    }
+  });
+  return { items, unreadable };
+}
+
+/** 읽지 못한 항목 줄 */
+const unreadableLine = (names) => `실패: 바탕 저장소에서 값을 읽지 못해 동기화하지 않은 항목: ${names.join(', ')} (저장소 잠금을 푼 뒤 다시 동기화하십시오)`;
+
+/**
  * 쓸 저장소(작업 저장소). 설정 파일에 적힌 것, 없으면 Secret Service 가 되면 secret, 아니면 file 로 정해 적어 둔다.
  * Bitwarden 은 이 저장소와 양방향으로 동기화한다(lib/bitwarden.js sync)
  */
@@ -297,4 +326,4 @@ function describeStore(s) {
   return s.kind === 'secret' ? 'Secret Service (secret-tool)' : `암호화 파일 (${s.file})`;
 }
 
-module.exports = { openStore, describeStore, SecretStore, FileStore };
+module.exports = { openStore, describeStore, readLocal, unreadableLine, SecretStore, FileStore };

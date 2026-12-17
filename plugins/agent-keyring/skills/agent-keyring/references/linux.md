@@ -15,11 +15,12 @@ SKILL.md 와 다른 문서의 macOS 명령은 아래 표로 바꿔 읽는다.
 | `$D/sync.sh` | `$K sync` |
 | `osascript -l JavaScript $D/bw.js setup` | `$K setup` |
 | `osascript -l JavaScript $D/bw.js folders` · `status` · `disconnect` | `$K bitwarden folders` · `status` · `disconnect` |
+| `osascript -l JavaScript $D/bw.js folder-status` · `folder-disconnect [--remove-file]` | `$K folder status` · `folder disconnect [--remove-file]` |
 | `$D/import.sh [--file 파일]... scan\|apply ...` | `$K import [--file 파일]... scan\|apply ...` |
 | `$D/migrate.sh [--dry-run]` | `$K migrate [--dry-run]` |
 | `$D/update.sh [--check]` | `$K update [--check]` |
 
-- 필요한 것: node 18 이상. Bitwarden 동기화에 추가로 설치할 것은 없다
+- 필요한 것: node 18 이상. Bitwarden 동기화 · 폴더 동기화에 추가로 설치할 것은 없다
   - Termux: `pkg install nodejs`. 데비안 · 우분투: `apt install nodejs`
   - node 가 없으면 설치 명령을 사용자에게 안내한다. AI 가 sudo 로 설치하지 않는다
   - Argon2id 계정의 잠금 해제는 node 의 내장 Argon2(`crypto.argon2Sync`)가 있으면 그것을, 없으면 순수 JavaScript 구현을 쓴다(수 초)
@@ -43,6 +44,6 @@ SKILL.md 와 다른 문서의 macOS 명령은 아래 표로 바꿔 읽는다.
 - 조작: Tab · Shift+Tab 다음/이전 칸, Enter 다음 칸(마지막 칸이면 저장), Ctrl+S 저장, Esc 취소. 붙여 넣기는 한 덩어리로 들어간다
 
 ## 동기화
-- 규칙 · 출력은 `references/sync.md`, 셋업은 `references/setup.md` 와 같다. macOS · Windows PC 와 같은 Bitwarden 계정으로 함께 동기화한다
+- 규칙 · 출력은 `references/sync.md`, 셋업은 `references/setup.md` 와 같다. macOS · Windows PC 와 같은 Bitwarden 계정 · 같은 동기화 폴더 파일로 함께 동기화한다(세 OS 가 같은 `.keyring` 형식)
 - 작업 저장소는 위 "저장소" 의 Secret Service 또는 암호화 파일이다. 동기화 출력의 "바탕 저장소" 는 이 저장소를 뜻한다
 - 잠금 해제를 다시 할 때(시험 · 자동화) 표준 입력의 마스터 암호로 `$K bitwarden unlock` 을 쓸 수 있다. 사용자가 셸에 직접 칠 때만 쓰고, AI 가 마스터 암호를 받아 넘기지 않는다

@@ -6,7 +6,8 @@
 # 암호문은 EncString 형식 2(AES-256-CBC + HMAC-SHA256, MAC 먼저 확인)와 형식 7(v2, COSE · XAES-256-GCM)을 받는다. KDF 는 PBKDF2-SHA256 · Argon2id.
 # 사용: kc.ps1 이 점 소싱한다(. bw.ps1). 이 파일은 함수만 정의한다
 # 시험용 환경 변수: KS_CONF_DIR(설정 폴더), KS_TEST_CRED_DIR(자격 증명 관리자 대신 그 폴더의 <NAME>.json. Windows 가 아닌 곳에서 시험할 때),
-#   KS_BW_CACERT(자체 서명 시험 서버의 인증서)
+#   KS_BW_CACERT(자체 서명 시험 서버의 인증서), KS_TEST_LIST_FAIL(1 이면 동기화의 항목 목록 읽기가 실패한 것으로),
+#   KS_TEST_UNREADABLE(쉼표로 나눈 이름. 목록에는 있지만 값을 읽지 못한 것으로. Get-KsLocalItems 만 봄)
 
 # KsHttp · KsCred2 · KsArgon2 · KsCose 는 ks.cs (kc.ps1 의 Import-KsNative 가 불러옴)
 
@@ -271,6 +272,107 @@ function ConvertTo-KsEncString([string]$Text, $Key) {
     return ConvertTo-KsEnc ([Text.Encoding]::UTF8.GetBytes($Text)) $Key
 }
 
+# Bitwarden 서버의 칸 한도(암호화한 문자열 길이). 넘으면 서버가 400 으로 거부한다(macOS bw.js 와 같음).
+# 메모 · 웹사이트 · 이름은 저장 때 한도(메모 256자, 웹사이트 256바이트)가 더 작아 넘지 않는다
+$script:KsBwMaxPw = 5000
+$script:KsBwMaxUser = 1000
+
+# 긴 암호 나누기(macOS bw.js 와 같음). 암호 칸 하나에 들어가지 않는 암호는 앞부분을 암호 칸에, 나머지를 숨김 사용자 지정 칸
+# keyring-pw-2, keyring-pw-3, … 에 차례로 넣는다. keyring-pw-sha 에 전체 값의 SHA-256(base64)을 두어 폰 · 웹 금고에서 암호 칸만 고친 경우를 가린다.
+# 메모 끝에는 폰 · 웹 금고에서 보는 사람을 위한 안내를 붙이고, 받을 때 떼어 낸다
+$script:KsPwPart = 'keyring-pw-'
+$script:KsPwSha = 'keyring-pw-sha'
+$script:KsPwPartBytes = 3000
+$script:KsPwMaxParts = 20
+$script:KsPwNote = '[agent-keyring] 암호가 길어 나눠 저장함: 암호 칸 값 뒤에 숨김 칸 keyring-pw-2, keyring-pw-3 … 의 값을 차례로 이어 붙인 것이 전체 암호. 이 안내와 숨김 칸은 키링 동기화가 관리함'
+$script:KsPwNoteRe = '(?:\n\n)?\[agent-keyring\] 암호가 길어 나눠 저장함:[\s\S]*$'
+
+function Get-KsSha256Text([string]$Text) {
+    $sha = [Security.Cryptography.SHA256]::Create()
+    try { return [Convert]::ToBase64String($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($Text))) } finally { $sha.Dispose() }
+}
+
+# 칸 하나에 들어가면 @(암호), 아니면 UTF-8 3000바이트 이하 조각들(글자 중간에서 자르지 않음)
+function Split-KsBwPassword([string]$Password, $Key) {
+    $enc = ConvertTo-KsEncString $Password $Key
+    if (-not $enc -or $enc.Length -le $script:KsBwMaxPw) { return , @($Password) }
+    $parts = New-Object Collections.Generic.List[string]
+    $cur = New-Object Text.StringBuilder
+    $n = 0
+    $i = 0
+    while ($i -lt $Password.Length) {
+        # 대리 쌍(이모지 등)은 한 글자로
+        $len = $(if ([char]::IsHighSurrogate($Password[$i]) -and $i + 1 -lt $Password.Length) { 2 } else { 1 })
+        $ch = $Password.Substring($i, $len)
+        $b = [Text.Encoding]::UTF8.GetByteCount($ch)
+        if ($n + $b -gt $script:KsPwPartBytes -and $cur.Length) {
+            $parts.Add($cur.ToString())
+            [void]$cur.Clear()
+            $n = 0
+        }
+        [void]$cur.Append($ch)
+        $n += $b
+        $i += $len
+    }
+    $parts.Add($cur.ToString())
+    return , $parts.ToArray()
+}
+
+# 우리가 쓰는 숨김 칸인지(이름을 풀어 봄)
+function Test-KsBwPwField($Field, $Key) { return (ConvertFrom-KsEncString $Field.name $Key).StartsWith($script:KsPwPart) }
+
+# 나눈 암호의 숨김 칸(조각 2번부터 + 검사값)을 하나씩 낸다. 나누지 않았으면 없음. 부르는 쪽이 @() 로 묶는다
+function New-KsBwPwFields($Parts, [string]$Password, $Key) {
+    if (@($Parts).Count -lt 2) { return }
+    for ($i = 1; $i -lt @($Parts).Count; $i++) {
+        [ordered]@{ type = 1; name = (ConvertTo-KsEncString "$($script:KsPwPart)$($i + 1)" $Key); value = (ConvertTo-KsEncString $Parts[$i] $Key); linkedId = $null }
+    }
+    [ordered]@{ type = 1; name = (ConvertTo-KsEncString $script:KsPwSha $Key); value = (ConvertTo-KsEncString (Get-KsSha256Text $Password) $Key); linkedId = $null }
+}
+
+# Bitwarden 메모: 나눈 암호면 안내를 덧붙인다
+function Get-KsBwNoteText([string]$Memo, [bool]$Split) {
+    if (-not $Split) { return $Memo }
+    if ($Memo) { return "$Memo`n`n$($script:KsPwNote)" }
+    return $script:KsPwNote
+}
+
+# 항목의 전체 암호. 숨김 칸 조각을 이어 붙이고, 검사값이 맞지 않으면(암호 칸만 고침) 암호 칸 값
+function Get-KsBwCipherPassword($C, $Key) {
+    $pw = ConvertFrom-KsEncString $C.password $Key
+    $parts = @()
+    $sha = $null
+    foreach ($f in @($C.fields | Where-Object { $_ })) {
+        $name = ConvertFrom-KsEncString $f.name $Key
+        if ($name -ceq $script:KsPwSha) { $sha = ConvertFrom-KsEncString $f.value $Key; continue }
+        if ($name.StartsWith($script:KsPwPart) -and $name.Substring($script:KsPwPart.Length) -match '^\d+$') {
+            $parts += [pscustomobject]@{ N = [int]$name.Substring($script:KsPwPart.Length); V = (ConvertFrom-KsEncString $f.value $Key) }
+        }
+    }
+    if (-not $parts.Count -or $null -eq $sha) { return $pw }
+    $full = $pw + ((@($parts | Sort-Object N) | ForEach-Object { $_.V }) -join '')
+    if ((Get-KsSha256Text $full) -ceq $sha) { return $full }
+    return $pw
+}
+
+# 항목의 메모(나눈 암호 안내를 뗌)
+function Get-KsBwCipherMemo($C, $Key) { return ((ConvertFrom-KsEncString $C.notes $Key) -replace $script:KsPwNoteRe, '') }
+
+# 한도를 넘으면 오류(Data.KsLimit). 서버에 보내기 전에 확인해 매 동기화 실패로 남지 않게 한다
+function Assert-KsBwLimits([string]$User, [string]$Password, $EncUser, $Parts) {
+    $msg = $null
+    if ($EncUser -and ([string]$EncUser).Length -gt $script:KsBwMaxUser) {
+        $msg = "사용자 이름 $([Text.Encoding]::UTF8.GetByteCount($User))바이트. Bitwarden 은 암호화 뒤 $($script:KsBwMaxUser)자(원문 약 $([Math]::Floor(($script:KsBwMaxUser - 80) * 3 / 4))바이트)까지 받음"
+    } elseif (@($Parts).Count -gt $script:KsPwMaxParts) {
+        $msg = "암호 $([Text.Encoding]::UTF8.GetByteCount($Password))바이트. 나눠 담을 수 있는 크기($($script:KsPwMaxParts * $script:KsPwPartBytes)바이트)를 넘음"
+    }
+    if ($msg) {
+        $e = New-KsBwError $msg 1
+        $e.Data['KsLimit'] = $true
+        throw $e
+    }
+}
+
 # 로그인 항목의 URI 한 칸. 공식 클라이언트는 uriChecksum 이 맞지 않는 URI 를 버리므로 함께 넣는다
 function New-KsUriEntry([string]$Site, $Key) {
     $sha = [Security.Cryptography.SHA256]::Create()
@@ -409,6 +511,8 @@ function Get-KsBwRemoteVault($Conf, $Urls) {
             id = $c.id; folderId = $c.folderId; key = $c.key; name = $c.name; notes = $c.notes
             username = $(if ($c.login) { $c.login.username } else { $null }); password = $(if ($c.login) { $c.login.password } else { $null })
             uri = $uri; revisionDate = $c.revisionDate
+            # 사용자 지정 칸(나눈 암호의 조각이 들어 있을 수 있음. 암호문 그대로)
+            fields = @(@($c.fields) | Where-Object { $_ } | ForEach-Object { [ordered]@{ name = $_.name; value = $_.value } })
         }
     }
     return [ordered]@{
@@ -633,14 +737,22 @@ function Write-KsBwItem($S, [string]$Name, [string]$User, [string]$Password, [st
         $k = $old.Key
         $login = $c['login']
         if (-not $login) { $login = [ordered]@{} }
-        $oldPw = ConvertFrom-KsEncString $old.Cipher.password $k
+        $oldPw = Get-KsBwCipherPassword $old.Cipher $k
         if ($oldPw -and $oldPw -cne $Password) {
-            $hist = @([ordered]@{ password = (ConvertTo-KsEncString $oldPw $k); lastUsedDate = $now }) + @($c['passwordHistory'] | Where-Object { $_ })
-            $c['passwordHistory'] = @($hist | Select-Object -First 5)
+            # 칸 하나에 들어가지 않는 예전 값은 암호 기록에 남기지 않는다(기록 칸도 같은 한도)
+            $h = ConvertTo-KsEncString $oldPw $k
+            if ($h.Length -le $script:KsBwMaxPw) {
+                $hist = @([ordered]@{ password = $h; lastUsedDate = $now }) + @($c['passwordHistory'] | Where-Object { $_ })
+                $c['passwordHistory'] = @($hist | Select-Object -First 5)
+            }
             $login['passwordRevisionDate'] = $now
         }
+        $parts = Split-KsBwPassword $Password $k
         $login['username'] = ConvertTo-KsEncString $User $k
-        $login['password'] = ConvertTo-KsEncString $Password $k
+        Assert-KsBwLimits $User $Password $login['username'] $parts
+        $login['password'] = ConvertTo-KsEncString $parts[0] $k
+        # 사용자가 더한 다른 사용자 지정 칸은 그대로 두고 우리 숨김 칸만 바꾼다
+        $c['fields'] = @(@($c['fields'] | Where-Object { $_ -and -not (Test-KsBwPwField $_ $k) }) + @(New-KsBwPwFields $parts $Password $k))
         $uris = @($login['uris'] | Where-Object { $_ })
         if ($Site) {
             $first = New-KsUriEntry $Site $k
@@ -650,7 +762,7 @@ function Write-KsBwItem($S, [string]$Name, [string]$User, [string]$Password, [st
             $login['uris'] = @($uris | Select-Object -Skip 1)
         }
         $c['login'] = $login
-        $c['notes'] = ConvertTo-KsEncString $Memo $k
+        $c['notes'] = ConvertTo-KsEncString (Get-KsBwNoteText $Memo (@($parts).Count -gt 1)) $k
         $c['lastKnownRevisionDate'] = $c['revisionDate']
         # 응답의 data(고치기 전 칸을 담은 JSON)를 그대로 보내면 서버가 login · notes 대신 그 값을 써서 수정이 반영되지 않는다
         $c.Remove('data')
@@ -662,10 +774,13 @@ function Write-KsBwItem($S, [string]$Name, [string]$User, [string]$Password, [st
     $k = New-KsSymKey $raw
     $uris = @()
     if ($Site) { $uris = @(New-KsUriEntry $Site $k) }
+    $parts = Split-KsBwPassword $Password $k
+    $login = [ordered]@{ username = (ConvertTo-KsEncString $User $k); password = (ConvertTo-KsEncString $parts[0] $k); uris = $uris; totp = $null }
+    Assert-KsBwLimits $User $Password $login['username'] $parts
     Send-KsBwCipher $S 'POST' '/ciphers' ([ordered]@{
         type = 1; folderId = (Get-KsBwFolderId $S); key = (ConvertTo-KsWrappedKey $raw $S.Key); name = (ConvertTo-KsEncString ($script:KsBwPrefix + $Name) $k)
-        notes = (ConvertTo-KsEncString $Memo $k); favorite = $false; reprompt = 0
-        login = [ordered]@{ username = (ConvertTo-KsEncString $User $k); password = (ConvertTo-KsEncString $Password $k); uris = $uris; totp = $null }
+        notes = (ConvertTo-KsEncString (Get-KsBwNoteText $Memo (@($parts).Count -gt 1)) $k); favorite = $false; reprompt = 0
+        login = $login; fields = @(New-KsBwPwFields $parts $Password $k)
     })
     return $false
 }
@@ -697,11 +812,39 @@ function Get-KsUtcTime($V) {
     return [datetime]::MinValue
 }
 
-# 자격 증명 관리자 keyring/ 항목과 Bitwarden(keyring 폴더 + 고른 다른 폴더)을 맞춘다(macOS bw.js cmdSync 와 같은 규칙).
+# 자격 증명 관리자의 사용자 항목 맵(이름 -> 항목, 암호 포함). KS_ 와 이름 규칙에 맞지 않는 것은 뺀다. 동기화가 한 번 읽어 폴더 받기 · Bitwarden · 폴더 쓰기가 함께 쓴다.
+#   Unreadable(List[string])을 주면 목록에는 있지만 값을 읽지 못한 이름을 담는다. 동기화는 이 이름을 지운 것으로 보지 않고 건드리지 않는다.
+#   목록 자체를 읽지 못하면 예외(빈 목록으로 보면 모든 항목이 지워진 것으로 판정되므로)
+function Get-KsLocalItems($Unreadable) {
+    if ($env:KS_TEST_LIST_FAIL) { throw (New-KsBwError '자격 증명 관리자 목록을 읽지 못했습니다 (KS_TEST_LIST_FAIL)' 1) }
+    $fake = @(([string]$env:KS_TEST_UNREADABLE) -split ',')
+    $local = New-Object Collections.Specialized.OrderedDictionary ([StringComparer]::Ordinal)
+    foreach ($row in @(Get-KsLocalRows)) {
+        if (-not $row -or -not (Test-KsName $row.Name) -or (Test-KsInternal $row.Name)) { continue }
+        $it = $null
+        if ($fake -cnotcontains $row.Name) { $it = Read-KsLocal $row.Name -WithPassword }
+        if ($it -and $null -ne $it.Password) { $local[$row.Name] = $it }
+        elseif ($null -ne $Unreadable) { $Unreadable.Add([string]$row.Name) }
+    }
+    return , $local
+}
+
+# 읽지 못한 항목 줄
+function Get-KsUnreadableLine($Names) { return "실패: 자격 증명 관리자에서 값을 읽지 못해 동기화하지 않은 항목: $($Names -join ', ') (자격 증명 관리자 확인 뒤 다시 동기화하십시오)" }
+
+# 자격 증명 관리자 keyring/ 항목과 Bitwarden(keyring 폴더 + 고른 다른 폴더)을 맞춘다(macOS bw.js bwSync 와 같은 규칙).
 #   keyring 폴더는 양방향(한쪽만 바뀌면 그쪽, 양쪽이 다르면 최근 수정 우선, 삭제는 다른 쪽이 그대로일 때만),
 #   다른 폴더는 Bitwarden -> 자격 증명 관리자 읽기 전용 사본. 기준 상태는 bitwarden\base.json(항목 ID · 수정 시각 · 값 해시)
+#   받아 쓴 항목은 원래 수정 시각 기록부(Book, folder.ps1)에 (쓴 직후 수정 시각, Bitwarden 수정 시각)으로 남기고, 충돌 비교에는 자격 증명 관리자 값의
+#   원래 수정 시각(기록부로 구함, Get-KsEffectiveOrig)을 쓴다. 폴더에서 받은 값이 동기화가 쓴 시각이 아니라 실제로 고친 시각으로 비교되게 하기 위함이다.
+#   읽기 전용 사본은 기록부에 ro 를 붙인다. 자격 증명 관리자에서 그 항목이 없어질 때까지 남아 폴더 파일로 내보내지 않게 한다(Get-KsReadOnlyNames)
+#   목록에는 있지만 값을 읽지 못한 항목(Unreadable)은 받지도 올리지도 지우지도 않는다(Bitwarden 휴지통으로 옮기지 않음). 기준은 그대로 둔다.
+#   기록부에 ro 가 붙은 항목(읽기 전용 사본)은 keyring 폴더에 올리지 않는다(폴더 선택을 뺀 뒤 사본이 남았거나 base.json 을 잃었을 때 개인 금고로 새지 않게).
+#   Book: 기록부(고침. 파일 저장은 부른 쪽 Invoke-KsSync). Local: 같은 실행의 자격 증명 관리자 항목 맵(Get-KsLocalItems). 주면 다시 읽지 않고 받기 · 지우기 결과를 반영한다.
+#   Unreadable: Local 과 함께 읽은 이름(줄은 부른 쪽이 냄). Local 을 주지 않으면 여기서 읽고, 읽지 못한 항목이 있으면 실패 줄을 내고 실패로 센다
 #   결과 줄. 실패한 항목이 있으면 결과 줄을 담아 종료 코드 1 로 throw
-function Invoke-KsBwSync {
+function Invoke-KsBwSync($Book, $Local, $Unreadable) {
+    if ($null -eq $Book) { $Book = New-Object Collections.Specialized.OrderedDictionary ([StringComparer]::Ordinal) }
     $s = New-KsBwSession
     $hk = Get-KsBwBaseKey $s.Key
     $bf = Get-KsBwBaseFile
@@ -716,20 +859,19 @@ function Invoke-KsBwSync {
             }
         } catch { $baseItems = @{} }
     }
-    $local = @{}
-    foreach ($row in @(Get-KsLocalRows)) {
-        if (-not $row -or -not (Test-KsName $row.Name) -or (Test-KsInternal $row.Name)) { continue }
-        $it = Read-KsLocal $row.Name -WithPassword
-        if ($it) { $local[$row.Name] = $it }
-    }
+    $local = $Local
+    $held = New-Object 'Collections.Generic.List[string]'
+    $noted = $null -ne $local
+    if ($null -ne $Unreadable) { foreach ($n in $Unreadable) { $held.Add([string]$n) } }
+    if ($null -eq $local) { $local = Get-KsLocalItems $held }
     $remote = @{}
     foreach ($n in @($s.Items.Keys)) {
         $it = $s.Items[$n]
         $c = $it.Cipher
         $k = $it.Key
         $remote[$n] = [pscustomobject]@{
-            User = (ConvertFrom-KsEncString $c.username $k); Password = (ConvertFrom-KsEncString $c.password $k); Site = (ConvertFrom-KsEncString $c.uri $k)
-            Memo = (ConvertFrom-KsEncString $c.notes $k); Rev = (ConvertTo-KsRevText $c.revisionDate); Id = [string]$c.id; Primary = [bool]$it.Primary; Folder = $it.Folder
+            User = (ConvertFrom-KsEncString $c.username $k); Password = (Get-KsBwCipherPassword $c $k); Site = (ConvertFrom-KsEncString $c.uri $k)
+            Memo = (Get-KsBwCipherMemo $c $k); Rev = (ConvertTo-KsRevText $c.revisionDate); Id = [string]$c.id; Primary = [bool]$it.Primary; Folder = $it.Folder
         }
     }
     $next = @{}
@@ -739,13 +881,16 @@ function Invoke-KsBwSync {
     $pull = {
         param($n, $R, $why)
         $ok = $false
+        $chk = $null
         try {
             Write-KsLocal $n $R.User $R.Password $R.Site $R.Memo
             $chk = Read-KsLocal $n -WithPassword
             $ok = [bool]$chk -and ([string]$chk.Password -ceq [string]$R.Password)
-            if ($chk) { $chk.Password = $null }
         } catch { $ok = $false }
         if ($ok) {
+            # 기록부: 쓴 직후 수정 시각과 Bitwarden 수정 시각(밀리초 ISO). 읽기 전용 표시는 지우지 않는다
+            $Book[$n] = New-KsLedgerEntry ([string]$chk.Modified) (ConvertTo-KsIsoMs $R.Rev) ((-not $R.Primary) -or (Test-KsLedgerRo $Book $n))
+            $local[$n] = $chk
             $e = @{ Id = $R.Id; Rev = $R.Rev; H = (Get-KsBwValueHash $hk $R) }
             if (-not $R.Primary) { $e.Ro = $true }
             $next[$n] = $e
@@ -759,12 +904,23 @@ function Invoke-KsBwSync {
     }
     $push = {
         param($n, $L, $why)
+        if (Test-KsLedgerRo $Book $n) {
+            $out.Add("읽기 전용 사본이라 Bitwarden $($s.Conf.Folder) 폴더에 올리지 않았습니다: $n (필요 없으면 자격 증명 관리자에서 지우십시오)")
+            if ($baseItems.ContainsKey($n)) { $next[$n] = $baseItems[$n] }
+            return
+        }
         try {
             [void](Write-KsBwItem $s $n $L.User $L.Password $L.Site $L.Memo)
             $pushed.Add($n)
             $count.Up++
             if ($why) { $out.Add($why) }
         } catch {
+            if ($_.Exception.Data -and $_.Exception.Data.Contains('KsLimit')) {
+                # 값을 줄이기 전에는 다시 해도 같으므로 실패로 세지 않고 알리기만 한다
+                $out.Add("Bitwarden 한도를 넘어 올리지 않았습니다: $n ($($_.Exception.Message)). 자격 증명 관리자 · 동기화 폴더에는 그대로 있습니다")
+                if ($baseItems.ContainsKey($n)) { $next[$n] = $baseItems[$n] }
+                return
+            }
             $count.Fail++
             $out.Add("실패: $n Bitwarden 에 올리지 못했습니다 ($($_.Exception.Message))")
             if ($baseItems.ContainsKey($n)) { $next[$n] = $baseItems[$n] }
@@ -772,11 +928,20 @@ function Invoke-KsBwSync {
     }
     if ($s.Skipped) { $out.Add("Bitwarden $($s.Conf.Folder) 폴더에서 이름 규칙(keyring/ 뒤 영문 대문자 · 숫자 · _)에 맞지 않아 뺀 항목 $($s.Skipped)개") }
     if ($s.Dup.Count) { $out.Add("Bitwarden $($s.Conf.Folder) 폴더에 같은 이름이 여럿이라 동기화하지 않은 항목: $($s.Dup -join ', ') (Bitwarden 앱에서 하나만 남기십시오)") }
+    if ($held.Count -and -not $noted) {
+        $out.Add((Get-KsUnreadableLine $held))
+        $count.Fail++
+    }
     $names = @(@($local.Keys) + @($remote.Keys) + @($baseItems.Keys) | Sort-Object -Unique)
     foreach ($n in $names) {
         $L = $local[$n]
         $R = $remote[$n]
         $B = $baseItems[$n]
+        if ($held -ccontains $n) {
+            # 값을 읽지 못한 항목: 받지도 올리지도 지우지도 않는다
+            if ($B) { $next[$n] = $B }
+            continue
+        }
         if ($s.Dup -ccontains $n) {
             # 어느 항목과 맞출지 정할 수 없으므로 양쪽 모두 그대로 둔다
             if ($B) { $next[$n] = $B }
@@ -793,12 +958,19 @@ function Invoke-KsBwSync {
                 & $pull $n $R $why
             } else {
                 $next[$n] = @{ Id = $R.Id; Rev = $R.Rev; H = $hR; Ro = $true }
+                # 이 판 전에 받아 둔 사본도 기록부에 ro 를 붙인다
+                Set-KsLedgerRo $Book $n ([string]$L.Modified)
             }
             continue
         }
         if ($B -and $B.Ro -and -not $R) {
             # 읽기 전용 폴더에서 빠졌거나 폴더 선택에서 뺐다
-            if ($L) { [void](Remove-KsLocal $n); $count.DelLocal++ }
+            if ($L) {
+                [void](Remove-KsLocal $n)
+                # 지우지 못했으면 ro 표시를 남겨 폴더 파일로 내보내지 않는다
+                if (-not (Read-KsLocal $n)) { $Book.Remove($n); $local.Remove($n) }
+                $count.DelLocal++
+            }
             continue
         }
         if ($L -and $R) {
@@ -811,7 +983,7 @@ function Invoke-KsBwSync {
                 # 기준과 같은 수정 시각인데 서버 값이 기준 해시와 다르다: 전에 올린 수정이 서버에 반영되지 않은 것이므로 자격 증명 관리자 값을 다시 올린다
                 & $push $n $L "Bitwarden 에 반영되지 않았던 수정을 다시 올렸습니다: $n"
             }
-            elseif ((Get-KsUtcTime $L.Modified) -ge (Get-KsUtcTime $R.Rev)) {
+            elseif ((Get-KsUtcTime (Get-KsEffectiveOrig @{ mtime = [string]$L.Modified } $Book[$n])) -ge (Get-KsUtcTime $R.Rev)) {
                 $count.Conflict++
                 & $push $n $L "충돌: $n 양쪽에서 바뀌어 최근 수정(자격 증명 관리자)을 남겼습니다. Bitwarden 값은 암호 기록에 남습니다"
             } else {
@@ -820,7 +992,11 @@ function Invoke-KsBwSync {
             }
         } elseif ($L) {
             if (-not $B) { & $push $n $L '' }
-            elseif ($hL -ceq $B.H) { [void](Remove-KsLocal $n); $count.DelLocal++ }
+            elseif ($hL -ceq $B.H) {
+                [void](Remove-KsLocal $n)
+                if (-not (Read-KsLocal $n)) { $Book.Remove($n); $local.Remove($n) }
+                $count.DelLocal++
+            }
             else { & $push $n $L "Bitwarden 에서 지워졌지만 자격 증명 관리자에서 바뀐 항목이라 다시 올렸습니다: $n" }
         } elseif ($R) {
             if (-not $B) { & $pull $n $R '' }
@@ -848,8 +1024,8 @@ function Invoke-KsBwSync {
             $k2 = $it.Key
             $hL2 = Get-KsBwValueHash $hk $local[$n]
             $hR2 = Get-KsBwValueHash $hk ([pscustomobject]@{
-                User = (ConvertFrom-KsEncString $c2.username $k2); Password = (ConvertFrom-KsEncString $c2.password $k2)
-                Site = (ConvertFrom-KsEncString $c2.uri $k2); Memo = (ConvertFrom-KsEncString $c2.notes $k2)
+                User = (ConvertFrom-KsEncString $c2.username $k2); Password = (Get-KsBwCipherPassword $c2 $k2)
+                Site = (ConvertFrom-KsEncString $c2.uri $k2); Memo = (Get-KsBwCipherMemo $c2 $k2)
             })
             if ($hR2 -ceq $hL2) {
                 $next[$n] = @{ Id = [string]$c2.id; Rev = (ConvertTo-KsRevText $c2.revisionDate); H = $hL2 }
@@ -873,6 +1049,8 @@ function Invoke-KsBwSync {
     [void](New-Item -ItemType Directory -Force -Path (Split-Path $bf))
     [IO.File]::WriteAllText("$bf.tmp", ($doc | ConvertTo-Json -Depth 5 -Compress), (New-Object Text.UTF8Encoding($false)))
     Move-Item -LiteralPath "$bf.tmp" -Destination $bf -Force
+    # 어디에도 없는 이름은 기록부에서 뺀다(읽지 못한 항목은 남김)
+    foreach ($n in @($Book.get_Keys())) { if (-not $local.Contains($n) -and -not $next.ContainsKey($n) -and $held -cnotcontains $n) { $Book.Remove($n) } }
     $out.Insert(0, "동기화했습니다: 올림 $($count.Up), 받음 $($count.Down), 자격 증명 관리자에서 지움 $($count.DelLocal), Bitwarden 휴지통 $($count.DelRemote), 충돌 $($count.Conflict), 실패 $($count.Fail) (항목 $($next.Count)개)")
     if ($count.Fail) { throw (New-KsBwError ($out -join "`n") 1) }
     foreach ($l in $out) { $l }
@@ -994,103 +1172,488 @@ function Show-KsBwFolders {
     return Set-KsBwFolders $ch $picked
 }
 
-# 셋업 창(Windows Forms): 서버 주소 · API 키 · 마스터 암호로 잠금을 푼다. 값은 이 프로세스 안에서만 쓴다. 결과 한 줄, 취소하면 $null
-function Show-KsBwSetup {
+# ── 셋업 창(키링 동기화: Bitwarden 탭 · 폴더 탭) ─────────────
+# 판정(처음 탭 · 상태 줄 · 보이는 칸과 버튼 · 저장 · 칸 오류 · 해지)은 Windows Forms 형식을 쓰지 않는 함수에 두고(Invoke-KsSyncSetup 등, 리눅스 컨테이너에서 시험),
+#   창(Show-KsSyncSetupForm) · 확인 창은 그 함수를 부르는 얇은 층으로 둔다.
+# [저장]은 지금 탭만 처리한다(한쪽이 실패했을 때 결과 설명이 복잡해지지 않게 두 탭을 한 번에 저장하지 않음).
+# 값은 이 프로세스 안에서만 쓰고 출력하지 않는다(API 키 · 폴더 키는 자격 증명 관리자, 마스터 암호 · 동기화 암호는 버림)
+
+# 탭별 칸(창의 줄 순서)과 칸 이름
+$script:KsSetupFields = @{ bitwarden = @('server', 'id', 'secret', 'pw'); folder = @('path', 'name', 'pass', 'confirm') }
+$script:KsSetupLabels = @{ server = '서버 주소'; id = 'client_id'; secret = 'client_secret'; pw = '마스터 암호'; path = '폴더'; name = '기기 이름'; pass = '동기화 암호'; confirm = '암호 확인' }
+# 가리는 칸(값을 다듬지 않고 '보기' 로 평문 보기 전환)
+$script:KsSetupSecret = @('secret', 'pw', 'pass', 'confirm')
+
+# 칸이 정해진 셋업 오류(셋업 창이 그 칸 이름을 빨갛게 표시). 종료 코드 1
+function New-KsSetupError([string]$Message, [string]$Field) {
+    $e = New-KsBwError $Message 1
+    if ($Field) { $e.Data['KsField'] = $Field }
+    return $e
+}
+
+# 오류의 칸(폴더 오류 · 셋업 오류의 KsField). 없으면 ''
+function Get-KsErrorField($ErrorRecord) {
+    $ex = $ErrorRecord
+    if ($ErrorRecord -is [Management.Automation.ErrorRecord]) { $ex = $ErrorRecord.Exception }
+    while ($ex) {
+        if ($ex.Data -and $ex.Data.Contains('KsField')) { return [string]$ex.Data['KsField'] }
+        $ex = $ex.InnerException
+    }
+    return ''
+}
+
+# 웹 금고의 API 키 화면 주소(macOS bw.js apiKeyPage 와 같음). bitwarden.com · bitwarden.eu 는 vault 주소, 자체 서버는 그 주소
+function Get-KsApiKeyPage([string]$Server) {
+    $s = "$Server".Trim().TrimEnd('/')
+    if ($s -match '^https://(?:vault\.)?bitwarden\.(com|eu)$') { $s = "https://vault.bitwarden.$($Matches[1])" }
+    if (-not $s) { $s = 'https://vault.bitwarden.com' }
+    return "$s/#/settings/security/security-keys"
+}
+
+# Bitwarden 탭 상태 줄: 마지막 동기화 시각(bitwarden\base.json 의 synced). 연결됐지만 기록이 없으면 "연결됨"
+function Get-KsBwStatusText([bool]$On) {
+    if (-not $On) { return '연결 안 됨' }
+    $b = Read-KsJsonFile (Get-KsBwBaseFile)
+    if ((Test-KsHas $b 'synced') -and $b['synced'] -is [string]) {
+        $t = Format-KsShortTime $b['synced']
+        if ($t -ne '-') { return "$t 동기화" }
+    }
+    return '연결됨'
+}
+
+# 셋업 창의 처음 상태. 처음 열 탭은 폴더만 연결된 PC 는 폴더, 그 밖에는 Bitwarden(서버 접속은 확인하지 않음).
+#   @{ Tab; Bitwarden = @{ Connected; HasSecret; Status; Values = @{ server; id; secret; pw } }; Folder = @{ Connected; Status; Confirm(암호 확인 칸 표시); Values = @{ path; name; pass; confirm } } }
+function Get-KsSyncState {
+    $c = Read-KsBwConfigFile
+    $api = Read-KsCred $script:KsBwApiItem
+    $bwOn = [bool]($api -or (Read-KsCred $script:KsBwKeyItem) -or (Test-Path -LiteralPath (Get-KsBwVaultFile)))
+    $server = 'https://vault.bitwarden.com'
+    if ($c.bitwarden -and $c.bitwarden.server) { $server = [string]$c.bitwarden.server }
+    $id = ''
+    if ($api) { $id = [string]$api.User }
+    $f = Get-KsFolderConf
+    $folderOn = [bool]$f.Path
+    $st = $null
+    if ($folderOn) { try { $st = Get-KsFolderState } catch { $st = $null } }
+    $path = $f.Path
+    if (-not $path) { $path = Get-KsFolderDefault }
+    $name = $f.Name
+    if (-not $name) { $name = Get-KsHostName }
+    $tab = 'bitwarden'
+    if ($folderOn -and -not $bwOn) { $tab = 'folder' }
+    return @{
+        Tab = $tab
+        Bitwarden = @{ Connected = $bwOn; HasSecret = [bool]($api -and $api.Password); Status = (Get-KsBwStatusText $bwOn)
+            Values = @{ server = $server; id = $id; secret = ''; pw = '' } }
+        Folder = @{ Connected = $folderOn; Status = (Get-KsFolderStatusText); Confirm = ((-not $st) -and (Test-KsFolderNeedsConfirm $path))
+            Values = @{ path = $path; name = $name; pass = ''; confirm = '' } }
+    }
+}
+
+# 탭 하나의 모습(창과 시험이 같이 씀). Err = @{ Text; Field; Tab }(직전 [저장]의 실패), Values = 지금 칸 값(커서 칸 판정용).
+#   @{ Fields(보이는 칸, 줄 순서); Buttons(보이는 버튼, 왼쪽부터); Status; Error(실패 사유. 실패한 탭에서만); ErrorField(빨간 칸); Focus(커서 칸) }
+#   커서 칸: 실패한 칸, 없으면 처음 빈 칸, 없으면 마지막 칸(암호)
+function Get-KsSetupView($State, [string]$Tab, $Err, [bool]$ConfirmShown, $Values) {
+    $fields = @($script:KsSetupFields[$Tab] | Where-Object { $_ -ne 'confirm' -or $ConfirmShown })
+    $part = $State.Bitwarden
+    $buttons = @('API 키 링크')
+    if ($Tab -eq 'folder') { $part = $State.Folder; $buttons = @('선택...') }
+    if ($part.Connected) { $buttons += '해지' }
+    $buttons += '닫기', '저장'
+    $text = ''
+    $errField = ''
+    if ($Err -and $Err.Text -and $Err.Tab -eq $Tab) {
+        $text = $Err.Text
+        if ($fields -contains $Err.Field) { $errField = $Err.Field }
+    }
+    $focus = $errField
+    if (-not $focus) { $focus = $fields | Where-Object { -not [string]$Values[$_] } | Select-Object -First 1 }
+    if (-not $focus) { $focus = $fields[-1] }
+    return @{ Fields = $fields; Buttons = $buttons; Status = [string]$part.Status; Error = $text; ErrorField = $errField; Focus = [string]$focus }
+}
+
+# 창의 칸 글자(@{ 칸: 글자 })를 저장할 값으로: 가리지 않는 칸과 client_secret 은 앞뒤 공백을 빼고, 숨은 암호 확인 칸은 비운다.
+#   @{ bitwarden = @{ server; id; secret; pw }; folder = @{ path; name; pass; confirm } }
+function Get-KsSetupValues($Texts, [bool]$ConfirmShown) {
+    $v = @{}
+    foreach ($k in @($script:KsSetupLabels.Keys)) {
+        $t = [string]$Texts[$k]
+        if ($k -eq 'secret' -or $script:KsSetupSecret -notcontains $k) { $t = $t.Trim() }
+        $v[$k] = $t
+    }
+    if (-not $ConfirmShown) { $v['confirm'] = '' }
+    return @{
+        bitwarden = @{ server = $v['server']; id = $v['id']; secret = $v['secret']; pw = $v['pw'] }
+        folder = @{ path = $v['path']; name = $v['name']; pass = $v['pass']; confirm = $v['confirm'] }
+    }
+}
+
+# 연결 직후 첫 동기화. sync.ps1 이 잠금 · last-sync.log 를 맡는다(같은 프로세스에서 실행). @{ Lines; Code }
+function Invoke-KsFirstSync {
+    $global:LASTEXITCODE = 0
+    $out = @(& (Join-Path $PSScriptRoot 'sync.ps1') 2>&1 | ForEach-Object { "$_" })
+    $code = [int]$LASTEXITCODE
+    # 부른 스크립트(kc.ps1 setup · save.ps1)의 종료 코드는 바꾸지 않는다(실패는 결과 줄로 알림)
+    $global:LASTEXITCODE = 0
+    return @{ Lines = $out; Code = $code }
+}
+
+# 폴더 탭 [저장]. 폴더에 키링 파일이 없는데 암호 확인 칸이 숨어 있으면(경로를 직접 입력한 경우) 칸을 보이고(State.Folder.Confirm) 칸 오류로 창을 유지한다.
+#   연결돼 있고 동기화 암호를 비웠으면 경로 · 기기 이름만 바꾼다(Update-KsFolder). 연결 · 변경 뒤 첫 동기화를 하고 연결 줄과 동기화 결과 줄을 모두 돌려준다(동기화가 실패해도 보이게).
+#   기기 이름을 바꿨으면 폴더에 남은 예전 이름의 이 PC 파일을 지운다(Remove-KsFolderOldFile). 결과 줄(줄바꿈으로 이음)
+function Save-KsSyncFolder($State) {
+    $v = $State.Folder.Values
+    $st = $null
+    try { $st = Get-KsFolderState } catch { $st = $null }
+    $oldName = (Get-KsFolderConf).Name
+    $lines = New-Object Collections.Generic.List[string]
+    if ($st -and -not $v.pass) {
+        foreach ($l in @(Update-KsFolder $st @{ path = $v.path; name = $v.name })) { $lines.Add($l) }
+    } else {
+        if (-not $State.Folder.Confirm -and (Test-KsFolderNeedsConfirm $v.path)) {
+            $State.Folder.Confirm = $true
+            throw (New-KsSetupError '폴더에 키링 파일이 없습니다. 암호 확인을 입력하십시오.' 'confirm')
+        }
+        $o = @{ path = $v.path; name = $v.name; pass = $v.pass }
+        if ($State.Folder.Confirm) { $o['confirm'] = $v.confirm }
+        try { foreach ($l in @(Connect-KsFolder $o)) { $lines.Add($l) } } finally { $o = $null }
+    }
+    $s = Invoke-KsFirstSync
+    foreach ($l in $s.Lines) { if ($l) { $lines.Add($l) } }
+    if ($s.Code -ne 0) { $lines.Add("첫 동기화 종료 코드: $($s.Code)") }
+    foreach ($l in @(Remove-KsFolderOldFile $oldName)) { $lines.Add($l) }
+    return ($lines -join "`n")
+}
+
+# Bitwarden 탭 [저장]: API 키를 자격 증명 관리자에 두고 잠금을 푼 뒤 동기화할 폴더를 고른다(ChooseFolders: 결과 한 줄).
+#   연결돼 있고 마스터 암호를 비웠으면 서버 주소 · client_id 가 그대로이고 사용자 키가 있을 때만 client_secret 을 갱신한다.
+#   그 밖에는 아무것도 쓰기 전에 마스터 암호 칸 오류를 낸다(잠금을 다시 풀어야 함). 결과 줄
+function Save-KsSyncBitwarden($State, [scriptblock]$ChooseFolders) {
+    $v = $State.Bitwarden.Values
+    $api0 = Read-KsCred $script:KsBwApiItem
+    try { [void](Get-KsBwUrls $v.server) } catch { throw (New-KsSetupError $_.Exception.Message 'server') }
+    if ($v.id -notmatch '^user\.[\w-]+$') { throw (New-KsSetupError 'client_id 는 user. 으로 시작합니다' 'id') }
+    $secret = $v.secret
+    if (-not $secret -and $api0 -and $api0.User -ceq $v.id) { $secret = $api0.Password }
+    if (-not $secret) { throw (New-KsSetupError 'client_secret 을 입력하십시오' 'secret') }
+    $server = $v.server.Trim().TrimEnd('/')
+    if (-not $v.pw) {
+        $c = Read-KsBwConfigFile
+        $server0 = ''
+        if ($c.bitwarden -and $c.bitwarden.server) { $server0 = [string]$c.bitwarden.server }
+        if (-not ($api0 -and $api0.User -ceq $v.id -and $server0 -ceq $server -and (Read-KsCred $script:KsBwKeyItem))) {
+            throw (New-KsSetupError '마스터 암호를 입력하십시오' 'pw')
+        }
+        if ($secret -ceq $api0.Password) { return 'Bitwarden 설정은 그대로입니다.' }
+        Write-KsCred $script:KsBwApiItem $v.id $secret 'agent-keyring 내부 항목: Bitwarden API 키'
+        # API 키가 바뀌었으므로 저장해 둔 접근 토큰은 버린다
+        Remove-KsCred $script:KsBwTokenItem
+        $script:KsBwToken = $null
+        return 'Bitwarden client_secret 을 바꿨습니다.'
+    }
+    Save-KsBwSetup $server $v.id $secret
+    try {
+        $res = Invoke-KsBwUnlock $v.pw
+    } catch {
+        # 마스터 암호 틀림(종료 코드 5)은 마스터 암호 칸
+        if ((Get-KsErrorCode $_) -eq 5) { $_.Exception.Data['KsField'] = 'pw' }
+        throw
+    }
+    # 잠금 해제에 이어 동기화할 폴더를 고른다(다른 폴더가 있을 때만 창이 뜬다)
+    $folders = ''
+    try { $folders = (@(& $ChooseFolders) -join "`n") } catch { $folders = "폴더 선택을 건너뛰었습니다 ($($_.Exception.Message))" }
+    return "$res`n$folders"
+}
+
+# 해지 확인 창의 글(창과 시험이 같이 씀). Check = 폴더 탭 체크 상자 제목, CheckDefault = 체크 상자 처음 상태
+function Get-KsDisconnectPrompt([string]$Tab) {
+    if ($Tab -eq 'folder') {
+        return @{ Title = '폴더 동기화 해지'; Text = "폴더 동기화를 해지할까요?`n이 PC 의 폴더 키 · 병합 기준 · 설정의 폴더 경로를 지웁니다. 자격 증명 관리자의 항목과 폴더 안의 다른 기기 파일은 그대로 남습니다."
+            Check = '이 PC 파일도 폴더에서 지우기'; CheckDefault = $false }
+    }
+    return @{ Title = 'Bitwarden 연결 해지'; Text = "Bitwarden 연결을 해지할까요?`n이 기기의 API 키 · 사용자 키 · 로컬 사본을 지웁니다. Bitwarden 금고의 항목은 그대로 남습니다.`n해지하면 다시 셋업할 때까지 키링으로 항목을 읽을 수 없습니다." }
+}
+
+# 셋업 창의 흐름(macOS bw.js cmdSetup 과 같음). 창 · 확인 창 · 폴더 선택 창은 스크립트 블록으로 받는다(Show-KsSyncSetup 은 Windows Forms, 시험은 가짜).
+#   Ask: param($State, $Err) -> @{ Tab; Action = save | cancel | disconnect; Values(Get-KsSetupValues 모양); ConfirmShown }
+#   ConfirmFolder: -> $null(취소) | @{ RemoveFile }, ConfirmBitwarden: -> $true | $false, ChooseFolders: -> 결과 한 줄
+#   [저장]이 실패하면 이유를 창에 보여 주고(칸이 정해진 실패는 그 칸) 다시 받는다. 다시 받을 암호 칸은 비운다(마스터 암호는 늘, 동기화 암호 · 암호 확인은 그 칸이 틀렸을 때).
+#   확인 창에서 취소하면 셋업 창으로 돌아온다. 결과 줄, 닫으면 $null
+function Invoke-KsSyncSetup([scriptblock]$Ask, [scriptblock]$ConfirmFolder, [scriptblock]$ConfirmBitwarden, [scriptblock]$ChooseFolders) {
+    $state = Get-KsSyncState
+    $err = @{ Text = ''; Field = ''; Tab = '' }
+    while ($true) {
+        # 창 코드가 실수로 파이프라인에 낸 값이 섞여도 마지막 값(결과)만 쓴다
+        $r = @(& $Ask $state $err)[-1]
+        $state.Tab = $r.Tab
+        $state.Bitwarden.Values = $r.Values.bitwarden
+        $state.Folder.Values = $r.Values.folder
+        $state.Folder.Confirm = [bool]$r.ConfirmShown
+        $err = @{ Text = ''; Field = ''; Tab = '' }
+        if ($r.Action -eq 'cancel') { return $null }
+        if ($r.Action -eq 'disconnect') {
+            if ($r.Tab -eq 'folder') {
+                $c = @(& $ConfirmFolder)[-1]
+                if ($c) { return ((Disconnect-KsFolder -RemoveFile:([bool]$c.RemoveFile)) -join "`n") }
+            } elseif ([bool](@(& $ConfirmBitwarden)[-1])) {
+                return ((Invoke-KsBwDisconnect) -join "`n")
+            }
+            continue
+        }
+        try {
+            if ($r.Tab -eq 'folder') { return (Save-KsSyncFolder $state) }
+            return (Save-KsSyncBitwarden $state $ChooseFolders)
+        } catch {
+            $err = @{ Text = (Get-KsInnerMessage $_); Field = (Get-KsErrorField $_); Tab = $r.Tab }
+            if ($r.Tab -eq 'bitwarden') { $state.Bitwarden.Values.pw = '' }
+            elseif ($err.Field -eq 'pass') { $state.Folder.Values.pass = ''; $state.Folder.Values.confirm = '' }
+            elseif ($err.Field -eq 'confirm') { $state.Folder.Values.confirm = '' }
+        }
+    }
+}
+
+# ── 셋업 창 화면(Windows Forms) ─────────────────────────────
+
+# 칸 한 줄(이름 · 입력 칸, 가리는 칸은 오른쪽 '보기')을 Page 의 Y 위치에 둔다. Ui.Labels · Inputs · Rows 에 넣는다
+function Add-KsSetupRow($Ui, $Page, [string]$Key, [int]$Y, [int]$Width) {
+    $l = New-Object System.Windows.Forms.Label
+    $l.Text = $script:KsSetupLabels[$Key]
+    $l.SetBounds(8, $Y + 3, 100, 20)
+    $t = New-Object System.Windows.Forms.TextBox
+    $t.SetBounds(112, $Y, $Width, 22)
+    $Page.Controls.Add($l)
+    $Page.Controls.Add($t)
+    $row = @($l, $t)
+    if ($script:KsSetupSecret -contains $Key) {
+        $t.UseSystemPasswordChar = $true
+        $cb = New-Object System.Windows.Forms.CheckBox
+        $cb.Text = '보기'
+        $cb.Tag = $t
+        $cb.SetBounds(404, $Y, 56, 22)
+        $cb.Add_CheckedChanged({ param($s, $e) $s.Tag.UseSystemPasswordChar = -not $s.Checked })
+        $Page.Controls.Add($cb)
+        $row += $cb
+    }
+    $Ui.Labels[$Key] = $l
+    $Ui.Inputs[$Key] = $t
+    $Ui.Rows[$Key] = $row
+}
+
+# 암호 확인 칸을 보이거나 숨긴다. 숨기면 값을 비운다
+function Set-KsSetupConfirm($Ui, [bool]$Show) {
+    $Ui.ConfirmShown = $Show
+    foreach ($c in $Ui.Rows['confirm']) { $c.Visible = $Show }
+    if (-not $Show) { $Ui.Inputs['confirm'].Text = '' }
+}
+
+# 지금 칸 글자 @{ 칸: 글자 }
+function Get-KsSetupTexts($Ui) {
+    $texts = @{}
+    foreach ($k in @($Ui.Inputs.Keys)) { $texts[$k] = $Ui.Inputs[$k].Text }
+    return $texts
+}
+
+# 탭 전환: 해지 버튼(지금 탭이 연결된 경우만)을 맞추고 커서를 둔다(Get-KsSetupView)
+function Update-KsSetupTab($Ui) {
+    $Ui.Tab = 'bitwarden'
+    if ($Ui.Tabs.SelectedIndex -eq 1) { $Ui.Tab = 'folder' }
+    $view = Get-KsSetupView $Ui.State $Ui.Tab $Ui.Err $Ui.ConfirmShown (Get-KsSetupTexts $Ui)
+    $Ui.Off.Visible = $view.Buttons -contains '해지'
+    $Ui.Form.ActiveControl = $Ui.Inputs[$view.Focus]
+}
+
+# 셋업 창(키링 동기화)을 한 번 띄운다. 위쪽 TabControl(Bitwarden · 폴더)의 탭마다 실패 사유(그 탭이 실패했을 때) · 칸 · 상태 줄을 두고,
+#   아래 버튼 줄은 왼쪽 해지(지금 탭이 연결된 경우만), 오른쪽 닫기 · 저장(Enter 는 저장, Esc 는 닫기). 창 안에 안내 글은 두지 않는다.
+#   Bitwarden 탭 위쪽 링크는 서버 주소 칸에 맞는 웹 금고의 API 키 화면을 연다. 폴더 칸 옆 선택... 은 FolderBrowserDialog 를 열고, 고른 뒤 암호 확인 칸 표시를 다시 판정한다.
+#   Invoke-KsSyncSetup 의 Ask. 결과 @{ Tab; Action; Values; ConfirmShown }
+function Show-KsSyncSetupForm($State, $Err) {
     Add-Type -AssemblyName System.Windows.Forms
     Add-Type -AssemblyName System.Drawing
     [System.Windows.Forms.Application]::EnableVisualStyles()
-    $c = Read-KsBwConfigFile
-    $api = Read-KsCred $script:KsBwApiItem
-    $server = 'https://vault.bitwarden.com'
-    if ($c.bitwarden -and $c.bitwarden.server) { $server = [string]$c.bitwarden.server }
-    $clientId = ''
-    if ($api) { $clientId = $api.User }
-    $info = "API 키: Bitwarden 웹 금고 > 설정 > 보안 > 키 > API 키 보기.`n항목은 금고의 keyring 폴더에서만 읽습니다. 마스터 암호는 저장하지 않습니다."
-    while ($true) {
-        $form = New-Object System.Windows.Forms.Form
-        $form.Text = 'agent-keyring - Bitwarden 저장소'
-        $form.StartPosition = 'CenterScreen'
-        $form.FormBorderStyle = 'FixedDialog'
-        $form.MaximizeBox = $false
-        $form.MinimizeBox = $false
-        $form.TopMost = $true
-        $form.ClientSize = New-Object System.Drawing.Size(460, 250)
-        $label = New-Object System.Windows.Forms.Label
-        $label.Text = $info
-        $label.SetBounds(12, 10, 436, 48)
-        $form.Controls.Add($label)
-        $fields = @()
-        $defs = @(@('서버 주소', $server, $false), @('client_id', $clientId, $false), @('client_secret', '', $true), @('마스터 암호', '', $true))
-        for ($i = 0; $i -lt $defs.Count; $i++) {
-            $l = New-Object System.Windows.Forms.Label
-            $l.Text = $defs[$i][0]
-            $l.SetBounds(12, 66 + 32 * $i, 110, 22)
-            $t = New-Object System.Windows.Forms.TextBox
-            $t.Text = $defs[$i][1]
-            $t.UseSystemPasswordChar = $defs[$i][2]
-            if ($defs[$i][2]) {
-                # 암호 칸: 오른쪽 '보기' 로 평문 보기 전환
-                $t.SetBounds(126, 63 + 32 * $i, 262, 22)
-                $cb = New-Object System.Windows.Forms.CheckBox
-                $cb.Text = '보기'
-                $cb.Tag = $t
-                $cb.SetBounds(396, 63 + 32 * $i, 56, 22)
-                $cb.Add_CheckedChanged({ param($s, $e) $s.Tag.UseSystemPasswordChar = -not $s.Checked })
-                $form.Controls.Add($cb)
-            } else {
-                $t.SetBounds(126, 63 + 32 * $i, 322, 22)
+    $ui = @{ State = $State; Err = $Err; Labels = @{}; Inputs = @{}; Rows = @{}; ConfirmShown = [bool]$State.Folder.Confirm; Tab = $State.Tab }
+    $form = New-Object System.Windows.Forms.Form
+    $form.Text = '키링 동기화'
+    $form.StartPosition = 'CenterScreen'
+    $form.FormBorderStyle = 'FixedDialog'
+    $form.MaximizeBox = $false
+    $form.MinimizeBox = $false
+    $form.TopMost = $true
+    $ui.Form = $form
+    $tabs = New-Object System.Windows.Forms.TabControl
+    $ui.Tabs = $tabs
+    $pages = @{}
+    $heights = @{}
+    foreach ($tab in @('bitwarden', 'folder')) {
+        $page = New-Object System.Windows.Forms.TabPage
+        $page.Text = $(if ($tab -eq 'folder') { '폴더' } else { 'Bitwarden' })
+        $page.UseVisualStyleBackColor = $true
+        $tabs.TabPages.Add($page)
+        $pages[$tab] = $page
+        $view = Get-KsSetupView $State $tab $Err $true @{}
+        $y = 10
+        if ($view.Error) {
+            # 실패 사유: 실패한 탭 위쪽에 빨간 글자
+            $note = New-Object System.Windows.Forms.Label
+            $note.Text = $view.Error
+            $note.ForeColor = [System.Drawing.Color]::Firebrick
+            # 긴 사유(경로 · .NET 메시지)는 줄을 바꿔 다 보이게 높이를 잰다(최대 5줄 정도)
+            $size = [System.Windows.Forms.TextRenderer]::MeasureText($view.Error, $note.Font, (New-Object System.Drawing.Size(452, 1000)), [System.Windows.Forms.TextFormatFlags]::WordBreak)
+            $h = [Math]::Min([Math]::Max($size.Height + 4, 20), 80)
+            $note.SetBounds(8, $y, 452, $h)
+            $page.Controls.Add($note)
+            $y += $h + 6
+        }
+        if ($tab -eq 'bitwarden') {
+            $link = New-Object System.Windows.Forms.LinkLabel
+            $link.Text = 'Bitwarden 웹 금고에서 API 키 보기 (설정 > 보안 > 키)'
+            $link.SetBounds(108, $y, 350, 20)
+            $link.Tag = $ui
+            $link.Add_LinkClicked({ param($s, $e) try { Start-Process (Get-KsApiKeyPage $s.Tag.Inputs['server'].Text) } catch { } })
+            $page.Controls.Add($link)
+            $y += 26
+            foreach ($k in $script:KsSetupFields[$tab]) {
+                $w = 346
+                if ($script:KsSetupSecret -contains $k) { $w = 286 }
+                Add-KsSetupRow $ui $page $k $y $w
+                $y += 30
             }
-            $form.Controls.Add($l)
-            $form.Controls.Add($t)
-            $fields += $t
+        } else {
+            Add-KsSetupRow $ui $page 'path' $y 262
+            $pick = New-Object System.Windows.Forms.Button
+            $pick.Text = '선택...'
+            $pick.SetBounds(380, $y - 1, 80, 24)
+            $pick.Tag = $ui
+            $pick.Add_Click({
+                param($s, $e)
+                $u = $s.Tag
+                $dlg = New-Object System.Windows.Forms.FolderBrowserDialog
+                try {
+                    $dlg.ShowNewFolderButton = $true
+                    try { $p = Resolve-KsFolderInput $u.Inputs['path'].Text; if ([IO.Directory]::Exists($p)) { $dlg.SelectedPath = $p } } catch { }
+                    if ($dlg.ShowDialog($u.Form) -eq [System.Windows.Forms.DialogResult]::OK) {
+                        $u.Inputs['path'].Text = $dlg.SelectedPath
+                        Set-KsSetupConfirm $u (Test-KsFolderNeedsConfirm $dlg.SelectedPath)
+                    }
+                } catch {
+                    [void][System.Windows.Forms.MessageBox]::Show($_.Exception.Message, '키링 동기화')
+                } finally {
+                    $dlg.Dispose()
+                }
+            })
+            $page.Controls.Add($pick)
+            $y += 30
+            Add-KsSetupRow $ui $page 'name' $y 346
+            $y += 30
+            foreach ($k in @('pass', 'confirm')) {
+                Add-KsSetupRow $ui $page $k $y 286
+                $y += 30
+            }
         }
-        if ($api) { $fields[2].Text = ''; $form.Text += ' (client_secret 를 비워 두면 저장된 값 사용)' }
-        $ok = New-Object System.Windows.Forms.Button
-        $ok.Text = '저장'
-        $ok.SetBounds(262, 205, 90, 30)
-        $ok.DialogResult = 'OK'
-        $cancel = New-Object System.Windows.Forms.Button
-        $cancel.Text = '취소'
-        $cancel.SetBounds(358, 205, 90, 30)
-        $cancel.DialogResult = 'Cancel'
-        $form.Controls.Add($ok)
-        $form.Controls.Add($cancel)
-        if ($api -or (Read-KsCred $script:KsBwKeyItem) -or (Test-Path -LiteralPath (Get-KsBwVaultFile))) {
-            # 연결 해지: 확인 창을 한 번 더 띄운다
-            $dis = New-Object System.Windows.Forms.Button
-            $dis.Text = '연결 해지'
-            $dis.SetBounds(12, 205, 90, 30)
-            $dis.DialogResult = 'Abort'
-            $form.Controls.Add($dis)
-        }
-        $form.AcceptButton = $ok
-        $form.CancelButton = $cancel
-        $first = $fields | Where-Object { -not $_.Text } | Select-Object -First 1
-        if ($first) { $form.ActiveControl = $first } else { $form.ActiveControl = $fields[3] }
-        $answer = $form.ShowDialog()
-        $server = $fields[0].Text.Trim()
-        $clientId = $fields[1].Text.Trim()
-        $secret = $fields[2].Text.Trim()
-        $pw = $fields[3].Text
-        $form.Dispose()
-        if ($answer -eq 'Abort') {
-            $sure = [System.Windows.Forms.MessageBox]::Show('이 기기의 API 키 · 사용자 키 · 로컬 사본을 지웁니다. Bitwarden 금고의 항목은 그대로 남습니다.' + "`n" + '해지하면 다시 셋업할 때까지 키링으로 항목을 읽을 수 없습니다.', 'Bitwarden 연결 해지', 'OKCancel', 'Warning')
-            if ($sure -eq 'OK') { return ((Invoke-KsBwDisconnect) -join "`n") }
-            continue
-        }
-        if ($answer -ne 'OK') { return $null }
-        try {
-            Save-KsBwSetup $server $clientId $secret
-            $res = Invoke-KsBwUnlock $pw
-            # 잠금 해제에 이어 동기화할 폴더를 고른다(다른 폴더가 있을 때만 창이 뜬다)
-            $folders = ''
-            try { $folders = Show-KsBwFolders } catch { $folders = "폴더 선택을 건너뛰었습니다 ($($_.Exception.Message))" }
-            return "$res`n$folders"
-        } catch {
-            $info = $_.Exception.Message
-        } finally {
-            $pw = $null
-            $secret = $null
-        }
+        $status = New-Object System.Windows.Forms.Label
+        $status.Text = $view.Status
+        $status.ForeColor = [System.Drawing.SystemColors]::GrayText
+        $status.SetBounds(8, $y + 6, 452, 20)
+        $page.Controls.Add($status)
+        $heights[$tab] = $y + 34
     }
+    $pageHeight = [Math]::Max($heights['bitwarden'], $heights['folder'])
+    $tabs.SetBounds(12, 12, 476, $pageHeight + 28)
+    $form.Controls.Add($tabs)
+    # 칸 값과 빨간 칸 이름(직전 [저장]이 실패한 칸)
+    foreach ($k in @($State.Bitwarden.Values.Keys)) { $ui.Inputs[$k].Text = [string]$State.Bitwarden.Values[$k] }
+    foreach ($k in @($State.Folder.Values.Keys)) { $ui.Inputs[$k].Text = [string]$State.Folder.Values[$k] }
+    $first = Get-KsSetupView $State $State.Tab $Err $true @{}
+    if ($first.ErrorField) { $ui.Labels[$first.ErrorField].ForeColor = [System.Drawing.Color]::Firebrick }
+    Set-KsSetupConfirm $ui $ui.ConfirmShown
+    # 버튼 줄: 해지는 잘못 누르지 않게 저장 버튼과 떨어진 왼쪽
+    $by = $tabs.Bottom + 10
+    $ok = New-Object System.Windows.Forms.Button
+    $ok.Text = '저장'
+    $ok.SetBounds(398, $by, 90, 30)
+    $ok.DialogResult = 'OK'
+    $cancel = New-Object System.Windows.Forms.Button
+    $cancel.Text = '닫기'
+    $cancel.SetBounds(302, $by, 90, 30)
+    $cancel.DialogResult = 'Cancel'
+    $off = New-Object System.Windows.Forms.Button
+    $off.Text = '해지'
+    $off.SetBounds(12, $by, 90, 30)
+    $off.DialogResult = 'Abort'
+    $ui.Off = $off
+    $form.Controls.Add($ok)
+    $form.Controls.Add($cancel)
+    $form.Controls.Add($off)
+    $form.AcceptButton = $ok
+    $form.CancelButton = $cancel
+    $form.ClientSize = New-Object System.Drawing.Size(500, ($by + 42))
+    if ($State.Tab -eq 'folder') { $tabs.SelectedIndex = 1 }
+    Update-KsSetupTab $ui
+    $tabs.Tag = $ui
+    $tabs.Add_SelectedIndexChanged({ param($s, $e) Update-KsSetupTab $s.Tag })
+    $answer = $form.ShowDialog()
+    $values = Get-KsSetupValues (Get-KsSetupTexts $ui) $ui.ConfirmShown
+    $result = @{ Tab = $ui.Tab; Values = $values; ConfirmShown = $ui.ConfirmShown; Action = 'cancel' }
+    if ($answer -eq [System.Windows.Forms.DialogResult]::OK) { $result.Action = 'save' }
+    elseif ($answer -eq [System.Windows.Forms.DialogResult]::Abort) { $result.Action = 'disconnect' }
+    foreach ($t in @($ui.Inputs.Values)) { $t.Text = '' }
+    $form.Dispose()
+    return $result
+}
+
+# 폴더 동기화 해지 확인 창. 체크 상자(기본 해제)로 폴더의 이 PC 파일도 지울지 고른다(folder-disconnect --remove-file). 취소하면 $null, 해지면 @{ RemoveFile }
+function Show-KsFolderDisconnectConfirm {
+    Add-Type -AssemblyName System.Windows.Forms
+    Add-Type -AssemblyName System.Drawing
+    $p = Get-KsDisconnectPrompt 'folder'
+    $form = New-Object System.Windows.Forms.Form
+    $form.Text = $p.Title
+    $form.StartPosition = 'CenterScreen'
+    $form.FormBorderStyle = 'FixedDialog'
+    $form.MaximizeBox = $false
+    $form.MinimizeBox = $false
+    $form.TopMost = $true
+    $label = New-Object System.Windows.Forms.Label
+    $label.Text = $p.Text
+    $size = [System.Windows.Forms.TextRenderer]::MeasureText($p.Text, $label.Font, (New-Object System.Drawing.Size(396, 1000)), [System.Windows.Forms.TextFormatFlags]::WordBreak)
+    $h = [Math]::Max($size.Height + 4, 40)
+    $label.SetBounds(12, 12, 396, $h)
+    $box = New-Object System.Windows.Forms.CheckBox
+    $box.Text = $p.Check
+    $box.Checked = $p.CheckDefault
+    $box.SetBounds(12, 20 + $h, 396, 22)
+    $by = 52 + $h
+    $form.ClientSize = New-Object System.Drawing.Size(420, ($by + 40))
+    $ok = New-Object System.Windows.Forms.Button
+    $ok.Text = '해지'
+    $ok.SetBounds(222, $by, 90, 30)
+    $ok.DialogResult = 'OK'
+    $cancel = New-Object System.Windows.Forms.Button
+    $cancel.Text = '취소'
+    $cancel.SetBounds(318, $by, 90, 30)
+    $cancel.DialogResult = 'Cancel'
+    $form.Controls.Add($label)
+    $form.Controls.Add($box)
+    $form.Controls.Add($ok)
+    $form.Controls.Add($cancel)
+    $form.AcceptButton = $ok
+    $form.CancelButton = $cancel
+    $answer = $form.ShowDialog()
+    $remove = $box.Checked
+    $form.Dispose()
+    if ($answer -ne [System.Windows.Forms.DialogResult]::OK) { return $null }
+    return @{ RemoveFile = $remove }
+}
+
+# Bitwarden 연결 해지 확인 창. 해지면 $true
+function Show-KsBwDisconnectConfirm {
+    Add-Type -AssemblyName System.Windows.Forms
+    $p = Get-KsDisconnectPrompt 'bitwarden'
+    $sure = [System.Windows.Forms.MessageBox]::Show($p.Text, $p.Title, 'OKCancel', 'Warning')
+    return ($sure -eq [System.Windows.Forms.DialogResult]::OK)
+}
+
+# 셋업 창(키링 동기화). kc.ps1 setup · save.ps1 톱니바퀴 버튼이 부른다. 결과 줄(연결 · 첫 동기화 · 해지 결과), 닫으면 $null
+function Show-KsSyncSetup {
+    return Invoke-KsSyncSetup -Ask { param($s, $e) Show-KsSyncSetupForm $s $e } -ConfirmFolder { Show-KsFolderDisconnectConfirm } `
+        -ConfirmBitwarden { Show-KsBwDisconnectConfirm } -ChooseFolders { Show-KsBwFolders }
 }

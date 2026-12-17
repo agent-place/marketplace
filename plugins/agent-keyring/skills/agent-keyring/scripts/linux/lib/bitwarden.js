@@ -8,7 +8,8 @@
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
-const { PREFIX, confDir, readConfig, writeConfig, writeFileAtomic, ensureDir, nowIso } = require('./common');
+const { PREFIX, confDir, readConfig, writeConfig, readLedger, writeLedger, writeFileAtomic, ensureDir, nowIso } = require('./common');
+const { readLocal, unreadableLine } = require('./store');
 
 const NAME_RE = /^[A-Z0-9_]+$/;
 const KEY_ITEM = 'KS_BW_KEY';
@@ -158,6 +159,93 @@ const encStr = (s, key) => {
   }
   return key.kind === 'xaes' ? coseCall(() => cose().encryptText(s, key)) : encrypt(Buffer.from(s, 'utf8'), key);
 };
+
+// Bitwarden 서버의 칸 한도(암호화한 문자열 길이). 넘으면 서버가 400 으로 거부한다(macOS bw.js 와 같음).
+// 메모 · 웹사이트 · 이름은 저장 때 한도(메모 256자, 웹사이트 256바이트)가 더 작아 넘지 않는다
+const BW_MAX_PW = 5000;
+const BW_MAX_USER = 1000;
+
+// 긴 암호 나누기(macOS bw.js 와 같음). 암호 칸 하나에 들어가지 않는 암호는 앞부분을 암호 칸에, 나머지를 숨김 사용자 지정 칸
+// keyring-pw-2, keyring-pw-3, … 에 차례로 넣는다. keyring-pw-sha 에 전체 값의 SHA-256(base64)을 두어 폰 · 웹 금고에서 암호 칸만 고친 경우를 가린다.
+// 메모 끝에는 폰 · 웹 금고에서 보는 사람을 위한 안내(PW_NOTE)를 붙이고, 받을 때 떼어 낸다
+const PW_PART = 'keyring-pw-';
+const PW_SHA = 'keyring-pw-sha';
+const PW_PART_BYTES = 3000;
+const PW_MAX_PARTS = 20;
+const PW_NOTE = '[agent-keyring] 암호가 길어 나눠 저장함: 암호 칸 값 뒤에 숨김 칸 keyring-pw-2, keyring-pw-3 … 의 값을 차례로 이어 붙인 것이 전체 암호. 이 안내와 숨김 칸은 키링 동기화가 관리함';
+const PW_NOTE_RE = /(?:\n\n)?\[agent-keyring\] 암호가 길어 나눠 저장함:[\s\S]*$/;
+
+const sha256b64 = (t) => crypto.createHash('sha256').update(t, 'utf8').digest('base64');
+
+/** 칸 하나에 들어가면 [pw], 아니면 UTF-8 PW_PART_BYTES 바이트 이하 조각들(글자 중간에서 자르지 않음) */
+function splitPw(pw, k) {
+  const enc = encStr(pw, k);
+  if (!enc || enc.length <= BW_MAX_PW) {
+    return [pw];
+  }
+  const parts = [];
+  let cur = '';
+  let n = 0;
+  Array.from(pw).forEach((ch) => {
+    const b = Buffer.byteLength(ch, 'utf8');
+    if (n + b > PW_PART_BYTES && cur) {
+      parts.push(cur);
+      cur = '';
+      n = 0;
+    }
+    cur += ch;
+    n += b;
+  });
+  parts.push(cur);
+  return parts;
+}
+
+/** 우리가 쓰는 숨김 칸인지(이름을 풀어 봄) */
+const isPwField = (x, k) => decStr(x.name, k).startsWith(PW_PART);
+
+/** 나눈 암호의 숨김 칸(조각 2번부터 + 검사값). 나누지 않았으면 [] */
+function pwFields(parts, pw, k) {
+  if (parts.length < 2) {
+    return [];
+  }
+  return parts.slice(1).map((p, i) => ({ type: 1, name: encStr(`${PW_PART}${i + 2}`, k), value: encStr(p, k), linkedId: null }))
+    .concat([{ type: 1, name: encStr(PW_SHA, k), value: encStr(sha256b64(pw), k), linkedId: null }]);
+}
+
+/** Bitwarden 메모: 나눈 암호면 안내를 덧붙인다 */
+const noteText = (memo, split) => (split ? (memo ? `${memo}\n\n${PW_NOTE}` : PW_NOTE) : memo);
+
+/** 항목의 전체 암호. 숨김 칸 조각을 이어 붙이고, 검사값이 맞지 않으면(암호 칸만 고침) 암호 칸 값 */
+function cipherPw(c, k) {
+  const pw = decStr(c.password, k);
+  const fields = (c.fields || []).map((x) => ({ name: decStr(x.name, k), value: decStr(x.value, k) }));
+  const parts = fields.filter((x) => x.name.startsWith(PW_PART) && /^\d+$/.test(x.name.slice(PW_PART.length)))
+    .sort((a, b) => Number(a.name.slice(PW_PART.length)) - Number(b.name.slice(PW_PART.length)));
+  const sha = fields.find((x) => x.name === PW_SHA);
+  if (!parts.length || !sha) {
+    return pw;
+  }
+  const full = pw + parts.map((x) => x.value).join('');
+  return sha256b64(full) === sha.value ? full : pw;
+}
+
+/** 항목의 메모(나눈 암호 안내를 뗌) */
+const cipherMemo = (c, k) => decStr(c.notes, k).replace(PW_NOTE_RE, '');
+
+/** 한도를 넘으면 오류(limit). 서버에 보내기 전에 확인해 매 동기화 실패로 남지 않게 한다 */
+function checkLimits(user, pw, encUser, parts) {
+  const fail = (m) => {
+    const e = new BwError(m, 1);
+    e.limit = true;
+    throw e;
+  };
+  if (encUser && encUser.length > BW_MAX_USER) {
+    fail(`사용자 이름 ${Buffer.byteLength(user, 'utf8')}바이트. Bitwarden 은 암호화 뒤 ${BW_MAX_USER}자(원문 약 ${Math.floor((BW_MAX_USER - 80) * 3 / 4)}바이트)까지 받음`);
+  }
+  if (parts.length > PW_MAX_PARTS) {
+    fail(`암호 ${Buffer.byteLength(pw, 'utf8')}바이트. 나눠 담을 수 있는 크기(${PW_MAX_PARTS * PW_PART_BYTES}바이트)를 넘음`);
+  }
+}
 
 /** 로그인 항목의 URI 한 칸. 공식 클라이언트는 uriChecksum 이 맞지 않는 URI 를 버리므로 함께 넣는다(macOS bw.js 와 같음) */
 const uriEntry = (site, key) => ({
@@ -351,6 +439,8 @@ async function fetchVault(base, conf, u) {
         return {
           id: f(c, 'id'), folderId: f(c, 'folderId'), key: f(c, 'key') || null, name: f(c, 'name'), notes: f(c, 'notes') || null,
           username: f(l, 'username') || null, password: f(l, 'password') || null, uri: uris.length ? f(uris[0], 'uri') : null,
+          // 사용자 지정 칸(나눈 암호의 조각이 들어 있을 수 있음. 암호문 그대로)
+          fields: (f(c, 'fields') || []).map((x) => ({ name: f(x, 'name') || null, value: f(x, 'value') || null })),
           revisionDate: f(c, 'revisionDate'),
         };
       }),
@@ -635,17 +725,25 @@ async function putItem(s, name, item) {
     const c = await fullCipher(s, old.cipher.id);
     const k = old.key;
     const login = c.login || {};
-    const oldPw = decStr(old.cipher.password, k);
+    const oldPw = cipherPw(old.cipher, k);
     if (oldPw && oldPw !== item.pw) {
-      c.passwordHistory = [{ password: encStr(oldPw, k), lastUsedDate: now }].concat(c.passwordHistory || []).slice(0, 5);
+      // 칸 하나에 들어가지 않는 예전 값은 암호 기록에 남기지 않는다(기록 칸도 같은 한도)
+      const h = encStr(oldPw, k);
+      if (h.length <= BW_MAX_PW) {
+        c.passwordHistory = [{ password: h, lastUsedDate: now }].concat(c.passwordHistory || []).slice(0, 5);
+      }
       login.passwordRevisionDate = now;
     }
+    const parts = splitPw(item.pw, k);
     login.username = encStr(user, k);
-    login.password = encStr(item.pw, k);
+    checkLimits(user, item.pw, login.username, parts);
+    login.password = encStr(parts[0], k);
+    // 사용자가 더한 다른 사용자 지정 칸은 그대로 두고 우리 숨김 칸만 바꾼다
+    c.fields = (c.fields || []).filter((x) => !isPwField(x, k)).concat(pwFields(parts, item.pw, k));
     const uris = login.uris || [];
     login.uris = site ? [Object.assign({}, uris[0] || {}, uriEntry(site, k), { match: uris[0] ? uris[0].match : null })].concat(uris.slice(1)) : uris.slice(1);
     c.login = login;
-    c.notes = encStr(memo, k);
+    c.notes = encStr(noteText(memo, parts.length > 1), k);
     c.lastKnownRevisionDate = c.revisionDate;
     // 응답의 data(고치기 전 칸을 담은 JSON)를 그대로 보내면 서버가 login · notes 대신 그 값을 써서 수정이 반영되지 않는다
     delete c.data;
@@ -655,10 +753,12 @@ async function putItem(s, name, item) {
   // 새 항목 키(64바이트)를 사용자 키로 감싸 두고, 칸은 항목 키로 암호화(공식 클라이언트와 같은 형식)
   const raw = crypto.randomBytes(64);
   const k = symKey(raw);
+  const parts = splitPw(item.pw, k);
+  const login = { username: encStr(user, k), password: encStr(parts[0], k), uris: site ? [uriEntry(site, k)] : [], totp: null };
+  checkLimits(user, item.pw, login.username, parts);
   await putCipher(s, 'POST', '/ciphers', {
-    type: 1, folderId: await folderId(s), key: wrapKey(raw, s.key), name: encStr(PREFIX + name, k), notes: encStr(memo, k),
-    favorite: false, reprompt: 0,
-    login: { username: encStr(user, k), password: encStr(item.pw, k), uris: site ? [uriEntry(site, k)] : [], totp: null },
+    type: 1, folderId: await folderId(s), key: wrapKey(raw, s.key), name: encStr(PREFIX + name, k), notes: encStr(noteText(memo, parts.length > 1), k),
+    favorite: false, reprompt: 0, login, fields: pwFields(parts, item.pw, k),
   });
   return false;
 }
@@ -754,22 +854,10 @@ const timeOf = (iso) => {
   return Number.isNaN(t) ? 0 : t;
 };
 
-/** 바탕 저장소의 사용자 항목 {이름: {user, pw, site, memo, mtime}}. KS_ 는 뺀다 */
-function localItems(base) {
-  const out = {};
-  base.list().filter((r) => NAME_RE.test(r.name) && !r.name.startsWith('KS_')).forEach((r) => {
-    const it = base.get(r.name, true);
-    if (it) {
-      out[r.name] = it;
-    }
-  });
-  return out;
-}
-
-/** 바탕 저장소에 쓴다. 저장 확인까지 되면 true */
-function writeLocal(base, name, item) {
+/** 바탕 저장소에 쓴다(수정 시각 mtime). 저장 확인까지 되면 true */
+function writeLocal(base, name, item, mtime) {
   try {
-    base.save(name, { user: item.user || '', pw: item.pw || '', site: item.site || '', memo: item.memo || '' });
+    base.save(name, { user: item.user || '', pw: item.pw || '', site: item.site || '', memo: item.memo || '', mtime });
     return true;
   } catch (e) {
     return false;
@@ -780,11 +868,19 @@ function writeLocal(base, name, item) {
  * 바탕 저장소 keyring/ 항목과 Bitwarden(keyring 폴더 + 고른 다른 폴더)을 맞춘다(macOS bw.js cmdSync 와 같은 규칙).
  * keyring 폴더는 양방향(한쪽만 바뀌면 그쪽, 양쪽이 다르면 최근 수정 우선, 삭제는 다른 쪽이 그대로일 때만),
  * 다른 폴더는 Bitwarden -> 바탕 저장소 읽기 전용 사본. 기준 상태는 bitwarden/base.json(항목 ID · 수정 시각 · 값 해시)
+ * 받아 쓴 항목은 원래 수정 시각 기록부(orig.json)에 (기록 직후 수정 시각, Bitwarden 수정 시각)으로 남기고, 충돌 비교에는 바탕 저장소 값의
+ * 원래 수정 시각(기록부로 구함, ../../folder.js effectiveOrig)을 쓴다. 폴더에서 받은 값이 동기화가 쓴 시각이 아니라 실제로 고친 시각으로 비교되게 하기 위함이다
+ * 목록에는 있지만 값을 읽지 못한 항목(store readLocal 의 unreadable)은 받지도 올리지도 지우지도 않는다(Bitwarden 휴지통으로 옮기지 않음). 기준은 그대로 둔다.
+ * 기록부에 ro 가 붙은 항목(읽기 전용 사본)은 keyring 폴더에 올리지 않는다(폴더 선택을 뺀 뒤 사본이 남았거나 base.json 을 잃었을 때 개인 금고로 새지 않게).
  * 실패한 항목이 있으면 결과 줄을 담아 종료 코드 1 로 던진다
+ * @param {Object} [ledger] 기록부(같은 실행의 폴더 받기와 함께 쓸 때). 없으면 orig.json 을 읽는다. 끝나면 orig.json 에 쓴다
+ * @param {boolean} [noted] 읽지 못한 항목 줄을 부른 쪽이 이미 냈으면 true. 아니면 여기서 실패 줄을 내고 실패로 센다
  * @return {Promise<string[]>} 결과 줄
  */
-async function sync(base) {
+async function sync(base, ledger, noted) {
   const s = await session(base);
+  const book = ledger || readLedger();
+  const { effectiveOrig } = require('./folder').lib();
   const hk = baseKey(s.key);
   let saved = null;
   try {
@@ -793,12 +889,12 @@ async function sync(base) {
     saved = null;
   }
   const b = saved && saved.userId === s.vault.userId ? saved.items || {} : {};
-  const local = localItems(base);
+  const { items: local, unreadable } = readLocal(base);
   const remote = {};
   Object.keys(s.items).forEach((n) => {
     const { cipher: c, key: k, primary, folder } = s.items[n];
     remote[n] = {
-      user: decStr(c.username, k), pw: decStr(c.password, k), site: decStr(c.uri, k), memo: decStr(c.notes, k),
+      user: decStr(c.username, k), pw: cipherPw(c, k), site: decStr(c.uri, k), memo: cipherMemo(c, k),
       rev: c.revisionDate, id: c.id, primary, folder,
     };
   });
@@ -808,7 +904,11 @@ async function sync(base) {
   const count = { up: 0, down: 0, delLocal: 0, delRemote: 0, conflict: 0, fail: 0 };
   const names = Array.from(new Set(Object.keys(local).concat(Object.keys(remote), Object.keys(b)))).sort();
   const pull = (n, R, why) => {
-    if (writeLocal(base, n, R)) {
+    // 밀리초까지 둔다: 같은 초에 사용자가 고친 값(초 단위 수정 시각)을 기록부가 동기화가 쓴 값으로 잘못 보지 않게
+    const mtime = new Date().toISOString();
+    if (writeLocal(base, n, R, mtime)) {
+      // 읽기 전용 사본은 기록부에 ro 를 붙인다. 바탕 저장소에서 그 항목이 없어질 때까지 남아 폴더 파일로 내보내지 않게 한다(lib/folder.js readOnlyNames)
+      book[n] = { mtime, orig: R.rev, ro: !R.primary || Boolean(book[n] && book[n].ro) || undefined };
       next[n] = { id: R.id, rev: R.rev, h: valueHash(hk, R), ro: !R.primary || undefined };
       count.down++;
       if (why) {
@@ -823,6 +923,13 @@ async function sync(base) {
     }
   };
   const push = async (n, L, why) => {
+    if (book[n] && book[n].ro) {
+      out.push(`읽기 전용 사본이라 Bitwarden ${s.conf.folder} 폴더에 올리지 않았습니다: ${n} (필요 없으면 바탕 저장소에서 지우십시오)`);
+      if (b[n]) {
+        next[n] = b[n];
+      }
+      return;
+    }
     try {
       await putItem(s, n, L);
       pushed.push(n);
@@ -831,6 +938,14 @@ async function sync(base) {
         out.push(why);
       }
     } catch (e) {
+      if (e.limit) {
+        // 값을 줄이기 전에는 다시 해도 같으므로 실패로 세지 않고 알리기만 한다
+        out.push(`Bitwarden 한도를 넘어 올리지 않았습니다: ${n} (${e.message}). 바탕 저장소 · 동기화 폴더에는 그대로 있습니다`);
+        if (b[n]) {
+          next[n] = b[n];
+        }
+        return;
+      }
       count.fail++;
       out.push(`실패: ${n} Bitwarden 에 올리지 못했습니다 (${e.message})`);
       if (b[n]) {
@@ -844,10 +959,21 @@ async function sync(base) {
   if (s.dup.length) {
     out.push(`Bitwarden ${s.conf.folder} 폴더에 같은 이름이 여럿이라 동기화하지 않은 항목: ${s.dup.join(', ')} (Bitwarden 앱에서 하나만 남기십시오)`);
   }
+  if (unreadable.length && !noted) {
+    out.push(unreadableLine(unreadable));
+    count.fail++;
+  }
   for (const n of names) {
     const L = local[n];
     const R = remote[n];
     const B = b[n];
+    if (unreadable.indexOf(n) >= 0) {
+      // 값을 읽지 못한 항목: 받지도 올리지도 지우지도 않는다
+      if (B) {
+        next[n] = B;
+      }
+      continue;
+    }
     if (s.dup.includes(n)) {
       // 어느 항목과 맞출지 정할 수 없으므로 양쪽 모두 그대로 둔다
       if (B) {
@@ -867,6 +993,8 @@ async function sync(base) {
         pull(n, R, L && B && B.ro && hL !== B.h ? `읽기 전용(${R.folder}) 항목이라 Bitwarden 값으로 되돌렸습니다: ${n}` : '');
       } else {
         next[n] = { id: R.id, rev: R.rev, h: hR, ro: true };
+        // 이 판 전에 받아 둔 사본도 기록부에 ro 를 붙인다
+        book[n] = Object.assign({ mtime: L.mtime, orig: L.mtime }, book[n], { ro: true });
       }
       continue;
     }
@@ -874,6 +1002,7 @@ async function sync(base) {
       // 읽기 전용 폴더에서 빠졌거나 폴더 선택에서 뺐다
       if (L) {
         base.remove(n);
+        delete book[n];
         count.delLocal++;
       }
       continue;
@@ -892,7 +1021,7 @@ async function sync(base) {
       } else if (!lChanged && !rChanged) {
         // 기준과 같은 수정 시각인데 서버 값이 기준 해시와 다르다: 전에 올린 수정이 서버에 반영되지 않은 것이므로 바탕 저장소 값을 다시 올린다
         await push(n, L, `Bitwarden 에 반영되지 않았던 수정을 다시 올렸습니다: ${n}`);
-      } else if (timeOf(L.mtime) >= timeOf(R.rev)) {
+      } else if (timeOf(effectiveOrig(L, book[n])) >= timeOf(R.rev)) {
         count.conflict++;
         await push(n, L, `충돌: ${n} 양쪽에서 바뀌어 최근 수정(바탕 저장소)을 남겼습니다. Bitwarden 값은 암호 기록에 남습니다`);
       } else {
@@ -904,6 +1033,7 @@ async function sync(base) {
         await push(n, L);
       } else if (hL === B.h) {
         base.remove(n);
+        delete book[n];
         count.delLocal++;
       } else {
         await push(n, L, `Bitwarden 에서 지워졌지만 바탕 저장소에서 바뀐 항목이라 다시 올렸습니다: ${n}`);
@@ -940,7 +1070,7 @@ async function sync(base) {
       }
       const { cipher: c, key: k } = it;
       const hL = valueHash(hk, local[n]);
-      const hR = valueHash(hk, { user: decStr(c.username, k), pw: decStr(c.password, k), site: decStr(c.uri, k), memo: decStr(c.notes, k) });
+      const hR = valueHash(hk, { user: decStr(c.username, k), pw: cipherPw(c, k), site: decStr(c.uri, k), memo: cipherMemo(c, k) });
       if (hR === hL) {
         next[n] = { id: c.id, rev: c.revisionDate, h: hL };
         return;
@@ -954,6 +1084,13 @@ async function sync(base) {
   }
   ensureDir(path.dirname(baseFile()));
   writeFileAtomic(baseFile(), JSON.stringify({ version: 1, userId: s.vault.userId, synced: nowIso(), items: next }), 0o600);
+  // 어디에도 없는 이름은 기록부에서 뺀다(읽지 못한 항목은 남김)
+  Object.keys(book).forEach((n) => {
+    if (!local[n] && !next[n] && unreadable.indexOf(n) < 0) {
+      delete book[n];
+    }
+  });
+  writeLedger(book);
   out.unshift(`동기화했습니다: 올림 ${count.up}, 받음 ${count.down}, 바탕 저장소에서 지움 ${count.delLocal}, Bitwarden 휴지통 ${count.delRemote}, 충돌 ${count.conflict}, 실패 ${count.fail} (항목 ${Object.keys(next).length}개)`);
   if (count.fail) {
     throw new BwError(out.join('\n'), 1);
@@ -970,4 +1107,4 @@ function syncedCount() {
   }
 }
 
-module.exports = { BwError, apiKeyPage, unlock, sync, syncedCount, saveSetup, folderChoices, applyFolders, disconnect, config, loadVault, vaultFile, baseFile, decrypt, stretch, symKey };
+module.exports = { BwError, urls, apiKeyPage, unlock, sync, syncedCount, saveSetup, folderChoices, applyFolders, disconnect, config, loadVault, vaultFile, baseFile, decrypt, stretch, symKey };

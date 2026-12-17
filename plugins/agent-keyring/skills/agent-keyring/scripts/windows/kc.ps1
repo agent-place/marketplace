@@ -5,7 +5,7 @@
 #   powershell -File kc.ps1 list             이름 · 사용자 이름 · 웹사이트 · 메모를 탭으로 구분해 출력 (암호 제외)
 #                                            알릴 것(업데이트 · 변경 내역)이 있으면 update.ps1 -Notice 의 출력을 덧붙인다 (KS_NOTICE=0 이면 하지 않음)
 #                                            동기화 실패 알림은 Invoke-KsSyncNotice
-#                                            자동 받기: Bitwarden 이 연결돼 있으면 목록 전에 Invoke-KsAutoPull list (마지막 동기화가 하루보다 오래됐으면 동기화하고 15초까지 기다림).
+#                                            자동 받기: Bitwarden 이나 동기화 폴더가 연결돼 있으면 목록 전에 Invoke-KsAutoPull list (동기화 폴더에 새 기기 파일이 있거나, Bitwarden 은 마지막 동기화가 하루보다 오래됐으면 동기화하고 15초까지 기다림).
 #                                            거른 목록은 이 PC 에서 먼저 찾아, 있으면 기다리지 않고 뒤에서 돌리고(-NoWait),
 #                                            없으면 list(하루) · miss(1시간) 주기로 동기화를 기다려 한 번 더 거른다. 결과는 "== 자동 받기 ==" 아래
 #                                            메모의 만료일이 지났거나 7일 안이면 [agent-keyring 알림] 만료 줄도 덧붙인다
@@ -23,12 +23,16 @@
 #   powershell -File kc.ps1 delete NAME      삭제. 항목이 없으면 종료 코드 44
 #   powershell -File kc.ps1 migrate [-DryRun] 예전 접두어(aisecrets/ · env/) 항목을 keyring/ 로 옮김
 #   powershell -File kc.ps1 put              표준 입력(제목 · 사용자 이름 · 웹사이트 · 메모 한 줄씩, 나머지 전부가 암호)으로 저장(시험 · 자동화용)
-#                                            edit · rename · delete · migrate · put · save.ps1 · import.ps1 뒤에는 자동 동기화(Bitwarden 연결 · autoSync 가 false 가 아닐 때)
-#   powershell -File kc.ps1 setup            Bitwarden 셋업 창(서버 주소 · API 키 · 마스터 암호)으로 잠금 해제
+#                                            edit · rename · delete · migrate · put · save.ps1 · import.ps1 뒤에는 자동 동기화(Bitwarden 이나 동기화 폴더 연결 · autoSync 가 false 가 아닐 때)
+#   powershell -File kc.ps1 setup            셋업 창(키링 동기화): Bitwarden 탭(서버 주소 · API 키 · 마스터 암호로 잠금 해제) · 폴더 탭(폴더 · 기기 이름 · 동기화 암호로 연결 뒤 첫 동기화).
+#                                            결과 줄(연결 · 첫 동기화 · 해지)을 출력한다. 닫으면 종료 코드 1
 #   powershell -File kc.ps1 unlock           표준 입력의 마스터 암호로 잠금 해제(셋업을 마친 뒤 · 시험용)
 #   powershell -File kc.ps1 status           서버 · 계정 · 잠금 해제 여부 · 동기화한 항목 수 · 마지막으로 받은 시각
 #   powershell -File kc.ps1 disconnect       Bitwarden 연결 해지(내부 항목 · 로컬 사본 · 기준 상태 · 설정을 지움, 자격 증명 관리자 항목과 금고는 그대로)
 #   powershell -File kc.ps1 folders [폴더,폴더] 동기화할 폴더 선택 창(keyring 폴더는 늘 포함, 다른 폴더는 읽기 전용). 이름을 주면 창 없이 그 폴더로
+#   powershell -File kc.ps1 folder-connect   표준 입력 JSON {"path", "name", "pass", "confirm"} 으로 동기화 폴더 연결(folder.ps1) 뒤 첫 동기화. 입력이 틀리면 1, JSON 이 아니면 2
+#   powershell -File kc.ps1 folder-disconnect [--remove-file]  폴더 동기화 해지(폴더 키 · 병합 기준 · 설정의 폴더 경로를 지움. --remove-file 이면 폴더의 이 PC 파일도)
+#   powershell -File kc.ps1 folder-status [--fresh]  폴더 · 기기 · 연결 상태와 기기 파일 목록. --fresh 는 출력 없이 새 기기 파일이 있으면 0, 없으면 1
 # 종료 코드: 0 성공, 1 실패, 2 오프라인 · 사용법 오류, 4 잠금 해제 필요, 5 마스터 암호 틀림, 44 항목 없음
 # -Site · -Match 는 별칭. 이 파일을 점 소싱하면 param 변수가 부른 쪽 변수를 덮으므로(save.ps1 의 $Site 등) 겹치지 않는 이름을 쓴다
 param([string]$Command, [string]$Name, [string]$Arg, [switch]$DryRun, [Alias('Site')][string]$ListSite, [Alias('Match')][string]$ListMatch,
@@ -82,6 +86,8 @@ $script:KsPrefix = 'keyring/'
 
 # 작업 저장소(자격 증명 관리자)와 Bitwarden 동기화 함수
 . (Join-Path $PSScriptRoot 'bw.ps1')
+# 폴더 동기화(.keyring 파일)와 동기화 순서(Invoke-KsSync)
+. (Join-Path $PSScriptRoot 'folder.ps1')
 
 # 설정 폴더(%APPDATA%\agent-keyring, 시험용 KS_CONF_DIR)
 function Get-KsConfDir {
@@ -195,10 +201,10 @@ function Move-KsLegacy([switch]$DryRun) {
     return -not $failed
 }
 
-# Bitwarden 이 연결돼 있고 자동 동기화를 끄지 않았는지(config.json 의 bitwarden.server · autoSync)
+# Bitwarden 이나 동기화 폴더가 연결돼 있고 자동 동기화를 끄지 않았는지(config.json 의 bitwarden.server · folder.path · autoSync)
 function Test-KsSyncOn {
     $c = Read-KsBwConfigFile
-    return [bool]($c.bitwarden -and $c.bitwarden.server) -and $c.autoSync -ne $false
+    return ([bool]($c.bitwarden -and $c.bitwarden.server) -or [bool]($c.folder -and $c.folder.path)) -and $c.autoSync -ne $false
 }
 
 # 저장 · 이름 변경 · 삭제 · 옮기기 뒤 자동 동기화. save.ps1 · kc.ps1(rename · delete · migrate · put) · import.ps1 이 부른다
@@ -209,6 +215,12 @@ function Invoke-KsAutoSync {
     '== 자동 동기화 =='
     & (Join-Path $PSScriptRoot 'sync.ps1') 2>&1 | ForEach-Object { "$_" }
     $global:LASTEXITCODE = 0
+}
+
+# 표준 입력 전체를 UTF-8 로 읽는다. [Console]::In 은 Windows PowerShell 5.1 에서 콘솔 코드 페이지(한국어 Windows 는 CP949)로 풀어 한글이 깨진다
+function Read-KsStdin {
+    $r = New-Object IO.StreamReader([Console]::OpenStandardInput(), (New-Object Text.UTF8Encoding($false)))
+    try { return $r.ReadToEnd() } finally { $r.Dispose() }
 }
 
 # 2.2.0 부터 셸 시작 때 항목을 환경 변수로 올리지 않는다. 비밀 값이 필요한 명령 하나에만, 필요한 항목 · 칸만 읽어 넣는다
@@ -278,27 +290,41 @@ function Invoke-WithKeyring([string[]]$Names, [scriptblock]$ScriptBlock) {
     }
 }
 
-# 자동 받기. macOS sync.sh --pull 과 같은 규칙. list 는 목록 전, miss 는 찾는 항목이 없을 때(거른 목록이 빔 · with-keyring 의 없는 항목) 부른다
-#   Bitwarden 이 연결돼 있고 자동 동기화가 켜져 있고, 진행 중인 동기화가 없고, 마지막 동기화(또는 받기 시작)가 list 는 KS_PULL_EVERY 분(기본 1440, 하루), miss 는 KS_PULL_MISS 분(기본 60)보다
-#   오래됐으면 sync.ps1 을 숨은 창으로 띄우고 KS_PULL_WAIT 초(기본 15)까지 기다린다. "== 자동 받기 ==" 아래에 결과를 낸다(-ToError 면 표준 오류로)
-#   숨은 창은 부른 쪽의 출력 파이프를 물려받지 않게(Start-Process 리디렉션 없이) 띄우고, 결과는 그 창이 파일에 쓴다
-#   -NoWait: 기다리지 않고 뒤에서 받는다(거른 목록에 찾는 항목이 이미 있을 때. 결과는 다음 목록 때 알림)
-#   반환: 0 받지 않음(출력 없음) · 3 끝남 · 4 시간 안에 끝나지 않아 뒤에서 계속
-function Invoke-KsAutoPull([string]$Mode = 'list', [switch]$ToError, [switch]$NoWait) {
-    if (-not (Test-KsSyncOn)) { return 0 }
+# 자동 받기를 지금 시작할지(Invoke-KsAutoPull 의 판정). macOS sync.sh --pull 과 같은 규칙
+#   Bitwarden 이나 동기화 폴더가 연결돼 있고 자동 동기화가 켜져 있고, 진행 중인 동기화가 없을 때
+#   동기화 폴더에 다른 기기 파일이 새로 들어왔으면(Test-KsFolderFresh, 로컬 파일 확인만) 주기와 관계없이 받는다.
+#   새 파일이 없으면 Bitwarden 이 연결된 PC 만 마지막 동기화(또는 받기 시작)가 list 는 KS_PULL_EVERY 분(기본 1440, 하루), miss 는 KS_PULL_MISS 분(기본 60)보다 오래됐을 때 받는다.
+#   폴더만 연결된 PC 는 주기 받기를 하지 않는다(받을 것이 폴더 파일뿐이고, 폴더가 없을 때 받기를 시작하지 않기 위함)
+function Test-KsPullDue([string]$Mode = 'list') {
+    if (-not (Test-KsSyncOn)) { return $false }
     $confDir = Get-KsConfDir
     $lock = Join-Path $confDir 'sync.lock'
     if (Test-Path -LiteralPath $lock) {
         # 진행 중인 동기화가 잠금 파일을 열어 두고 있으면 열리지 않음
-        try { ([IO.File]::Open($lock, 'Open', 'ReadWrite', 'None')).Close() } catch { return 0 }
+        try { ([IO.File]::Open($lock, 'Open', 'ReadWrite', 'None')).Close() } catch { return $false }
     }
+    $fresh = $false
+    try { $fresh = [bool](Test-KsFolderFresh) } catch { $fresh = $false }
+    if ($fresh) { return $true }
+    $c = Read-KsBwConfigFile
+    if (-not ($c.bitwarden -and $c.bitwarden.server)) { return $false }
     $every = 60 * $(if ($Mode -eq 'miss') { if ($env:KS_PULL_MISS) { [int]$env:KS_PULL_MISS } else { 60 } } else { if ($env:KS_PULL_EVERY) { [int]$env:KS_PULL_EVERY } else { 1440 } })
-    $log = Join-Path $confDir 'last-sync.log'
-    $started = Join-Path $confDir 'last-sync.started'
     $limit = (Get-Date).AddSeconds(-$every)
-    foreach ($f in @($log, $started)) {
-        if ((Test-Path -LiteralPath $f) -and (Get-Item -LiteralPath $f).LastWriteTime -gt $limit) { return 0 }
+    foreach ($f in @((Join-Path $confDir 'last-sync.log'), (Join-Path $confDir 'last-sync.started'))) {
+        if ((Test-Path -LiteralPath $f) -and (Get-Item -LiteralPath $f).LastWriteTime -gt $limit) { return $false }
     }
+    return $true
+}
+
+# 자동 받기. list 는 목록 전, miss 는 찾는 항목이 없을 때(거른 목록이 빔 · with-keyring 의 없는 항목) 부른다
+#   Test-KsPullDue 가 참이면 sync.ps1 을 숨은 창으로 띄우고 KS_PULL_WAIT 초(기본 15)까지 기다린다. "== 자동 받기 ==" 아래에 결과를 낸다(-ToError 면 표준 오류로)
+#   숨은 창은 부른 쪽의 출력 파이프를 물려받지 않게(Start-Process 리디렉션 없이) 띄우고, 결과는 그 창이 파일에 쓴다
+#   -NoWait: 기다리지 않고 뒤에서 받는다(거른 목록에 찾는 항목이 이미 있을 때. 결과는 다음 목록 때 알림)
+#   반환: 0 받지 않음(출력 없음) · 3 끝남 · 4 시간 안에 끝나지 않아 뒤에서 계속
+function Invoke-KsAutoPull([string]$Mode = 'list', [switch]$ToError, [switch]$NoWait) {
+    if (-not (Test-KsPullDue $Mode)) { return 0 }
+    $confDir = Get-KsConfDir
+    $started = Join-Path $confDir 'last-sync.started'
     [IO.File]::WriteAllText($started, '')
     $out = Join-Path $confDir 'pull.out'
     $done = "$out.done"
@@ -564,15 +590,19 @@ function Get-KsSearchList($All, [string]$Site, [string]$Match, [string]$Query, [
     return @{ Main = $main; Others = $others }
 }
 
-# 마지막 동기화가 실패했으면 알림 줄(macOS sync.sh --notice 와 같음)
+# 마지막 동기화가 실패했으면 알림 줄(macOS sync.sh --notice 와 같음). 까닭은 마지막 "실패:" 줄(폴더 목록 줄이 뒤에 붙으므로), 없으면 마지막 줄
 function Invoke-KsSyncNotice {
     $log = Join-Path (Get-KsConfDir) 'last-sync.log'
     if (-not (Test-Path -LiteralPath $log)) { return }
     $lines = @([IO.File]::ReadAllLines($log, [Text.Encoding]::UTF8))
     if ($lines.Count -and $lines[-1] -match '^== 결과: 종료 코드 (\d+) · (\S+) ==$' -and [int]$Matches[1] -ne 0) {
         $when = $Matches[2]
-        $reason = @($lines | Select-Object -First ($lines.Count - 1) | Where-Object { "$_".Trim() }) | Select-Object -Last 1
-        "[agent-keyring 알림] Bitwarden 과 동기화하지 못했습니다 ($when): $("$reason" -replace '^실패: ', '')"
+        $body = @($lines | Select-Object -First ($lines.Count - 1))
+        $reason = $body | Where-Object { "$_".StartsWith('실패: ') } | Select-Object -Last 1
+        if (-not $reason) { $reason = @($body | Where-Object { "$_".Trim() }) | Select-Object -Last 1 }
+        $c = Read-KsBwConfigFile
+        $what = if ($c.bitwarden -and $c.bitwarden.server) { 'Bitwarden 과' } else { '폴더와' }
+        "[agent-keyring 알림] $what 동기화하지 못했습니다 ($when): $("$reason" -replace '^실패: ', '')"
     }
 }
 
@@ -688,15 +718,15 @@ switch ($Command) {
         if (-not ($ok -is [bool] -and $ok)) { exit 1 }
     }
     'setup' {
-        try { $r = Show-KsBwSetup } catch { Write-Output $_.Exception.Message; exit (Get-KsErrorCode $_) }
+        try { $r = Show-KsSyncSetup } catch { Write-Output (Get-KsInnerMessage $_); exit (Get-KsErrorCode $_) }
         if (-not $r) { '취소됨'; exit 1 }
         $r
     }
     'unlock' {
-        try { Invoke-KsBwUnlock ([Console]::In.ReadToEnd() -replace '\r?\n$', '') } catch { [Console]::Error.WriteLine($_.Exception.Message); exit (Get-KsErrorCode $_) }
+        try { Invoke-KsBwUnlock ((Read-KsStdin) -replace '\r?\n$', '') } catch { [Console]::Error.WriteLine($_.Exception.Message); exit (Get-KsErrorCode $_) }
     }
     'put' {
-        $text = [Console]::In.ReadToEnd()
+        $text = Read-KsStdin
         $parts = $text -split "`n"
         $title = "$($parts[0])".Trim()
         $n = $title
@@ -726,8 +756,40 @@ switch ($Command) {
             } else { Show-KsBwFolders }
         } catch { Write-Output $_.Exception.Message; exit (Get-KsErrorCode $_) }
     }
+    'folder-connect' {
+        $o = $null
+        try { $o = ConvertFrom-KsJson (Read-KsStdin) } catch { $o = $null }
+        if (-not ($o -is [Collections.IDictionary]) -or $Name -or $args.Count) { '표준 입력에 JSON {"path", "name", "pass", "confirm"} 을 넣으십시오.'; exit 2 }
+        try {
+            Connect-KsFolder $o
+        } catch {
+            if (Get-KsFolderErrorCode $_) { Write-Output $_.Exception.Message; exit 1 }
+            Write-Output (Get-KsInnerMessage $_)
+            exit (Get-KsErrorCode $_)
+        } finally {
+            $o = $null
+        }
+        # 첫 동기화. sync.ps1 이 잠금 · last-sync.log 를 맡는다
+        & (Join-Path $PSScriptRoot 'sync.ps1') 2>&1 | ForEach-Object { "$_" }
+        exit 0
+    }
+    'folder-disconnect' {
+        $rest = @(@($Name) + @($args) | Where-Object { $_ })
+        if ($rest.Count -gt 1 -or ($rest.Count -and $rest[0] -cne '--remove-file')) { Write-Output '사용: kc.ps1 folder-disconnect [--remove-file]'; exit 2 }
+        Disconnect-KsFolder -RemoveFile:($rest.Count -eq 1)
+    }
+    'folder-status' {
+        $rest = @(@($Name) + @($args) | Where-Object { $_ })
+        if ($rest.Count -eq 1 -and $rest[0] -ceq '--fresh') {
+            $fresh = $false
+            try { $fresh = [bool](Test-KsFolderFresh) } catch { $fresh = $false }
+            if ($fresh) { exit 0 } else { exit 1 }
+        }
+        if ($rest.Count) { Write-Output '사용: kc.ps1 folder-status [--fresh]'; exit 2 }
+        Get-KsFolderStatus
+    }
     default {
-        Write-Error '사용: kc.ps1 list [-Query 요청 [-Top N]] [-Site 주소] [-Match 단어] [-Any] [-Save keyring/NAME -SaveUser U -SaveSite S -SaveMemo M] | get NAME user|site|memo | edit NAME [-EditUser U] [-EditSite S] [-EditMemo M] | rename OLD NEW | delete NAME | migrate [-DryRun] | put | setup | unlock | status | disconnect | folders [폴더,폴더]'
+        Write-Error '사용: kc.ps1 list [-Query 요청 [-Top N]] [-Site 주소] [-Match 단어] [-Any] [-Save keyring/NAME -SaveUser U -SaveSite S -SaveMemo M] | get NAME user|site|memo | edit NAME [-EditUser U] [-EditSite S] [-EditMemo M] | rename OLD NEW | delete NAME | migrate [-DryRun] | put | setup | unlock | status | disconnect | folders [폴더,폴더] | folder-connect | folder-disconnect [--remove-file] | folder-status [--fresh]'
         exit 2
     }
 }

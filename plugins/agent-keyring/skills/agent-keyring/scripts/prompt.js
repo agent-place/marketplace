@@ -159,31 +159,44 @@ function ask(app, controller, setupResponse, values, info) {
     { key: 'user', label: '사용자 이름', secure: false },
     { key: 'pw', label: '암호', secure: true },
     { key: 'site', label: '웹사이트', secure: false },
-    { key: 'memo', label: '메모', secure: false },
+    // 메모는 긴 글이 보이게 5줄 높이로 줄을 바꿔 보인다(값은 한 줄. Return 은 저장)
+    { key: 'memo', label: '메모', secure: false, lines: 5 },
   ];
   const labelWidth = 90;
   const inputWidth = 300;
   const eyeWidth = 30;
-  const row = 30;
+  // 칸 사이 간격
+  const gap = 6;
   const header = 28;
-  const view = $.NSView.alloc.initWithFrame($.NSMakeRect(0, 0, labelWidth + inputWidth + eyeWidth, row * fields.length + header));
+  const heightOf = (f) => (f.lines ? f.lines * 16 + 8 : 24);
+  // 칸마다 아래쪽 y. 위 칸부터 쌓으므로 아래 칸의 높이를 더해 올라간다
+  const tops = fields.map((f, i) => fields.slice(i + 1).reduce((y, g) => y + heightOf(g) + gap, 0));
+  const body = tops[0] + heightOf(fields[0]) + gap;
+  const view = $.NSView.alloc.initWithFrame($.NSMakeRect(0, 0, labelWidth + inputWidth + eyeWidth, body + header));
 
   const gear = $.NSImage.imageWithSystemSymbolNameAccessibilityDescription('gearshape', '셋업');
   const setupButton = gear && !gear.isNil()
     ? $.NSButton.buttonWithImageTargetAction(gear, controller, 'openSetup:')
     : $.NSButton.buttonWithTitleTargetAction('셋업', controller, 'openSetup:');
   setupButton.bezelStyle = $.NSBezelStyleRecessed;
-  setupButton.toolTip = 'Bitwarden 셋업 (서버 · API 키 · 잠금 해제)';
-  setupButton.frame = $.NSMakeRect(labelWidth + inputWidth + eyeWidth - 28, row * fields.length + 2, 28, 24);
+  setupButton.toolTip = '동기화 설정';
+  setupButton.frame = $.NSMakeRect(labelWidth + inputWidth + eyeWidth - 28, body + 2, 28, 24);
   view.addSubview(setupButton);
 
   const inputs = fields.map((f, i) => {
-    const top = row * (fields.length - 1 - i);
+    const top = tops[i];
+    const height = heightOf(f);
     const label = $.NSTextField.labelWithString(f.label);
-    label.frame = $.NSMakeRect(0, top + 3, labelWidth - 8, 18);
-    const frame = $.NSMakeRect(labelWidth, top, inputWidth, 24);
+    label.frame = $.NSMakeRect(0, top + height - 21, labelWidth - 8, 18);
+    const frame = $.NSMakeRect(labelWidth, top, inputWidth, height);
     const plain = $.NSTextField.alloc.initWithFrame(frame);
     plain.stringValue = values[f.key];
+    if (f.lines) {
+      plain.usesSingleLineMode = false;
+      plain.cell.wraps = true;
+      plain.cell.scrollable = false;
+      plain.lineBreakMode = $.NSLineBreakByWordWrapping;
+    }
     view.addSubview(label);
     view.addSubview(plain);
     if (!f.secure) {

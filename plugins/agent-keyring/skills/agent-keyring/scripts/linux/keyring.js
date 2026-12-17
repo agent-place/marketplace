@@ -2,6 +2,7 @@
 'use strict';
 // agent-keyring 리눅스판 (데스크톱 리눅스 · 화면 없는 서버 · Android Termux). node 18 이상, 외부 모듈 없음.
 // 항목은 바탕 저장소(Secret Service · 암호화 파일, lib/store.js)에 두고, Bitwarden 이 연결돼 있으면 금고와 양방향으로 동기화한다(lib/bitwarden.js).
+// 동기화 폴더가 연결돼 있으면 폴더의 다른 기기 파일과도 맞춘다(lib/folder.js, 인터넷이 닿지 않는 PC 와 파일로 주고받기).
 // 명령은 macOS 스크립트와 같은 이름 · 같은 출력이다. 비밀 값은 출력 · 인자 · 로그에 남기지 않는다
 //   list [--site 주소] [--match 단어] [--any] [단어]   이름 · 사용자 이름 · 웹사이트 · 메모(탭 구분). 알림은 표준 오류
 //                                               --any: 웹사이트나 글자 중 하나만 맞아도 됨(한 번에 찾기)
@@ -10,7 +11,8 @@
 //                                               주소 근접도(호스트 · 포트 · 경로) 다음 요청 단어 · 주소 토큰의 BM25 순. --any: 그 뒤에 "== 주소가 다른 후보 ==" 줄과
 //                                               요청 단어 · --match 로만 찾은 항목. 주소가 맞는 항목이 없으면 종료 코드 1(다른 후보는 출력함)
 //                                               자동 받기: Bitwarden 이 연결돼 있으면 목록 전에(마지막 동기화가 하루보다 오래됐으면) ·
-//                                               거른 목록이 비면(1시간에 한 번까지) 동기화하고 15초까지 기다려 결과를 표준 오류 "== 자동 받기 ==" 아래에 낸다(autoPull).
+//                                               거른 목록이 비면(1시간에 한 번까지), 동기화 폴더에 다른 기기 파일이 새로 들어왔으면 주기와 관계없이
+//                                               동기화하고 15초까지 기다려 결과를 표준 오류 "== 자동 받기 ==" 아래에 낸다(autoPull).
 //                                               with 도 없는 항목이면 같게. 거른 목록에 찾는 항목이 이미 있으면 기다리지 않고 뒤에서 동기화한다
 //   get NAME user|site|memo                    속성 하나. 없으면 종료 코드 44
 //   save [keyring/NAME] [사용자 이름] [웹사이트] [메모]
@@ -19,13 +21,19 @@
 //   edit NAME [--user U] [--site S] [--memo M] 준 칸만 고침. 입력창 없이, 암호는 그대로(빈 문자열은 그 칸을 비움, 사용자 이름은 비울 수 없음).
 //                                               바뀐 칸이 없으면 "바뀐 칸 없음", 항목이 없으면 종료 코드 44
 //   rename OLD NEW · delete NAME               이름 변경 · 삭제
-//                                               save · edit · rename · delete · import 뒤에는 자동 동기화(Bitwarden 연결 · autoSync 가 false 가 아닐 때)
+//                                               save · edit · rename · delete · import 뒤에는 자동 동기화(Bitwarden 또는 폴더 연결 · autoSync 가 false 가 아닐 때)
 //   with NAME[:칸+칸][,NAME...] 명령 [인자...]  고른 칸만 환경 변수(<NAME>_USER · _PW · _URL · _MEMO)로 넣고 명령 하나 실행
-//   sync | sync --notice                        Bitwarden 과 양방향 동기화 · 마지막 동기화 실패 알림
-//   setup                                       Bitwarden 셋업 입력창(서버 주소 · API 키 · 마스터 암호)
+//   sync | sync --notice                        폴더 받기 -> Bitwarden 양방향 동기화 -> 폴더 쓰기 · 마지막 동기화 실패 알림
+//   setup                                       셋업 화면(키링 동기화): Bitwarden 탭(서버 주소 · API 키 · 마스터 암호) · 폴더 탭(폴더 · 기기 이름 · 동기화 암호).
+//                                               [저장]은 지금 탭만 처리한다. 폴더 탭은 연결 줄 다음에 첫 동기화 결과 줄을, Bitwarden 탭은 잠금 해제 줄 다음에 폴더 선택 결과를 출력한다
 //   bitwarden setup | folders | disconnect | unlock | sync | status
+//                                               setup: 셋업 화면을 Bitwarden 탭으로 연다
 //                                               disconnect: Bitwarden 연결 해지(내부 항목 · 로컬 사본 · 기준 상태 · 설정을 지움, 바탕 저장소 항목과 금고는 그대로)
 //                                               folders: 동기화할 폴더 선택 창(keyring 폴더는 늘 포함, 다른 폴더는 읽기 전용). unlock: 표준 입력의 마스터 암호로 잠금 해제
+//   folder connect | disconnect [--remove-file] | status
+//                                               connect: 표준 입력 JSON {path, name, pass, confirm} 으로 동기화 폴더를 연결하고 첫 동기화를 한다
+//                                               (폴더에 .keyring 파일이 없으면 confirm 이 pass 와 같아야 함). disconnect: 폴더 키 · 병합 기준 · 폴더 경로를 지움
+//                                               (기기 ID 와 바탕 저장소 항목은 남김. --remove-file: 폴더의 이 PC 파일도 지움)
 //   tui <요청 파일>                             (내부) 보이는 터미널에서 입력창을 실행
 //   store                                       쓰는 저장소
 //   import [--file 파일]... scan | apply [--remove-source (--backup | --no-backup)] 번호[=이름] ...
@@ -164,12 +172,12 @@ function screenEnv() {
   return env;
 }
 
-/** 입력창 종류(save · bitwarden)에 맞는 화면 함수 */
+/** 입력창 종류(save · sync · folders)에 맞는 화면 함수. 예전 종류 bitwarden 은 셋업 화면(sync) */
 function screenFor(screens, kind) {
   if (kind === 'save') {
     return screens.saveScreen;
   }
-  return kind === 'folders' ? screens.foldersScreen : screens.bitwardenScreen;
+  return kind === 'folders' ? screens.foldersScreen : screens.syncScreen;
 }
 
 /** 입력창을 띄운다. 터미널에 붙어 있으면 그 자리에서, 아니면 사용자가 보는 터미널에 */
@@ -181,7 +189,7 @@ async function showScreen(kind, req, manualArgs) {
   }
   const job = makeJob(Object.assign({ kind, env: screenEnv() }, req));
   try {
-    const r = runVisible(job, [NODE, SELF, 'tui', job.req], kind === 'save' ? '키링 저장' : kind === 'folders' ? '키링 Bitwarden 폴더' : '키링 Bitwarden 셋업');
+    const r = runVisible(job, [NODE, SELF, 'tui', job.req], kind === 'save' ? '키링 저장' : kind === 'folders' ? '키링 Bitwarden 폴더' : '키링 동기화');
     if (r.result) {
       return r.result;
     }
@@ -411,8 +419,12 @@ function syncNotice() {
   if (!m || Number(m[1]) === 0) {
     return [];
   }
-  const reason = lines.slice(0, -1).reverse().find((l) => l.trim()) || '';
-  return [`[agent-keyring 알림] Bitwarden 과 동기화하지 못했습니다 (${m[2]}): ${reason.replace(/^실패: /, '')}`];
+  // 까닭은 마지막 "실패:" 줄(폴더 목록 줄이 뒤에 붙으므로), 없으면 마지막 줄
+  const body = lines.slice(0, -1).reverse();
+  const reason = body.find((l) => /^실패: /.test(l)) || body.find((l) => l.trim()) || '';
+  const c = C.readConfig();
+  const what = c.bitwarden && c.bitwarden.server ? 'Bitwarden 과' : '폴더와';
+  return [`[agent-keyring 알림] ${what} 동기화하지 못했습니다 (${m[2]}): ${reason.replace(/^실패: /, '')}`];
 }
 
 /** 업데이트 · 변경 내역 알림(update --notice)을 표준 오류로. 네트워크를 기다리지 않고, 실패해도 목록은 그대로 */
@@ -424,7 +436,7 @@ async function updateNotice() {
   }
 }
 
-/** 동기화: 바탕 저장소와 Bitwarden 을 양방향으로 맞추고 결과를 last-sync.log 에 남긴다 */
+/** 동기화: 바탕 저장소를 폴더의 다른 기기 파일 · Bitwarden 과 맞추고 결과를 last-sync.log 에 남긴다 */
 async function cmdSync(args) {
   if (args[0] === '--notice') {
     syncNotice().forEach(out);
@@ -447,7 +459,7 @@ async function cmdSync(args) {
   }
   let code;
   try {
-    code = await bitwardenSync(say);
+    code = await syncAll(say);
   } catch (e) {
     say(`실패: ${e.message}`);
     code = 1;
@@ -465,6 +477,8 @@ async function cmdSync(args) {
  * 오래됐으면 동기화를 따로 떠 있는 프로세스로 시작하고 KS_PULL_WAIT 초(기본 15)까지 기다린다. 결과는 표준 오류 "== 자동 받기 ==" 아래.
  * 시간 안에 끝나지 않으면 그 프로세스는 뒤에서 계속한다(출력은 파일로만 보내 부른 쪽의 출력 파이프를 붙잡지 않음)
  * noWait 면 기다리지 않고 뒤에서 받는다(거른 목록에 찾는 항목이 이미 있을 때. 결과는 다음 목록 때 알림)
+ * 동기화 폴더에 다른 기기 파일이 새로 들어왔으면(lib/folder.js freshFiles, 로컬 파일 확인만) 주기와 관계없이 받는다.
+ * 폴더만 연결된 PC 는 주기 받기를 하지 않는다(받을 것이 폴더 파일뿐이고, 폴더가 없을 때 받기를 시작하지 않기 위함)
  * @return {Promise<number>} 0 받지 않음 · 3 끝남 · 4 뒤에서 계속
  */
 async function autoPull(mode, noWait) {
@@ -475,15 +489,21 @@ async function autoPull(mode, noWait) {
   if (fs.existsSync(path.join(dir, 'sync.lock'))) {
     return 0;
   }
-  const every = 60 * Number(mode === 'miss' ? process.env.KS_PULL_MISS || 60 : process.env.KS_PULL_EVERY || 1440);
   const started = path.join(dir, 'last-sync.started');
-  for (const f of [syncLogFile(), started]) {
-    try {
-      if (Date.now() - fs.statSync(f).mtimeMs < every * 1000) {
-        return 0;
+  if (!require('./lib/folder').freshFiles()) {
+    const c = C.readConfig();
+    if (!(c.bitwarden && c.bitwarden.server)) {
+      return 0;
+    }
+    const every = 60 * Number(mode === 'miss' ? process.env.KS_PULL_MISS || 60 : process.env.KS_PULL_EVERY || 1440);
+    for (const f of [syncLogFile(), started]) {
+      try {
+        if (Date.now() - fs.statSync(f).mtimeMs < every * 1000) {
+          return 0;
+        }
+      } catch (e) {
+        // 없으면 오래된 것으로 봄
       }
-    } catch (e) {
-      // 없으면 오래된 것으로 봄
     }
   }
   fs.writeFileSync(started, '');
@@ -525,13 +545,109 @@ async function autoPull(mode, noWait) {
 }
 
 /**
- * Bitwarden 동기화(sync 의 본문). 오류는 "실패:" 줄로 남겨 목록 알림이 읽게 한다
+ * 동기화의 본문. 폴더가 연결돼 있으면 (1) 폴더 받기 (2) Bitwarden 동기화(연결돼 있으면) (3) 폴더 쓰기 순서로 한다(macOS bw.js cmdSync 와 같은 구조).
+ * 출력: 요약 줄(Bitwarden 이 있으면 Bitwarden 요약 다음에 "폴더 받기:" 줄), 폴더 받기 줄, Bitwarden 줄, "폴더 <경로>" 와 기기 파일 목록.
+ * 종료 코드는 Bitwarden 결과를 따른다(오프라인 2 등). 폴더에 접근할 수 없는 것은 경고 줄만 내고, 폴더에서 받은 항목을 쓰지 못하면 1.
+ * 한 단계의 예외는 "실패:" 줄로 바꾸고 다음 단계를 계속한다(폴더 받기가 멈춰도 Bitwarden 동기화를 함). 기록부는 마지막에 늘 쓴다.
+ * 바탕 저장소 목록을 읽지 못하면 세 단계를 모두 하지 않는다(빈 목록을 모두 지운 것으로 보지 않게). 목록에는 있지만 값을 읽지 못한 항목은 세 단계 모두 건드리지 않고 실패 줄을 낸다
  * @return {Promise<number>} 종료 코드
  */
-async function bitwardenSync(say) {
+async function syncAll(say) {
+  const c = C.readConfig();
+  if (!(c.folder && c.folder.path)) {
+    return bitwardenSync(say);
+  }
+  const folder = require('./lib/folder');
+  const { readLocal, unreadableLine } = require('./lib/store');
+  const bwOn = Boolean(c.bitwarden && c.bitwarden.server);
+  const store = openStore();
+  const ledger = C.readLedger();
+  const before = JSON.stringify(ledger);
+  let code = 0;
+  try {
+    let st = null;
+    try {
+      st = folder.state(store);
+    } catch (e) {
+      st = null;
+    }
+    let unreadable;
+    try {
+      ({ unreadable } = readLocal(store));
+    } catch (e) {
+      say(`실패: 바탕 저장소 항목 목록을 읽지 못해 동기화하지 않았습니다 (${e.message})`);
+      return 1;
+    }
+    let fin = null;
+    if (st) {
+      try {
+        fin = folder.syncIn(store, ledger);
+      } catch (e) {
+        fin = { error: e.message };
+      }
+    }
+    const bwLines = [];
+    if (bwOn) {
+      try {
+        code = await bitwardenSync((x) => bwLines.push(x), ledger, true);
+      } catch (e) {
+        bwLines.push(`실패: ${e.message}`);
+        code = 1;
+      }
+    }
+    let head;
+    if (!st) {
+      head = '실패: 폴더 키(keyring/KS_FOLDER_KEY)가 없어 폴더와 동기화하지 못했습니다. "keyring.js folder connect" 로 다시 연결하십시오.';
+      code = code || 1;
+    } else if (fin.error !== undefined) {
+      head = `실패: 폴더에서 받지 못했습니다 (${fin.error})`;
+      code = code || 1;
+    } else if (fin.missing) {
+      head = fin.lines[0];
+    } else {
+      const n = fin.counts;
+      head = bwOn ? `폴더 받기: 받음 ${n.down}, 지움 ${n.delLocal}, 충돌 ${n.conflict}`
+        : `동기화했습니다: 받음 ${n.down}, 바탕 저장소에서 지움 ${n.delLocal}, 충돌 ${n.conflict}, 실패 ${n.fail} (항목 ${fin.items}개)`;
+      if (n.fail) {
+        code = code || 1;
+      }
+    }
+    bwLines.slice(0, 1).forEach(say);
+    say(head);
+    if (unreadable.length) {
+      say(unreadableLine(unreadable));
+      code = code || 1;
+    }
+    if (fin && fin.lines && !fin.missing) {
+      fin.lines.forEach(say);
+    }
+    bwLines.slice(1).forEach(say);
+    if (st) {
+      try {
+        folder.syncOut(store, ledger).forEach(say);
+      } catch (e) {
+        say(`실패: 폴더에 쓰지 못했습니다 (${e.message})`);
+        code = code || 1;
+      }
+    }
+  } finally {
+    // 앞 단계가 중간에 멈춰도 기록부를 남긴다(Bitwarden 동기화가 붙인 ro 표시를 잃지 않게)
+    if (JSON.stringify(ledger) !== before) {
+      C.writeLedger(ledger);
+    }
+  }
+  return code;
+}
+
+/**
+ * Bitwarden 동기화. 오류는 "실패:" 줄로 남겨 목록 알림이 읽게 한다. ledger 는 같은 실행의 폴더 받기와 함께 쓰는 원래 수정 시각 기록부,
+ * noted 는 읽지 못한 항목 줄을 부른 쪽(syncAll)이 낸다는 표시
+ * @return {Promise<number>} 종료 코드
+ */
+async function bitwardenSync(say, ledger, noted) {
   const bw = require('./lib/bitwarden');
   try {
-    (await bw.sync(openStore())).forEach(say);
+    (await bw.sync(openStore(), ledger, noted)).forEach(say);
     return 0;
   } catch (e) {
     if (!e.ksCode) {
@@ -543,10 +659,10 @@ async function bitwardenSync(say) {
   }
 }
 
-/** Bitwarden 이 연결돼 있고 자동 동기화를 끄지 않았는지(config.json 의 bitwarden.server · autoSync) */
+/** Bitwarden 이나 동기화 폴더가 연결돼 있고 자동 동기화를 끄지 않았는지(config.json 의 bitwarden.server · folder.path · autoSync) */
 function syncOn() {
   const c = C.readConfig();
-  return Boolean(c.bitwarden && c.bitwarden.server) && c.autoSync !== false;
+  return Boolean((c.bitwarden && c.bitwarden.server) || (c.folder && c.folder.path)) && c.autoSync !== false;
 }
 
 /** 저장 · 이름 변경 · 삭제 · 옮기기 뒤 자동 동기화. 실패해도 부른 명령의 결과는 바꾸지 않는다 */
@@ -562,7 +678,7 @@ async function autoSync() {
 
 /**
  * bitwarden setup | folders | disconnect | unlock | sync | status
- *   setup: 입력창(서버 주소 · API 키 · 마스터 암호)으로 잠금을 푼다. 값은 입력창 안에서만 쓴다
+ *   setup: 셋업 화면을 Bitwarden 탭으로 연다(cmdSetup)
  *   unlock: 표준 입력의 마스터 암호로 잠금 해제(셋업을 마친 뒤 다시 잠금 해제할 때 · 시험용)
  */
 async function cmdBitwarden(args) {
@@ -570,23 +686,7 @@ async function cmdBitwarden(args) {
   const sub = args[0];
   const base = openStore();
   if (sub === 'setup') {
-    const c = C.readConfig();
-    const api = base.get('KS_BW_API', false);
-    const r = await showScreen('bitwarden', { server: (c.bitwarden || {}).server || 'https://vault.bitwarden.com', clientId: api ? api.user : '' }, ['bitwarden', 'setup']);
-    if (r.status === 'cancel') {
-      out('취소됨');
-      return 1;
-    }
-    if (r.status !== 'saved') {
-      out(r.message || '셋업하지 못함');
-      return r.status === 'no-terminal' ? 3 : 1;
-    }
-    out(r.message);
-    // 잠금 해제에 이어 동기화할 폴더를 고른다
-    if (r.next === 'folders' && !r.disconnected) {
-      return cmdBitwarden(['folders']);
-    }
-    return 0;
+    return cmdSetup([], 'bitwarden');
   }
   if (sub === 'disconnect') {
     bw.disconnect(base).forEach(out);
@@ -630,11 +730,90 @@ async function cmdBitwarden(args) {
   return 2;
 }
 
+// ── 동기화 폴더 ───────────────────────────────────────────
+
+/**
+ * folder connect | disconnect [--remove-file] | status
+ *   connect: 표준 입력 JSON {path, name, pass, confirm}. 연결되면 첫 동기화를 한다. 입력이 틀리면(암호 · 암호 확인 · 기기 이름) 종료 코드 1
+ */
+async function cmdFolder(args) {
+  const folder = require('./lib/folder');
+  const sub = args[0];
+  if (sub === 'connect' && args.length === 1) {
+    let o;
+    try {
+      o = JSON.parse(fs.readFileSync(0, 'utf8'));
+    } catch (e) {
+      o = null;
+    }
+    if (!o || typeof o !== 'object') {
+      out('표준 입력에 JSON {"path", "name", "pass", "confirm"} 을 넣으십시오.');
+      return 2;
+    }
+    try {
+      folder.connect(o).forEach(out);
+    } catch (e) {
+      if (e instanceof folder.FolderError) {
+        out(e.message);
+        return 1;
+      }
+      throw e;
+    }
+    await cmdSync([]);
+    return 0;
+  }
+  if (sub === 'disconnect' && (args.length === 1 || (args.length === 2 && args[1] === '--remove-file'))) {
+    folder.disconnect({ removeFile: args[1] === '--remove-file' }).forEach(out);
+    return 0;
+  }
+  if (sub === 'status' && args.length === 1) {
+    folder.status().forEach(out);
+    return 0;
+  }
+  out('사용: keyring.js folder connect | disconnect [--remove-file] | status');
+  return 2;
+}
+
 // ── 셋업 · GitHub 로그인 ────────────────────────────────────
 
-/** 셋업: Bitwarden 서버 주소 · API 키 · 마스터 암호 입력창으로 잠금 해제 */
-async function cmdSetup() {
-  return cmdBitwarden(['setup']);
+/**
+ * 셋업: 셋업 화면(lib/screens.js syncScreen)을 띄우고 결과 줄을 출력한다. 값(암호 · API 키)은 화면 안에서만 쓴다.
+ *   폴더 탭 [저장]: 연결(또는 경로 · 기기 이름 변경) 줄 -> 첫 동기화 결과 줄(실패하면 "첫 동기화 종료 코드: N" 도) -> 기기 이름을 바꿨으면 예전 이름 파일 정리 줄
+ *   Bitwarden 탭 [저장]: 잠금 해제 줄 -> 동기화할 폴더 선택 화면. 해지: 해지 줄
+ *   닫으면 "취소했습니다"(종료 코드 1), 띄울 터미널이 없으면 종료 코드 3 과 사용자가 직접 실행할 명령
+ * @param {string} [tab] 처음 열 탭(bitwarden | folder). 없으면 폴더만 연결된 PC 는 폴더, 그 밖에는 Bitwarden
+ */
+async function cmdSetup(args, tab) {
+  const r = await showScreen('sync', tab ? { tab } : {}, tab === 'bitwarden' ? ['bitwarden', 'setup'] : ['setup']);
+  if (r.status === 'cancel') {
+    out('취소했습니다');
+    return 1;
+  }
+  if (r.status !== 'saved') {
+    out(r.message || '셋업하지 못했습니다');
+    return r.status === 'no-terminal' ? 3 : 1;
+  }
+  out(r.message);
+  if (r.disconnected) {
+    return 0;
+  }
+  if (r.next === 'sync') {
+    // 첫 동기화: 실패해도 결과 줄이 보이게 출력하고 셋업은 성공으로 끝낸다(macOS · Windows 와 같음)
+    const code = await cmdSync([]);
+    if (code !== 0) {
+      out(`첫 동기화 종료 코드: ${code}`);
+    }
+    // 경로 · 기기 이름만 바꾼 경우: 새 이름으로 쓴 뒤 예전 이름의 이 PC 파일을 지운다(다시 연결한 경우는 지우지 않음)
+    if (r.renamedFrom) {
+      require('./lib/folder').removeOldFile(r.renamedFrom).forEach(out);
+    }
+    return 0;
+  }
+  // 잠금 해제에 이어 동기화할 폴더를 고른다
+  if (r.next === 'folders') {
+    return cmdBitwarden(['folders']);
+  }
+  return 0;
 }
 
 /** (내부) 보이는 터미널에서 입력창을 실행하고 결과를 결과 파일에 씀 */
@@ -704,8 +883,9 @@ async function main(argv) {
     case 'migrate': return cmdMigrate(args);
     case 'update': return require('./lib/update').runUpdate(args, out, err, [NODE, SELF]);
     case 'bitwarden': return cmdBitwarden(args);
+    case 'folder': return cmdFolder(args);
     default:
-      out('사용: keyring.js list | get | save | edit | rename | delete | with | sync | setup | store | import | migrate | update | bitwarden');
+      out('사용: keyring.js list | get | save | edit | rename | delete | with | sync | setup | store | import | migrate | update | bitwarden | folder');
       return 2;
   }
 }

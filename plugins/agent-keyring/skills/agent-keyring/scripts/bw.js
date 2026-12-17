@@ -2,18 +2,26 @@
 // macOS 기본 JXA 와 CommonCrypto · URLSession 만 쓴다(노드 · bw CLI 불필요). Argon2id 는 macOS 의 jsc 로 argon2.js 를 실행한다.
 // 금고의 keyring 폴더는 양방향, 셋업에서 고른 다른 폴더는 Bitwarden -> 키체인 읽기 전용 사본이다.
 // 키체인에는 항목(keyring/NAME)과 내부 항목만 둔다: 개인 API 키(keyring/KS_BW_API, 계정 = client_id, 암호 = client_secret),
-// 복호화한 사용자 키(keyring/KS_BW_KEY), 만료 전 접근 토큰(keyring/KS_BW_TOKEN). 마스터 암호는 저장하지 않는다.
+// 복호화한 사용자 키(keyring/KS_BW_KEY), 만료 전 접근 토큰(keyring/KS_BW_TOKEN), 폴더 동기화 키(keyring/KS_FOLDER_KEY). 마스터 암호는 저장하지 않는다.
 // 설정 폴더의 bitwarden/ 에는 받은 금고 사본(vault.json, 암호문 그대로)과 동기화 기준(base.json, 항목 ID · 수정 시각 · 값 해시)을 둔다.
 // 사용:
-//   osascript -l JavaScript bw.js setup           셋업 창(서버 주소 · API 키 · 마스터 암호)으로 잠금을 풀고, 이어서 동기화할 폴더를 고른다
+//   osascript -l JavaScript bw.js setup           셋업 창(키링 동기화). Bitwarden 탭: 서버 주소 · API 키 · 마스터 암호로 잠금을 풀고 동기화할 폴더를 고른다.
+//                                                 폴더 탭: 폴더 · 기기 이름 · 동기화 암호로 동기화 폴더를 연결하고 첫 동기화를 한다. [저장]은 지금 탭만 처리한다
 //   osascript -l JavaScript bw.js folders         동기화할 폴더 선택 창. keyring 폴더는 늘 포함, 다른 폴더는 읽기 전용(config.json 의 extraFolders)
 //   osascript -l JavaScript bw.js disconnect      Bitwarden 연결 해지: 내부 항목 · 금고 사본 · 기준 · 설정을 지운다(키체인 항목 · Bitwarden 금고는 그대로)
 //   osascript -l JavaScript bw.js unlock          표준 입력의 마스터 암호로 사용자 키를 풀어 키체인에 둔다(셋업을 마친 뒤 · 시험용)
-//   osascript -l JavaScript bw.js sync            키체인과 Bitwarden 을 3방향 병합으로 맞춘다(sync.sh 가 부른다). 오프라인이면 종료 코드 2
+//   osascript -l JavaScript bw.js sync            키체인과 Bitwarden · 동기화 폴더를 맞춘다(sync.sh 가 부른다). 오프라인이면 종료 코드 2
 //   osascript -l JavaScript bw.js pull            금고 사본만 받는다(동기화하지 않음)
 //   osascript -l JavaScript bw.js status          서버 · 계정 · 잠금 해제 여부 · 동기화한 항목 수 · 마지막으로 받은 시각
+// 동기화 폴더(인터넷이 닿지 않는 PC 와 사용자가 옮기는 암호화 파일 .keyring 로 주고받기. 리눅스와 같은 파일 · 규칙, 아래 "폴더 동기화" 참고):
+//   osascript -l JavaScript bw.js folder-connect  표준 입력 JSON {path, name, pass, confirm} 으로 연결하고 첫 동기화를 한다. 입력이 틀리면 종료 코드 1
+//   osascript -l JavaScript bw.js folder-disconnect [--remove-file]   연결 해지(폴더 키 · 병합 기준 · 설정의 폴더 경로). --remove-file 은 폴더의 이 PC 파일도 지운다
+//   osascript -l JavaScript bw.js folder-status [--fresh]   폴더 · 기기 · 파일 목록. --fresh 는 출력 없이 새로 들어온 다른 기기 파일이 있으면 0, 없으면 1(sync.sh --pull)
+//   sync 는 폴더가 연결돼 있으면 폴더 받기 -> Bitwarden(연결돼 있으면) -> 폴더 쓰기 순서로 한다. Bitwarden 없이 폴더만으로도 동작한다
 // 종료 코드: 0 성공, 1 실패, 2 네트워크(오프라인), 4 잠금 해제 필요, 5 마스터 암호 틀림
-// 시험용 환경 변수: KS_CONF_DIR(설정 폴더), KS_KEYCHAIN(키체인 파일), KS_BW_CACERT(자체 서명 서버의 인증서)
+// 시험용 환경 변수: KS_CONF_DIR(설정 폴더), KS_KEYCHAIN(키체인 파일), KS_BW_CACERT(자체 서명 서버의 인증서),
+//   KS_SETUP_TAB(셋업 창의 처음 탭 bitwarden | folder), KS_SETUP_SCRIPT(셋업 창을 띄우지 않고 단계 JSON 실행, setupScriptStep),
+//   KS_TEST_LIST_FAIL(1 이면 키체인 목록 읽기가 실패한 것으로), KS_TEST_UNREADABLE(쉼표로 나눈 이름. 목록에는 있지만 값을 읽지 못한 것으로)
 ObjC.import('Foundation');
 ObjC.import('stdlib');
 
@@ -245,17 +253,21 @@ const stretch = (mk) => ({ kind: 'legacy', enc: hkdfExpand(mk, 'enc'), mac: hkdf
 const toU8 = (d) => new Uint8Array(bytes(d));
 const fromU8 = (u8) => hexData(Array.from(u8).map((b) => (b < 16 ? '0' : '') + b.toString(16)).join(''));
 
-// Bitwarden v2 암호화(형식 7, COSE) 처리기. cose.js 를 처음 쓸 때 불러온다
-let COSE = null;
+// 공용 모듈(cose.js · folder.js)에 넣는 기본 연산. 처음 쓸 때 만든다
+let PRIM = null;
 
-/** cose.js 에 macOS CommonCrypto 기본 연산(AES-ECB 한 블록, AES-GCM)을 넣어 만든다 */
-function cose() {
-  if (COSE) {
-    return COSE;
+/**
+ * 공용 모듈(cose.js · folder.js)에 넣는 macOS CommonCrypto 기본 연산. 바이트는 모두 Uint8Array.
+ * aesEcb(키, 한 블록) · gcmEncrypt(키, iv, aad, 평문) -> {ct, tag} · gcmDecrypt(키, iv, aad, 암호문, 태그, 태그가 틀리면 예외) ·
+ * hmac(키, 데이터, HMAC-SHA256) · random(n) · argon2id(암호, salt, {t, m, p}, 32바이트. argon2Key 와 같이 jsc 로 계산)
+ */
+function cryptoPrim() {
+  if (PRIM) {
+    return PRIM;
   }
   ObjC.bindFunction('CCCryptorGCMOneshotEncrypt', ['int', ['unsigned int', 'void *', 'unsigned long', 'void *', 'unsigned long', 'void *', 'unsigned long', 'void *', 'unsigned long', 'void *', 'void *', 'unsigned long']]);
   ObjC.bindFunction('CCCryptorGCMOneshotDecrypt', ['int', ['unsigned int', 'void *', 'unsigned long', 'void *', 'unsigned long', 'void *', 'unsigned long', 'void *', 'unsigned long', 'void *', 'void *', 'unsigned long']]);
-  const prim = {
+  PRIM = {
     aesEcb: (k, block) => {
       const key = fromU8(k);
       const input = fromU8(block);
@@ -293,15 +305,51 @@ function cose() {
       }
       return ct.length ? toU8(out) : new Uint8Array(0);
     },
+    hmac: (k, data) => toU8(hmac(fromU8(k), fromU8(data))),
     random: (n) => toU8(random(n)),
+    argon2id: (pass, salt, o) => toU8(argon2Key(fromU8(pass), fromU8(salt), o.t, o.m, o.p)),
   };
-  const src = $.NSString.stringWithContentsOfFileEncodingError(`${selfDir()}/cose.js`, $.NSUTF8StringEncoding, null);
+  return PRIM;
+}
+
+/**
+ * 이 스크립트 폴더의 공용 모듈(cose.js · folder.js)을 불러와 names 의 전역 이름들을 돌려준다
+ * @param {string} file
+ * @param {string[]} names
+ * @return {Object}
+ */
+function loadShared(file, names) {
+  const src = $.NSString.stringWithContentsOfFileEncodingError(`${selfDir()}/${file}`, $.NSUTF8StringEncoding, null);
   if (src.isNil()) {
-    throw new KsError('cose.js 를 찾지 못했습니다', 1);
+    throw new KsError(`${file} 를 찾지 못했습니다`, 1);
   }
-  const lib = (0, eval)(`(function () {${src.js}\nreturn { createCose: createCose };\n})()`);
-  COSE = lib.createCose(prim);
+  return (0, eval)(`(function () {${src.js}\nreturn { ${names.map((n) => `${n}: ${n}`).join(', ')} };\n})()`);
+}
+
+// Bitwarden v2 암호화(형식 7, COSE) 처리기. cose.js 를 처음 쓸 때 불러온다
+let COSE = null;
+
+/** cose.js 에 macOS CommonCrypto 기본 연산(AES-ECB 한 블록, AES-GCM)을 넣어 만든다 */
+function cose() {
+  if (!COSE) {
+    COSE = loadShared('cose.js', ['createCose']).createCose(cryptoPrim());
+  }
   return COSE;
+}
+
+// 폴더 동기화 파일 형식 · 병합 판정. folder.js 를 처음 쓸 때 불러온다
+let FOLDER = null;
+
+/**
+ * folder.js(리눅스와 같은 파일 형식 · 병합 판정)에 기본 연산을 넣어 만든다. FolderError · MIN_PASS 를 함께 둔다
+ * @return {Object} createFolder(cryptoPrim()) 의 결과 + { FolderError, MIN_PASS }
+ */
+function folderLib() {
+  if (!FOLDER) {
+    const lib = loadShared('folder.js', ['createFolder', 'FolderError', 'MIN_PASS']);
+    FOLDER = Object.assign(lib.createFolder(cryptoPrim()), { FolderError: lib.FolderError, MIN_PASS: lib.MIN_PASS });
+  }
+  return FOLDER;
 }
 
 /**
@@ -763,6 +811,8 @@ function fetchVault(conf, u) {
         return {
           id: f(c, 'id'), folderId: f(c, 'folderId'), key: f(c, 'key') || null, name: f(c, 'name'), notes: f(c, 'notes') || null,
           username: f(l, 'username') || null, password: f(l, 'password') || null, uri: uris.length ? f(uris[0], 'uri') : null,
+          // 사용자 지정 칸(나눈 암호의 조각이 들어 있을 수 있음. 암호문 그대로)
+          fields: (f(c, 'fields') || []).map((x) => ({ name: f(x, 'name') || null, value: f(x, 'value') || null })),
           revisionDate: f(c, 'revisionDate'),
         };
       }),
@@ -1019,6 +1069,94 @@ const encStr = (s, key) => {
   return key.kind === 'xaes' ? cose().encryptText(s, key) : encrypt(utf8(s), key);
 };
 
+// Bitwarden 서버의 칸 한도(암호화한 문자열 길이). 넘으면 서버가 400 으로 거부한다.
+// 메모 · 웹사이트 · 이름은 저장 때 한도(메모 256자, 웹사이트 256바이트)가 더 작아 넘지 않는다
+const BW_MAX_PW = 5000;
+const BW_MAX_USER = 1000;
+
+// 긴 암호 나누기. 암호 칸 하나에 들어가지 않는 암호는 앞부분을 암호 칸에, 나머지를 숨김 사용자 지정 칸 keyring-pw-2, keyring-pw-3, … 에 차례로 넣는다.
+// keyring-pw-sha 에 전체 값의 SHA-256(base64)을 두어 폰 · 웹 금고에서 암호 칸만 고친 경우를 가린다(그때는 암호 칸 값을 쓴다).
+// 메모 끝에는 폰 · 웹 금고에서 보는 사람을 위한 안내(PW_NOTE)를 붙이고, 받을 때 떼어 낸다
+const PW_PART = 'keyring-pw-';
+const PW_SHA = 'keyring-pw-sha';
+const PW_PART_BYTES = 3000;
+const PW_MAX_PARTS = 20;
+const PW_NOTE = '[agent-keyring] 암호가 길어 나눠 저장함: 암호 칸 값 뒤에 숨김 칸 keyring-pw-2, keyring-pw-3 … 의 값을 차례로 이어 붙인 것이 전체 암호. 이 안내와 숨김 칸은 키링 동기화가 관리함';
+const PW_NOTE_RE = /(?:\n\n)?\[agent-keyring\] 암호가 길어 나눠 저장함:[\s\S]*$/;
+
+/** UTF-8 바이트 수 */
+const utf8Len = (t) => unescape(encodeURIComponent(t)).length;
+
+/** 칸 하나에 들어가면 [pw], 아니면 UTF-8 PW_PART_BYTES 바이트 이하 조각들(글자 중간에서 자르지 않음) */
+function splitPw(pw, k) {
+  const enc = encStr(pw, k);
+  if (!enc || enc.length <= BW_MAX_PW) {
+    return [pw];
+  }
+  const parts = [];
+  let cur = '';
+  let n = 0;
+  Array.from(pw).forEach((ch) => {
+    const b = utf8Len(ch);
+    if (n + b > PW_PART_BYTES && cur) {
+      parts.push(cur);
+      cur = '';
+      n = 0;
+    }
+    cur += ch;
+    n += b;
+  });
+  parts.push(cur);
+  return parts;
+}
+
+/** 우리가 쓰는 숨김 칸인지(이름을 풀어 봄) */
+const isPwField = (x, k) => decStr(x.name, k).startsWith(PW_PART);
+
+/** 나눈 암호의 숨김 칸(조각 2번부터 + 검사값). 나누지 않았으면 [] */
+function pwFields(parts, pw, k) {
+  if (parts.length < 2) {
+    return [];
+  }
+  return parts.slice(1).map((p, i) => ({ type: 1, name: encStr(`${PW_PART}${i + 2}`, k), value: encStr(p, k), linkedId: null }))
+    .concat([{ type: 1, name: encStr(PW_SHA, k), value: encStr(toB64(sha256(utf8(pw))), k), linkedId: null }]);
+}
+
+/** Bitwarden 메모: 나눈 암호면 안내를 덧붙인다 */
+const noteText = (memo, split) => (split ? (memo ? `${memo}\n\n${PW_NOTE}` : PW_NOTE) : memo);
+
+/** 항목의 전체 암호. 숨김 칸 조각을 이어 붙이고, 검사값이 맞지 않으면(암호 칸만 고침) 암호 칸 값 */
+function cipherPw(c, k) {
+  const pw = decStr(c.password, k);
+  const fields = (c.fields || []).map((x) => ({ name: decStr(x.name, k), value: decStr(x.value, k) }));
+  const parts = fields.filter((x) => /^\d+$/.test(x.name.slice(PW_PART.length)) && x.name.startsWith(PW_PART))
+    .sort((a, b) => Number(a.name.slice(PW_PART.length)) - Number(b.name.slice(PW_PART.length)));
+  const sha = fields.find((x) => x.name === PW_SHA);
+  if (!parts.length || !sha) {
+    return pw;
+  }
+  const full = pw + parts.map((x) => x.value).join('');
+  return toB64(sha256(utf8(full))) === sha.value ? full : pw;
+}
+
+/** 항목의 메모(나눈 암호 안내를 뗌) */
+const cipherMemo = (c, k) => decStr(c.notes, k).replace(PW_NOTE_RE, '');
+
+/** 한도를 넘으면 오류(limit). 서버에 보내기 전에 확인해 매 동기화 실패로 남지 않게 한다 */
+function checkLimits(user, pw, encUser, parts) {
+  const fail = (m) => {
+    const e = new KsError(m, 1);
+    e.limit = true;
+    throw e;
+  };
+  if (encUser && encUser.length > BW_MAX_USER) {
+    fail(`사용자 이름 ${utf8Len(user)}바이트. Bitwarden 은 암호화 뒤 ${BW_MAX_USER}자(원문 약 ${Math.floor((BW_MAX_USER - 80) * 3 / 4)}바이트)까지 받음`);
+  }
+  if (parts.length > PW_MAX_PARTS) {
+    fail(`암호 ${utf8Len(pw)}바이트. 나눠 담을 수 있는 크기(${PW_MAX_PARTS * PW_PART_BYTES}바이트)를 넘음`);
+  }
+}
+
 /**
  * 로그인 항목의 URI 한 칸. 공식 클라이언트는 uriChecksum(URI 의 SHA-256 base64 를 암호화한 값)이 맞지 않는 URI 를 버리므로 함께 넣는다
  * @return {{uri: string, uriChecksum: string, match: null}}
@@ -1105,17 +1243,25 @@ function putItem(s, name, user, site, memo, pw) {
     const c = fullCipher(s, old.cipher.id);
     const k = old.key;
     const login = c.login || {};
-    const oldPw = decStr(old.cipher.password, k);
+    const oldPw = cipherPw(old.cipher, k);
     if (oldPw && oldPw !== pw) {
-      c.passwordHistory = [{ password: encStr(oldPw, k), lastUsedDate: now }].concat(c.passwordHistory || []).slice(0, 5);
+      // 칸 하나에 들어가지 않는 예전 값은 암호 기록에 남기지 않는다(기록 칸도 같은 한도)
+      const h = encStr(oldPw, k);
+      if (h.length <= BW_MAX_PW) {
+        c.passwordHistory = [{ password: h, lastUsedDate: now }].concat(c.passwordHistory || []).slice(0, 5);
+      }
       login.passwordRevisionDate = now;
     }
+    const parts = splitPw(pw, k);
     login.username = encStr(user, k);
-    login.password = encStr(pw, k);
+    checkLimits(user, pw, login.username, parts);
+    login.password = encStr(parts[0], k);
+    // 사용자가 더한 다른 사용자 지정 칸은 그대로 두고 우리 숨김 칸만 바꾼다
+    c.fields = (c.fields || []).filter((x) => !isPwField(x, k)).concat(pwFields(parts, pw, k));
     const uris = login.uris || [];
     login.uris = site ? [Object.assign({}, uris[0] || {}, uriEntry(site, k), { match: uris[0] ? uris[0].match : null })].concat(uris.slice(1)) : uris.slice(1);
     c.login = login;
-    c.notes = encStr(memo, k);
+    c.notes = encStr(noteText(memo, parts.length > 1), k);
     c.lastKnownRevisionDate = c.revisionDate;
     // 응답의 data(고치기 전 칸을 담은 JSON)를 그대로 보내면 서버가 login · notes 대신 그 값을 써서 수정이 반영되지 않는다
     delete c.data;
@@ -1124,10 +1270,12 @@ function putItem(s, name, user, site, memo, pw) {
     // 새 항목 키(64바이트)를 사용자 키로 감싸 두고, 칸은 항목 키로 암호화(공식 클라이언트와 같은 형식)
     const raw = random(64);
     const k = symKey(raw);
+    const parts = splitPw(pw, k);
+    const login = { username: encStr(user, k), password: encStr(parts[0], k), uris: site ? [uriEntry(site, k)] : [], totp: null };
+    checkLimits(user, pw, login.username, parts);
     putCipher(s, 'POST', '/ciphers', {
-      type: 1, folderId: folderId(s), key: wrapKey(raw, s.key), name: encStr(PREFIX + name, k), notes: encStr(memo, k),
-      favorite: false, reprompt: 0,
-      login: { username: encStr(user, k), password: encStr(pw, k), uris: site ? [uriEntry(site, k)] : [], totp: null },
+      type: 1, folderId: folderId(s), key: wrapKey(raw, s.key), name: encStr(PREFIX + name, k), notes: encStr(noteText(memo, parts.length > 1), k),
+      favorite: false, reprompt: 0, login, fields: pwFields(parts, pw, k),
     });
   }
   return Boolean(old);
@@ -1220,11 +1368,17 @@ function kcMdat(block) {
 }
 
 /**
- * 키체인의 키링 항목 {이름: {user, pw, site, memo, mtime, svc}}. keyring/ 와 예전 접두어(aisecrets/ · env/), 같은 이름이면 keyring/ 우선. KS_ 는 뺀다
+ * 키체인의 키링 항목 속성(암호 제외) {이름: {prefix, svc, user, site, memo, mtime}}. dump-keychain 한 번.
+ * keyring/ 와 예전 접두어(aisecrets/ · env/), 같은 이름이면 keyring/ 우선. KS_ 는 뺀다
  */
-function localItems() {
+function kcRows() {
   const rows = {};
-  exec(sec(['dump-keychain'])).out.split(/\n(?=keychain: )/).forEach((block) => {
+  const r = env('KS_TEST_LIST_FAIL') ? { code: 1, out: '' } : exec(sec(['dump-keychain']));
+  if (r.code !== 0) {
+    // 빈 목록으로 보면 모든 항목이 지워진 것으로 판정된다(폴더 파일의 삭제 기록 · Bitwarden 휴지통)
+    throw new KsError(`키체인 항목 목록을 읽지 못했습니다 (security dump-keychain 종료 코드 ${r.code})`, 1);
+  }
+  r.out.split(/\n(?=keychain: )/).forEach((block) => {
     const svc = kcAttr(block, 'svce');
     const prefix = KC_PREFIXES.find((x) => svc.startsWith(x));
     if (!prefix) {
@@ -1239,15 +1393,33 @@ function localItems() {
     }
     rows[name] = { prefix, svc, user: kcAttr(block, 'acct'), site: kcAttr(block, 'gena'), memo: kcAttr(block, 'icmt'), mtime: kcMdat(block) };
   });
-  const out = {};
-  Object.keys(rows).forEach((n) => {
-    const pw = kcPassword(rows[n].svc);
+  return rows;
+}
+
+/**
+ * 키체인의 키링 항목. items = {이름: {user, pw, site, memo, mtime, svc}}. keyring/ 와 예전 접두어(aisecrets/ · env/), 같은 이름이면 keyring/ 우선. KS_ 는 뺀다.
+ * unreadable = 목록에는 있지만 암호를 읽지 못한 이름(잠긴 키체인 · 접근 거부 등). 동기화는 이 이름을 지운 것으로 보지 않고 건드리지 않는다.
+ * 목록 자체를 읽지 못하면 KsError(kcRows)
+ * @return {{items: Object, unreadable: string[]}}
+ */
+function localItems() {
+  const rows = kcRows();
+  const fake = (env('KS_TEST_UNREADABLE') || '').split(',');
+  const items = {};
+  const unreadable = [];
+  Object.keys(rows).sort().forEach((n) => {
+    const pw = fake.indexOf(n) >= 0 ? null : kcPassword(rows[n].svc);
     if (pw !== null) {
-      out[n] = Object.assign({}, rows[n], { pw });
+      items[n] = Object.assign({}, rows[n], { pw });
+    } else {
+      unreadable.push(n);
     }
   });
-  return out;
+  return { items, unreadable };
 }
+
+/** 읽지 못한 항목 줄 */
+const unreadableLine = (names) => `실패: 키체인에서 값을 읽지 못해 동기화하지 않은 항목: ${names.join(', ')} (키체인 접근 확인 뒤 다시 동기화하십시오)`;
 
 /** 조각(<서비스>~2 · ~3 …)을 모두 지운다 */
 function kcDeleteParts(svc) {
@@ -1324,20 +1496,31 @@ const timeOf = (iso) => {
  * 키체인 keyring/ 항목과 Bitwarden(keyring 폴더 + 고른 다른 폴더)을 맞춘다.
  * keyring 폴더는 양방향(한쪽만 바뀌면 그쪽, 양쪽이 다르면 최근 수정 우선, 삭제는 다른 쪽이 그대로일 때만),
  * 다른 폴더는 Bitwarden -> 키체인 읽기 전용 사본. 기준 상태는 bitwarden/base.json(항목 ID · 수정 시각 · 값 해시)
+ * 받아 쓴 항목은 원래 수정 시각 기록부(book)에 (기록 직후 키체인 mdat, Bitwarden 수정 시각)으로 남기고, 충돌 비교에는 키체인 값의
+ * 원래 수정 시각(기록부로 구함, folder.js effectiveOrig)을 쓴다. 폴더에서 받은 값이 동기화가 쓴 시각이 아니라 실제로 고친 시각으로 비교되게 하기 위함이다.
+ * 읽기 전용 사본은 기록부에 ro 를 붙인다. 키체인에서 그 항목이 없어질 때까지 남아 폴더 파일로 내보내지 않게 한다(readOnlyNames)
+ * 목록에는 있지만 값을 읽지 못한 항목(unreadable)은 받지도 올리지도 지우지도 않는다(Bitwarden 휴지통으로 옮기지 않음). 기준은 그대로 둔다.
+ * 기록부에 ro 가 붙은 항목(읽기 전용 사본)은 keyring 폴더에 올리지 않는다(폴더 선택을 뺀 뒤 사본이 남았거나 base.json 을 잃었을 때 개인 금고로 새지 않게)
+ * @param {Object} book 기록부(고침. 파일 저장은 부른 쪽 cmdSync)
+ * @param {{items: Object, unreadable: string[]}} [shared] 같은 실행의 키체인 항목(localItems). 주면 키체인을 다시 읽지 않고, 받기 · 지우기 결과를 items 에 반영한다.
+ *   읽지 못한 항목 줄은 부른 쪽이 낸다. 주지 않으면 여기서 읽고, 읽지 못한 항목이 있으면 실패 줄을 내고 실패로 센다
  * @return {string} 결과 줄
  */
-function cmdSync() {
+function bwSync(book, shared) {
   const s = session();
+  const { effectiveOrig } = folderLib();
   const hk = baseKey(s.key);
   const saved = readJson(BASE, null);
   const b = saved && saved.userId === s.vault.userId ? saved.items || {} : {};
-  const local = localItems();
+  const own = shared || localItems();
+  const local = own.items;
+  const unreadable = own.unreadable;
   const remote = {};
   Object.keys(s.items).forEach((n) => {
     const it = s.items[n];
     const c = it.cipher;
     remote[n] = {
-      user: decStr(c.username, it.key), pw: decStr(c.password, it.key), site: decStr(c.uri, it.key), memo: decStr(c.notes, it.key),
+      user: decStr(c.username, it.key), pw: cipherPw(c, it.key), site: decStr(c.uri, it.key), memo: cipherMemo(c, it.key),
       rev: c.revisionDate, id: c.id, primary: it.primary, folder: it.folder,
     };
   });
@@ -1348,6 +1531,9 @@ function cmdSync() {
   const names = Array.from(new Set(Object.keys(local).concat(Object.keys(remote), Object.keys(b)))).sort();
   const pull = (n, R, L, why) => {
     if (writeLocal(n, R, L)) {
+      // 키체인 mdat 는 병합 뒤 한 번에 읽어 채운다(refreshPending). 값은 writeLocal 이 다시 읽어 확인했다
+      local[n] = Object.assign({}, L || {}, { user: R.user, pw: R.pw, site: R.site, memo: R.memo, prefix: PREFIX, svc: PREFIX + n, mtime: SYNC_PENDING });
+      book[n] = { mtime: SYNC_PENDING, orig: R.rev, ro: !R.primary || Boolean(book[n] && book[n].ro) || undefined };
       next[n] = { id: R.id, rev: R.rev, h: valueHash(hk, R), ro: !R.primary || undefined };
       count.down++;
       if (why) {
@@ -1362,6 +1548,13 @@ function cmdSync() {
     }
   };
   const push = (n, L, why) => {
+    if (book[n] && book[n].ro) {
+      out.push(`읽기 전용 사본이라 Bitwarden ${s.conf.folder} 폴더에 올리지 않았습니다: ${n} (필요 없으면 키체인에서 지우십시오)`);
+      if (b[n]) {
+        next[n] = b[n];
+      }
+      return;
+    }
     try {
       putItem(s, n, L.user, L.site, L.memo, L.pw);
       pushed.push(n);
@@ -1370,6 +1563,14 @@ function cmdSync() {
         out.push(why);
       }
     } catch (e) {
+      if (e.limit) {
+        // 값을 줄이기 전에는 다시 해도 같으므로 실패로 세지 않고 알리기만 한다
+        out.push(`Bitwarden 한도를 넘어 올리지 않았습니다: ${n} (${e.message}). 키체인 · 동기화 폴더에는 그대로 있습니다`);
+        if (b[n]) {
+          next[n] = b[n];
+        }
+        return;
+      }
       count.fail++;
       out.push(`실패: ${n} Bitwarden 에 올리지 못했습니다 (${e.message})`);
       if (b[n]) {
@@ -1383,10 +1584,21 @@ function cmdSync() {
   if (s.dup.length) {
     out.push(`Bitwarden ${s.conf.folder} 폴더에 같은 이름이 여럿이라 동기화하지 않은 항목: ${s.dup.join(', ')} (Bitwarden 앱에서 하나만 남기십시오)`);
   }
+  if (unreadable.length && !shared) {
+    out.push(unreadableLine(unreadable));
+    count.fail++;
+  }
   for (const n of names) {
     const L = local[n];
     const R = remote[n];
     const B = b[n];
+    if (unreadable.indexOf(n) >= 0) {
+      // 값을 읽지 못한 항목: 받지도 올리지도 지우지도 않는다
+      if (B) {
+        next[n] = B;
+      }
+      continue;
+    }
     if (s.dup.includes(n)) {
       // 어느 항목과 맞출지 정할 수 없으므로 양쪽 모두 그대로 둔다
       if (B) {
@@ -1406,6 +1618,8 @@ function cmdSync() {
         pull(n, R, L, L && B && B.ro && hL !== B.h ? `읽기 전용(${R.folder}) 항목이라 Bitwarden 값으로 되돌렸습니다: ${n}` : '');
       } else {
         next[n] = { id: R.id, rev: R.rev, h: hR, ro: true };
+        // 이 판 전에 받아 둔 사본도 기록부에 ro 를 붙인다
+        book[n] = Object.assign({ mtime: L.mtime, orig: L.mtime }, book[n], { ro: true });
       }
       continue;
     }
@@ -1413,6 +1627,11 @@ function cmdSync() {
       // 읽기 전용 폴더에서 빠졌거나 폴더 선택에서 뺐다
       if (L) {
         deleteLocal(n);
+        // 지우지 못했으면 ro 표시를 남겨 폴더 파일로 내보내지 않는다
+        if (kcGone(n)) {
+          delete book[n];
+          delete local[n];
+        }
         count.delLocal++;
       }
       continue;
@@ -1431,7 +1650,7 @@ function cmdSync() {
       } else if (!lChanged && !rChanged) {
         // 기준과 같은 수정 시각인데 서버 값이 기준 해시와 다르다: 전에 올린 수정이 서버에 반영되지 않은 것이므로 키체인 값을 다시 올린다
         push(n, L, `Bitwarden 에 반영되지 않았던 수정을 다시 올렸습니다: ${n}`);
-      } else if (timeOf(L.mtime) >= timeOf(R.rev)) {
+      } else if (timeOf(effectiveOrig(L, book[n])) >= timeOf(R.rev)) {
         count.conflict++;
         push(n, L, `충돌: ${n} 양쪽에서 바뀌어 최근 수정(키체인)을 남겼습니다. Bitwarden 값은 암호 기록에 남습니다`);
       } else {
@@ -1443,6 +1662,10 @@ function cmdSync() {
         push(n, L);
       } else if (hL === B.h) {
         deleteLocal(n);
+        if (kcGone(n)) {
+          delete book[n];
+          delete local[n];
+        }
         count.delLocal++;
       } else {
         push(n, L, `Bitwarden 에서 지워졌지만 키체인에서 바뀐 항목이라 다시 올렸습니다: ${n}`);
@@ -1467,6 +1690,7 @@ function cmdSync() {
       }
     }
   }
+  refreshPending(local, book);
   // 올린 항목은 새 수정 시각 · ID 로 기준을 잡는다
   if (pushed.length || count.delRemote) {
     const v2 = fetchVault(s.conf, s.u);
@@ -1479,7 +1703,7 @@ function cmdSync() {
       }
       const c = it.cipher;
       const hL = valueHash(hk, local[n]);
-      const hR = valueHash(hk, { user: decStr(c.username, it.key), pw: decStr(c.password, it.key), site: decStr(c.uri, it.key), memo: decStr(c.notes, it.key) });
+      const hR = valueHash(hk, { user: decStr(c.username, it.key), pw: cipherPw(c, it.key), site: decStr(c.uri, it.key), memo: cipherMemo(c, it.key) });
       if (hR === hL) {
         next[n] = { id: c.id, rev: c.revisionDate, h: hL };
         return;
@@ -1492,6 +1716,12 @@ function cmdSync() {
     });
   }
   writePrivate(BASE, JSON.stringify({ version: 1, userId: s.vault.userId, synced: new Date().toISOString(), items: next }));
+  // 어디에도 없는 이름은 기록부에서 뺀다(읽지 못한 항목은 남김)
+  Object.keys(book).forEach((n) => {
+    if (!local[n] && !next[n] && unreadable.indexOf(n) < 0) {
+      delete book[n];
+    }
+  });
   const total = Object.keys(next).length;
   out.unshift(`동기화했습니다: 올림 ${count.up}, 받음 ${count.down}, 키체인에서 지움 ${count.delLocal}, Bitwarden 휴지통 ${count.delRemote}, 충돌 ${count.conflict}, 실패 ${count.fail} (항목 ${total}개)`);
   if (count.fail) {
@@ -1500,6 +1730,1005 @@ function cmdSync() {
   return out.join('\n');
 }
 
+
+// ── 동기화 순서(폴더 받기 -> Bitwarden -> 폴더 쓰기) ────────
+
+/** 원래 수정 시각 기록부 {이름: {mtime, orig, ro}}(설정 폴더의 orig.json). 값은 두지 않는다 */
+function readLedger() {
+  const o = readJsonSafe(LEDGER);
+  return o && typeof o === 'object' && !Array.isArray(o) ? o : {};
+}
+
+function writeLedger(book) {
+  writePrivate(LEDGER, JSON.stringify(book));
+}
+
+/**
+ * 동기화. 폴더가 연결돼 있지 않으면 Bitwarden 동기화만 한다(예전과 같은 출력 · 종료 코드).
+ * 폴더가 연결돼 있으면 (1) 폴더 받기 (2) Bitwarden 동기화(연결돼 있으면) (3) 폴더 쓰기 순서로 하고, 결과 줄을 표준 출력으로 낸 뒤 종료 코드를 돌려준다.
+ * 출력: 요약 줄(Bitwarden 이 있으면 Bitwarden 요약 다음에 "폴더 받기:" 줄), 폴더 받기 줄, Bitwarden 줄, "폴더 <경로>" 와 기기 파일 목록.
+ * 종료 코드는 Bitwarden 결과를 따른다(오프라인 2 등). 폴더에 접근할 수 없는 것은 경고 줄만 내고, 폴더에서 받은 항목을 쓰지 못하면 1.
+ * 한 단계의 예외는 "실패:" 줄로 바꾸고 다음 단계를 계속한다. 기록부는 마지막에 늘 쓴다(중간에 실패한 Bitwarden 동기화가 붙인 ro 표시를 잃지 않게).
+ * 키체인은 처음에 한 번만 읽고(localItems, 항목마다 security 한 번) 세 단계가 같은 맵을 고쳐 쓴다. 이번에 쓴 항목의 mdat 는 dump-keychain 한 번으로 채운다.
+ * 키체인 목록을 읽지 못하면 세 단계를 모두 하지 않는다(빈 목록을 모두 지운 것으로 보지 않게). 목록에는 있지만 값을 읽지 못한 항목은 세 단계 모두 건드리지 않고 실패 줄을 낸다
+ * @return {string|number} 폴더가 없으면 Bitwarden 결과 줄, 있으면 종료 코드(줄은 이미 냄)
+ */
+function cmdSync() {
+  const conf = readJson(`${CONF_DIR}/config.json`, {});
+  const book = readLedger();
+  const before = JSON.stringify(book);
+  const save = () => {
+    if (JSON.stringify(book) !== before) {
+      writeLedger(book);
+    }
+  };
+  if (!(conf.folder && conf.folder.path)) {
+    try {
+      return bwSync(book);
+    } finally {
+      save();
+    }
+  }
+  const bwOn = Boolean(conf.bitwarden && conf.bitwarden.server);
+  const lines = [];
+  let code = 0;
+  let local = null;
+  try {
+    let st = null;
+    try {
+      st = folderState();
+    } catch (e) {
+      st = null;
+    }
+    let read;
+    try {
+      read = localItems();
+    } catch (e) {
+      lines.push(`실패: 키체인 항목 목록을 읽지 못해 동기화하지 않았습니다 (${e.message})`);
+      printOut(lines.join('\n'));
+      return 1;
+    }
+    local = read.items;
+    const unreadable = read.unreadable;
+    let fin = null;
+    if (st) {
+      try {
+        fin = folderIn(book, local, unreadable);
+      } catch (e) {
+        fin = { error: e.message };
+      }
+    }
+    const bwLines = [];
+    if (bwOn) {
+      try {
+        bwSync(book, read).split('\n').forEach((l) => bwLines.push(l));
+      } catch (e) {
+        if (e instanceof KsError) {
+          // 첫 줄이 요약이면 그대로, 아니면 "실패:" 를 붙인다
+          e.message.split('\n').forEach((l, i) => bwLines.push(i === 0 && !/^동기화했습니다/.test(l) ? `실패: ${l}` : l));
+          code = e.code || 1;
+        } else {
+          bwLines.push(`실패: ${e.message}`);
+          code = 1;
+        }
+      }
+    }
+    let head;
+    if (!fin) {
+      head = '실패: 폴더 키(keyring/KS_FOLDER_KEY)가 없어 폴더와 동기화하지 못했습니다. "bw.js folder-connect" 로 다시 연결하십시오.';
+      code = code || 1;
+    } else if (fin.error !== undefined) {
+      head = `실패: 폴더에서 받지 못했습니다 (${fin.error})`;
+      code = code || 1;
+    } else if (fin.missing) {
+      head = fin.lines[0];
+    } else {
+      const n = fin.counts;
+      head = bwOn ? `폴더 받기: 받음 ${n.down}, 지움 ${n.delLocal}, 충돌 ${n.conflict}`
+        : `동기화했습니다: 받음 ${n.down}, 키체인에서 지움 ${n.delLocal}, 충돌 ${n.conflict}, 실패 ${n.fail} (항목 ${fin.items}개)`;
+      if (n.fail) {
+        code = code || 1;
+      }
+    }
+    bwLines.slice(0, 1).forEach((l) => lines.push(l));
+    lines.push(head);
+    if (unreadable.length) {
+      lines.push(unreadableLine(unreadable));
+      code = code || 1;
+    }
+    if (fin && fin.lines && !fin.missing) {
+      fin.lines.forEach((l) => lines.push(l));
+    }
+    bwLines.slice(1).forEach((l) => lines.push(l));
+    if (st) {
+      try {
+        folderOut(book, local, unreadable).forEach((l) => lines.push(l));
+      } catch (e) {
+        lines.push(`실패: 폴더에 쓰지 못했습니다 (${e.message})`);
+        code = code || 1;
+      }
+    }
+  } finally {
+    // 앞 단계가 중간에 멈춰도 기록부에 "pending" 이 남지 않게 한다
+    try {
+      if (local) {
+        refreshPending(local, book);
+      }
+    } finally {
+      save();
+    }
+  }
+  printOut(lines.join('\n'));
+  return code;
+}
+
+// ── 폴더 동기화 ─────────────────────────────────────────────
+// 인터넷이 닿지 않는 PC 와 사용자가 옮기는 암호화 파일(.keyring)로 항목을 주고받는다. 리눅스 linux/lib/folder.js 와 같은 규칙 · 같은 파일.
+// 파일 형식과 병합 판정은 folder.js(공용), 여기서는 CommonCrypto 기본 연산 · 파일 입출력 · 키체인 기록만 한다.
+// 기기마다 자기 파일 하나만 쓴다(<기기 이름>.keyring). 다른 기기 파일은 읽기만 하고, 병합 결과는 키체인과 이 PC 파일에 남긴다.
+// 저장 위치
+//   폴더 키: 키체인 keyring/KS_FOLDER_KEY (계정 = 키 ID, 암호 = 폴더 키 base64)
+//   폴더 경로 · 기기 ID · 기기 이름: config.json 의 folder { path, device: { id, name } }. 해지하면 path 만 지운다
+//   설정 폴더의 folder/: lock.json(감싼 폴더 키 · salt, 값 없음), self.keyring(이 PC 파일의 사본. 폴더에서 파일이 사라져도 삭제 기록 · 순번을 이음),
+//     base/<기기 ID>.json(기기 파일별 병합 기준: 순번 · 항목별 값 해시), last-in(마지막으로 읽은 폴더 파일들의 수정 시각 · 크기. 자동 받기 판정용)
+//   설정 폴더의 orig.json: 원래 수정 시각 기록부. 키체인 mdat 는 1초 단위라, 동기화가 쓴 같은 초 안에 사용자가 고친 값은 동기화가 쓴 값으로 본다
+// 비밀 값과 항목 이름은 폴더 파일에 평문으로 남기지 않고, 결과 줄에도 값을 쓰지 않는다
+
+const FOLDER_KEY_ITEM = 'KS_FOLDER_KEY';
+const FOLDER_DEFAULT = '~/agent-keyring';
+const FOLDER_DIR = `${CONF_DIR}/folder`;
+const SELF_FILE = `${FOLDER_DIR}/self.keyring`;
+const LOCK_FILE = `${FOLDER_DIR}/lock.json`;
+const LAST_IN = `${FOLDER_DIR}/last-in`;
+const BASE_DIR = `${FOLDER_DIR}/base`;
+const LEDGER = `${CONF_DIR}/orig.json`;
+// 읽는 파일 이름: .keyring 으로 끝나고 [A-Za-z0-9._-] 만. "._" 로 시작하는 것(USB 의 macOS 부속 파일)은 뺀다
+const FOLDER_FILE_RE = /^[A-Za-z0-9._-]+\.keyring$/;
+// 병합 기준 파일 이름으로 쓸 수 있는 기기 ID
+const DEVICE_ID_RE = /^[A-Za-z0-9_-]{1,128}$/;
+// 이보다 큰 파일은 키링 파일로 보지 않는다
+const FOLDER_FILE_MAX = 32 * 1024 * 1024;
+// 기록부에서 "이번 동기화가 방금 씀, mdat 는 병합 뒤 채움" 표시. 키체인 mdat 와 겹치지 않는다
+const SYNC_PENDING = 'pending';
+const HOME = env('HOME') || $.NSHomeDirectory().js;
+
+/** 표준 출력으로 한 덩어리 */
+function printOut(text) {
+  if (text) {
+    $.NSFileHandle.fileHandleWithStandardOutput.writeData(utf8(text + '\n'));
+  }
+}
+
+/** 파일 내용(UTF-8). 없거나 읽지 못하면 null */
+function readText(path) {
+  const s = $.NSString.stringWithContentsOfFileEncodingError(path, $.NSUTF8StringEncoding, null);
+  return s.isNil() ? null : s.js;
+}
+
+/** JSON 파일. 없거나 형식이 틀리면 null */
+function readJsonSafe(path) {
+  try {
+    return JSON.parse(readText(path));
+  } catch (e) {
+    return null;
+  }
+}
+
+function isDir(path) {
+  const r = Ref();
+  return Boolean($.NSFileManager.defaultManager.fileExistsAtPathIsDirectory(path, r)) && Boolean(r[0]);
+}
+
+function removePath(path) {
+  $.NSFileManager.defaultManager.removeItemAtPathError(path, null);
+}
+
+/** 파일의 종류 · 크기 · 수정 시각(초, 소수 포함). 없으면 null. 심볼릭 링크는 따라간다 */
+function fileStat(path) {
+  const a = $.NSFileManager.defaultManager.attributesOfItemAtPathError($(path).stringByResolvingSymlinksInPath, null);
+  if (a.isNil()) {
+    return null;
+  }
+  return {
+    file: a.objectForKey('NSFileType').js === 'NSFileTypeRegular',
+    size: Number(a.objectForKey('NSFileSize').js),
+    mtime: Number(a.objectForKey('NSFileModificationDate').timeIntervalSince1970),
+  };
+}
+
+let RENAME_BOUND = false;
+
+/** 임시 파일에 쓴 뒤 rename(2)로 바꿔 넣는다(동기화 폴더에서 파일이 잠깐이라도 없어 보이지 않게). 소유자만 읽고 쓴다 */
+function writeReplace(path, text) {
+  if (!RENAME_BOUND) {
+    ObjC.bindFunction('rename', ['int', ['char *', 'char *']]);
+    RENAME_BOUND = true;
+  }
+  const fm = $.NSFileManager.defaultManager;
+  const tmp = `${path}.${$.NSProcessInfo.processInfo.processIdentifier}.tmp`;
+  if (!$(text).writeToFileAtomicallyEncodingError(tmp, false, $.NSUTF8StringEncoding, null)) {
+    throw new KsError(`파일을 쓰지 못했습니다: ${path}`, 1);
+  }
+  fm.setAttributesOfItemAtPathError($({ NSFilePosixPermissions: 0o600 }), tmp, null);
+  if ($.rename(tmp, path) !== 0) {
+    fm.removeItemAtPathError(tmp, null);
+    throw new KsError(`파일을 쓰지 못했습니다: ${path}`, 1);
+  }
+}
+
+/** "~" 로 시작하는 경로를 홈 폴더 기준으로 */
+function expandHome(p) {
+  if (p === '~') {
+    return HOME;
+  }
+  return p.startsWith('~/') ? `${HOME}/${p.slice(2)}` : p;
+}
+
+/** 출력용 경로. 홈 폴더 아래면 "~" 로 줄인다 */
+function shown(p) {
+  if (p === HOME) {
+    return '~';
+  }
+  return p.startsWith(`${HOME}/`) ? `~${p.slice(HOME.length)}` : p;
+}
+
+/** 절대 경로로(현재 폴더 기준, "." · ".." · 겹친 "/" 정리). 심볼릭 링크는 풀지 않는다 */
+function resolvePath(p) {
+  const abs = p.startsWith('/') ? p : `${$.NSFileManager.defaultManager.currentDirectoryPath.js}/${p}`;
+  const out = [];
+  abs.split('/').forEach((x) => {
+    if (x === '..') {
+      out.pop();
+    } else if (x && x !== '.') {
+      out.push(x);
+    }
+  });
+  return `/${out.join('/')}`;
+}
+
+/** 기본 기기 이름: 로컬 호스트 이름(예: MacBook-Pro) */
+function hostName() {
+  const r = exec(['/usr/sbin/scutil', '--get', 'LocalHostName']);
+  const n = r.code === 0 ? r.out.trim() : '';
+  return n || $.NSProcessInfo.processInfo.hostName.js.replace(/\.local$/, '') || 'mac';
+}
+
+/** 시각을 "MM-DD HH:mm"(이 PC 시간대)로 */
+function shortTime(t) {
+  const d = new Date(t);
+  if (Number.isNaN(d.getTime())) {
+    return '-';
+  }
+  const p = (n) => String(n).padStart(2, '0');
+  return `${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+}
+
+/** 키를 정렬한 JSON(본문이 바뀌었는지 비교용) */
+function canon(v) {
+  if (Array.isArray(v)) {
+    return `[${v.map(canon).join(',')}]`;
+  }
+  if (v !== null && typeof v === 'object') {
+    return `{${Object.keys(v).sort().map((k) => `${JSON.stringify(k)}:${canon(v[k])}`).join(',')}}`;
+  }
+  return JSON.stringify(v);
+}
+
+const nowIso = () => new Date().toISOString().replace(/\.\d+Z$/, 'Z');
+
+/**
+ * 폴더의 .keyring 파일들(이름순). 머리말을 읽지 못하면 header 는 null
+ * @return {{file: string, full: string, text: string, header: (object|null), mtime: number, stamp: string}[]}
+ */
+function folderScan(dir) {
+  const list = $.NSFileManager.defaultManager.contentsOfDirectoryAtPathError(dir, null);
+  if (list.isNil()) {
+    return [];
+  }
+  const F = folderLib();
+  const out = [];
+  ObjC.deepUnwrap(list).filter((n) => FOLDER_FILE_RE.test(n) && !n.startsWith('._')).sort().forEach((file) => {
+    const full = `${dir}/${file}`;
+    const st = fileStat(full);
+    if (!st || !st.file) {
+      return;
+    }
+    let text = '';
+    let header = null;
+    if (st.size <= FOLDER_FILE_MAX) {
+      text = readText(full) || '';
+      try {
+        header = F.parse(text);
+      } catch (e) {
+        header = null;
+      }
+    }
+    out.push({ file, full, text, header, mtime: st.mtime * 1000, stamp: `${st.mtime}:${st.size}` });
+  });
+  return out;
+}
+
+/**
+ * 연결 상태. 설정의 폴더 경로 · 기기와 폴더 키가 모두 있을 때만
+ * @return {{path: string, device: {id: string, name: string}, key: Uint8Array}|null}
+ */
+function folderState() {
+  const f = readJson(`${CONF_DIR}/config.json`, {}).folder || {};
+  if (!f.path || !f.device || !f.device.id) {
+    return null;
+  }
+  const it = kcRead(FOLDER_KEY_ITEM);
+  if (!it || !it.pw) {
+    return null;
+  }
+  let key;
+  try {
+    key = toU8(fromB64(it.pw));
+  } catch (e) {
+    return null;
+  }
+  if (key.length !== 32) {
+    return null;
+  }
+  return { path: f.path, device: { id: f.device.id, name: f.device.name || hostName() }, key };
+}
+
+/**
+ * Bitwarden 다른 폴더의 읽기 전용 사본 이름. 폴더 파일에 넣지 않고 폴더에서 받지도 않는다.
+ * bitwarden/base.json 의 ro 항목과 기록부(orig.json)의 ro 항목을 합친다. 기록부의 표시는 Bitwarden 이 사본을 받을 때 붙고
+ * 키체인에서 그 항목이 없어질 때까지 남는다(Bitwarden 해지 · 동기화 중간 실패 · base.json 손상 때도 사본을 내보내지 않기 위함)
+ */
+function readOnlyNames(book) {
+  const b = readJsonSafe(BASE);
+  const items = (b && b.items) || {};
+  const names = Object.keys(items).filter((n) => items[n] && items[n].ro);
+  Object.keys(book || {}).forEach((n) => {
+    if (book[n] && book[n].ro && names.indexOf(n) < 0) {
+      names.push(n);
+    }
+  });
+  return names.sort();
+}
+
+/**
+ * 이번 동기화가 키체인에 쓴 항목(mtime 이 SYNC_PENDING)의 키체인 mdat 를 dump-keychain 한 번으로 키체인 항목 맵(local)과 기록부(book)에 채운다.
+ * 값은 writeLocal 이 다시 읽어 확인했으므로 맵의 값을 그대로 둔다. 목록에서 찾지 못했거나 목록을 읽지 못하면 지금 시각으로 채운다
+ * (항목을 맵에서 빼면 폴더 쓰기가 삭제로 내보낸다). 채울 것이 없으면 키체인을 읽지 않는다
+ */
+function refreshPending(local, book) {
+  const todo = {};
+  Object.keys(local).forEach((n) => {
+    if (local[n].mtime === SYNC_PENDING) {
+      todo[n] = true;
+    }
+  });
+  Object.keys(book).forEach((n) => {
+    if (book[n] && book[n].mtime === SYNC_PENDING) {
+      todo[n] = true;
+    }
+  });
+  const names = Object.keys(todo);
+  if (!names.length) {
+    return;
+  }
+  let rows = {};
+  try {
+    rows = kcRows();
+  } catch (e) {
+    rows = {};
+  }
+  const now = nowIso();
+  names.forEach((n) => {
+    const m = (rows[n] && rows[n].mtime) || now;
+    if (local[n] && local[n].mtime === SYNC_PENDING) {
+      local[n].mtime = m;
+    }
+    if (book[n] && book[n].mtime === SYNC_PENDING) {
+      book[n].mtime = m;
+    }
+  });
+}
+
+/** 키체인에 keyring/NAME(예전 접두어 포함)이 하나도 없는지 */
+function kcGone(name) {
+  return KC_PREFIXES.every((x) => exec(sec(['find-generic-password', '-s', x + name])).code !== 0);
+}
+
+/**
+ * 이 PC 가 마지막으로 쓴 파일: folder/self.keyring 과 폴더의 이 PC 기기 ID 파일 가운데 순번이 가장 큰 것.
+ * seq 는 풀 수 없는 파일(다른 키)까지 포함한 가장 큰 순번이다(다시 연결한 뒤에도 순번이 줄지 않게)
+ * @return {{seq: number, body: (object|null), header: (object|null)}}
+ */
+function ownPrev(st) {
+  const F = folderLib();
+  const texts = [];
+  const self = readText(SELF_FILE);
+  if (self) {
+    texts.push(self);
+  }
+  folderScan(st.path).forEach((x) => {
+    if (x.header && x.header.device.id === st.device.id) {
+      texts.push(x.text);
+    }
+  });
+  const out = { seq: 0, body: null, header: null };
+  texts.forEach((t) => {
+    let h;
+    try {
+      h = F.parse(t);
+    } catch (e) {
+      return;
+    }
+    if (h.device.id !== st.device.id) {
+      return;
+    }
+    out.seq = Math.max(out.seq, h.seq);
+    if (out.header && h.seq <= out.header.seq) {
+      return;
+    }
+    try {
+      const d = F.decode(t, st.key);
+      out.body = d.body;
+      out.header = d.header;
+    } catch (e) {
+      // 다른 키 · 손상된 사본은 이전 기록으로 쓰지 않는다
+    }
+  });
+  return out;
+}
+
+/** 이 PC 파일 머리말에 넣을 감싼 폴더 키. folder/lock.json, 없으면 같은 키 ID 의 파일 머리말에서 */
+function lockFor(st) {
+  const F = folderLib();
+  const kid = F.keyId(st.key);
+  const saved = readJsonSafe(LOCK_FILE);
+  if (saved && saved.keyId === kid) {
+    return saved;
+  }
+  const texts = [readText(SELF_FILE)].concat(folderScan(st.path).map((x) => x.text)).filter(Boolean);
+  for (const t of texts) {
+    try {
+      const h = F.parse(t);
+      if (h.lock.keyId === kid) {
+        writePrivate(LOCK_FILE, JSON.stringify(h.lock));
+        return h.lock;
+      }
+    } catch (e) {
+      // 다음 파일
+    }
+  }
+  throw new KsError('폴더 키의 감싼 값(folder/lock.json)을 찾지 못했습니다. "bw.js folder-connect" 로 다시 연결하십시오.', 1);
+}
+
+const readFolderBase = (id) => {
+  const b = readJsonSafe(`${BASE_DIR}/${id}.json`);
+  return b && typeof b.seq === 'number' && b.items && typeof b.items === 'object' ? b : null;
+};
+
+const writeFolderBase = (id, b) => writePrivate(`${BASE_DIR}/${id}.json`, JSON.stringify({ seq: b.seq, items: b.items }));
+
+/** 마지막으로 읽은 폴더 파일들의 {파일 이름: "수정 시각:크기"} */
+const readSeen = () => {
+  const s = readJsonSafe(LAST_IN);
+  return s && typeof s === 'object' && !Array.isArray(s) ? s : {};
+};
+
+const writeSeen = (seen) => writePrivate(LAST_IN, JSON.stringify(seen));
+
+/** 입력 칸 오류. field 는 셋업 창이 표시할 칸(path · name · pass · confirm) */
+function fieldError(message, code, field) {
+  const e = new (folderLib().FolderError)(message, code);
+  e.field = field;
+  return e;
+}
+
+/** 키체인의 keyring/KS_FOLDER_KEY 를 모두 지운다. 남았으면 false */
+function removeFolderKey() {
+  while (exec(sec(['delete-generic-password', '-s', PREFIX + FOLDER_KEY_ITEM])).code === 0) {
+    // 같은 이름이 여러 계정으로 있으면 모두 지움
+  }
+  return exec(sec(['find-generic-password', '-s', PREFIX + FOLDER_KEY_ITEM])).code !== 0;
+}
+
+/** 동기화 폴더가 없으면 만든다. 같은 경로에 파일이 있거나 만들지 못하면 FolderError('format', 칸 path) */
+function makeFolderDir(dir) {
+  if ($.NSFileManager.defaultManager.fileExistsAtPath(dir) && !isDir(dir)) {
+    throw fieldError(`폴더가 아닙니다: ${shown(dir)}`, 'format', 'path');
+  }
+  if (!isDir(dir)) {
+    const r = exec(['/bin/mkdir', '-p', dir]);
+    if (!isDir(dir)) {
+      const why = (r.err.trim().split('\n').pop() || '').replace(/^.*: /, '') || `mkdir ${r.code}`;
+      throw fieldError(`폴더를 만들지 못했습니다: ${shown(dir)} (${why})`, 'format', 'path');
+    }
+  }
+}
+
+/**
+ * 폴더를 연결한다. 폴더가 없으면 만든다. 폴더에 .keyring 파일이 없으면 confirm === pass 를 요구해 새 폴더 키를 만들고,
+ * 있으면 동기화 암호로 풀리는 첫 파일의 키를 쓴다. 같은 이름 파일이 다른 기기 것이면 FolderError('name').
+ * 기기 ID 는 설정에 있으면 다시 쓰고(해지 뒤 다시 연결해도 같은 파일을 이 PC 것으로 앎), 없으면 새로 만든다
+ * @param {{path: string, name: string, pass: string, confirm: (string|undefined)}} o
+ * @return {string[]} 결과 줄
+ */
+function folderConnect(o) {
+  const F = folderLib();
+  const pass = String(o.pass || '');
+  if (Array.from(pass).length < F.MIN_PASS) {
+    throw fieldError(`동기화 암호는 ${F.MIN_PASS}자 이상이어야 합니다`, 'badpass', 'pass');
+  }
+  const dir = resolvePath(expandHome(String(o.path || '').trim() || FOLDER_DEFAULT));
+  const name = String(o.name || '').trim() || hostName();
+  const confPath = `${CONF_DIR}/config.json`;
+  const c = readJson(confPath, {});
+  const old = c.folder || {};
+  const id = (old.device && old.device.id) || $.NSUUID.UUID.UUIDString.js.toLowerCase();
+  makeFolderDir(dir);
+  const files = folderScan(dir).filter((x) => x.header);
+  const mine = F.fileName(name);
+  // 대소문자를 가리지 않는 파일 시스템(macOS 기본 · Windows · USB)에서는 대소문자만 다른 이름도 같은 파일이다
+  if (files.some((x) => x.file.toLowerCase() === mine.toLowerCase() && x.header.device.id !== id)) {
+    throw fieldError(`폴더에 같은 이름의 다른 기기 파일이 있습니다: ${mine}. 기기 이름을 바꾸십시오.`, 'name', 'name');
+  }
+  let key = null;
+  let lock = null;
+  if (!files.length) {
+    if (o.confirm !== pass) {
+      throw fieldError('암호 확인이 동기화 암호와 다릅니다', 'badpass', 'confirm');
+    }
+    ({ key, lock } = F.createKey(pass));
+  } else {
+    // 키가 다른 파일이 섞여 있으면 풀리는 첫 파일의 키를 쓴다(키 ID 마다 한 번만 시도)
+    const tried = {};
+    for (const x of files) {
+      const l = x.header.lock;
+      if (tried[l.keyId]) {
+        continue;
+      }
+      tried[l.keyId] = true;
+      try {
+        key = F.openKey(pass, l);
+        lock = l;
+        break;
+      } catch (e) {
+        if (!(e instanceof F.FolderError)) {
+          throw e;
+        }
+      }
+    }
+    if (!key) {
+      throw fieldError('동기화 암호가 맞지 않습니다', 'badpass', 'pass');
+    }
+  }
+  const kid = F.keyId(key);
+  let prev = null;
+  try {
+    prev = kcRead(FOLDER_KEY_ITEM);
+  } catch (e) {
+    prev = null;
+  }
+  if (!prev || prev.user !== kid) {
+    // 다른 폴더 키로 만든 병합 기준은 값 해시가 맞지 않으므로 버린다
+    removePath(BASE_DIR);
+  }
+  // 계정(키 ID)이 바뀌면 add -U 가 새 항목을 만들므로 먼저 지운다
+  removeFolderKey();
+  kcWrite(FOLDER_KEY_ITEM, kid, toB64(fromU8(key)));
+  writePrivate(LOCK_FILE, JSON.stringify(lock));
+  c.folder = Object.assign({}, old, { path: dir, device: { id, name } });
+  writePrivate(confPath, JSON.stringify(c, null, 2) + '\n');
+  return [`폴더 동기화를 연결했습니다: ${shown(dir)} (기기 이름 ${name}, ${files.length ? '폴더에 있는 파일의 동기화 암호' : '새 동기화 암호'})`];
+}
+
+/**
+ * 연결된 폴더의 경로 · 기기 이름만 바꾼다(셋업 창에서 동기화 암호를 비운 채 저장). 폴더 키 · 기기 ID 는 그대로 쓴다.
+ * 폴더가 없으면 만든다. 새 폴더에 다른 폴더 키의 파일만 있으면 동기화 암호를 요구한다(FolderError, 칸 pass)
+ * @param {{path: string, device: {id: string, name: string}, key: Uint8Array}} st folderState()
+ * @param {{path: string, name: string}} o
+ * @return {string[]} 결과 줄
+ */
+function folderUpdate(st, o) {
+  const F = folderLib();
+  const dir = resolvePath(expandHome(String(o.path || '').trim() || FOLDER_DEFAULT));
+  const name = String(o.name || '').trim() || hostName();
+  makeFolderDir(dir);
+  const files = folderScan(dir).filter((x) => x.header);
+  const kid = F.keyId(st.key);
+  if (files.length && !files.some((x) => x.header.lock.keyId === kid)) {
+    throw fieldError('폴더의 파일과 동기화 암호가 다릅니다. 동기화 암호를 입력하십시오.', 'badpass', 'pass');
+  }
+  const mine = F.fileName(name);
+  if (files.some((x) => x.file.toLowerCase() === mine.toLowerCase() && x.header.device.id !== st.device.id)) {
+    throw fieldError(`폴더에 같은 이름의 다른 기기 파일이 있습니다: ${mine}. 기기 이름을 바꾸십시오.`, 'name', 'name');
+  }
+  if (dir === st.path && name === st.device.name) {
+    return ['폴더 동기화 설정은 그대로입니다.'];
+  }
+  updateConfig((c) => {
+    c.folder = Object.assign({}, c.folder, { path: dir, device: { id: st.device.id, name } });
+  });
+  return [`폴더 동기화 설정을 바꿨습니다: ${shown(dir)} (기기 이름 ${name})`];
+}
+
+/**
+ * 기기 이름을 바꾼 뒤(folderUpdate 다음 첫 동기화가 새 이름으로 쓴 뒤) 폴더에 남은 예전 이름의 이 PC 파일을 지운다(리눅스 removeOldFile · Windows Remove-KsFolderOldFile 과 같은 조건).
+ * 예전 · 새 파일 이름이 다르고(대소문자만 다르면 대소문자를 가리지 않는 파일 시스템에서 같은 파일이므로 지우지 않음),
+ * 두 파일 머리말의 기기 ID 가 모두 이 PC 이고, 새 파일의 순번이 예전 파일보다 클 때만 지운다
+ * @return {string[]} 결과 줄(지우지 않았으면 빈 배열)
+ */
+function removeOldFile(oldName) {
+  const f = readJson(`${CONF_DIR}/config.json`, {}).folder || {};
+  if (!f.path || !f.device || !f.device.id || !oldName) {
+    return [];
+  }
+  const F = folderLib();
+  const oldFile = F.fileName(oldName);
+  const newFile = F.fileName(f.device.name || hostName());
+  if (oldFile.toLowerCase() === newFile.toLowerCase()) {
+    return [];
+  }
+  const oldFull = `${f.path}/${oldFile}`;
+  let hOld;
+  let hNew;
+  try {
+    hOld = F.parse(readText(oldFull));
+    hNew = F.parse(readText(`${f.path}/${newFile}`));
+  } catch (e) {
+    return [];
+  }
+  if (hOld.device.id !== f.device.id || hNew.device.id !== f.device.id || !(hNew.seq > hOld.seq)) {
+    return [];
+  }
+  if (!$.NSFileManager.defaultManager.removeItemAtPathError(oldFull, null)) {
+    return [`실패: 예전 이름의 이 PC 파일을 폴더에서 지우지 못했습니다: ${oldFile}`];
+  }
+  return [`예전 이름의 이 PC 파일을 폴더에서 지웠습니다: ${oldFile}`];
+}
+
+/** 연결 직후 첫 동기화. sync.sh 가 잠금 · last-sync.log 를 맡는다. 출력(표준 출력 · 표준 오류)과 종료 코드 */
+function firstSync() {
+  const r = exec(['/bin/zsh', `${selfDir()}/sync.sh`]);
+  return { text: `${r.out}${r.err}`.replace(/\n+$/, ''), code: r.code };
+}
+
+/**
+ * 폴더 동기화를 해지한다: 폴더 키(keyring/KS_FOLDER_KEY), 병합 기준, 설정의 폴더 경로를 지운다. 기기 ID · 기기 이름, folder/self.keyring, 키체인 항목은 남긴다.
+ * removeFile 이면 폴더의 이 PC 파일(기기 ID 가 이 PC 인 <기기 이름>.keyring)도 지운다
+ * @return {string[]} 결과 줄
+ */
+function folderDisconnect(removeFile) {
+  const F = folderLib();
+  const confPath = `${CONF_DIR}/config.json`;
+  const c = readJson(confPath, {});
+  const f = c.folder || {};
+  const lines = ['폴더 동기화를 해지했습니다. 지운 것: 폴더 키(keyring/KS_FOLDER_KEY), 병합 기준, 설정의 폴더 경로'];
+  if (!removeFolderKey()) {
+    lines.push(`실패: ${PREFIX}${FOLDER_KEY_ITEM} 을 지우지 못했습니다`);
+  }
+  [BASE_DIR, LOCK_FILE, LAST_IN].forEach(removePath);
+  let removed = false;
+  if (removeFile && f.path && f.device && f.device.id) {
+    const file = F.fileName(f.device.name || '');
+    const full = `${f.path}/${file}`;
+    let mine = false;
+    try {
+      mine = F.parse(readText(full)).device.id === f.device.id;
+    } catch (e) {
+      mine = false;
+    }
+    if (mine && $.NSFileManager.defaultManager.removeItemAtPathError(full, null)) {
+      removed = true;
+      lines.push(`이 PC 파일을 폴더에서 지웠습니다: ${file}`);
+    } else {
+      lines.push(`폴더에서 이 PC 파일을 찾지 못했습니다: ${file}`);
+    }
+  }
+  if (c.folder) {
+    delete c.folder.path;
+    writePrivate(confPath, JSON.stringify(c, null, 2) + '\n');
+  }
+  lines.push(`키체인의 항목과 폴더 안의 ${removed ? '다른 기기 ' : ''}파일은 그대로입니다.`);
+  return lines;
+}
+
+// folderIn 이 모은 밀린 값(이름 -> [{user, pw, at}]). 같은 실행의 folderOut 이 이 PC 파일의 이전 값 기록에 넣는다
+let FOLDER_HIST = {};
+
+/**
+ * 폴더 받기: 폴더의 다른 기기 파일을 키체인에 반영한다. 이 PC 기기 ID 의 파일은 이름과 관계없이 빼고,
+ * 같은 기기 ID 의 파일이 여럿이면 순번이 가장 큰 것 하나만 병합한다. 읽지 못한 파일은 줄만 내고 그 기기의 기준을 바꾸지 않는다.
+ * 키체인에 쓴 항목은 기록부(book)에 (기록 직후 키체인 mdat, 원래 수정 시각)으로 남긴다(mdat 는 병합 뒤 refreshPending 이 한 번에 읽어 채움)
+ * @param {Object} book 기록부(고침)
+ * @param {Object} local 같은 실행의 키체인 항목 맵(localItems().items). 쓰기 · 지우기 결과를 반영한다
+ * @param {string[]} [unreadable] 목록에는 있지만 값을 읽지 못한 이름. 병합에서 빼고(쓰지도 지우지도 않음) 그 이름의 기준은 그대로 둔다
+ * @return {{lines: string[], counts: {down: number, delLocal: number, conflict: number, fail: number}, readOnly: string[], missing: boolean, items: number}}
+ */
+function folderIn(book, local, unreadable) {
+  FOLDER_HIST = {};
+  const counts = { down: 0, delLocal: 0, conflict: 0, fail: 0 };
+  const res = { lines: [], counts, readOnly: [], missing: false, items: 0 };
+  const st = folderState();
+  if (!st) {
+    return res;
+  }
+  if (!isDir(st.path)) {
+    res.lines.push(`폴더에 접근할 수 없습니다: ${shown(st.path)}`);
+    res.missing = true;
+    return res;
+  }
+  const F = folderLib();
+  const hk = F.hashKey(st.key);
+  const ro = readOnlyNames(book);
+  res.readOnly = ro;
+  const own = ownPrev(st);
+  const ownDeleted = own.body ? own.body.deleted : {};
+  const origOf = (n) => F.effectiveOrig(local[n], book[n]);
+  const seen = {};
+  const byDev = {};
+  folderScan(st.path).forEach((x) => {
+    seen[x.file] = x.stamp;
+    if (!x.header || !DEVICE_ID_RE.test(x.header.device.id)) {
+      res.lines.push(`손상된 파일을 건너뛰었습니다: ${x.file}`);
+      return;
+    }
+    const id = x.header.device.id;
+    if (id === st.device.id) {
+      return;
+    }
+    if (!byDev[id] || x.header.seq > byDev[id].header.seq) {
+      byDev[id] = x;
+    }
+  });
+  Object.keys(byDev).map((id) => byDev[id]).sort((a, b) => (a.file < b.file ? -1 : 1)).forEach((x) => {
+    let dev;
+    try {
+      dev = F.decode(x.text, st.key);
+    } catch (e) {
+      // 풀지 못한 파일의 기기 이름은 확인되지 않은 값이라 줄바꿈 · 제어 문자를 뺀다(F.label)
+      res.lines.push(e.code === 'keyid' ? `다른 동기화 암호로 만든 파일을 건너뛰었습니다: ${F.label(x.header.device.name)}` : `손상된 파일을 건너뛰었습니다: ${x.file}`);
+      return;
+    }
+    // 이름 규칙(영문 대문자 · 숫자 · _)에 맞지 않거나 내부용(KS_) 이름은 받지 않는다(다른 기기 파일이 내부 항목을 덮어쓰지 못하게). 기준에도 남기지 않는다
+    const devItems = {};
+    Object.keys(dev.body.items).forEach((n) => {
+      if (NAME_RE.test(n) && !n.startsWith('KS_')) {
+        devItems[n] = dev.body.items[n];
+      }
+    });
+    const id = dev.header.device.id;
+    const base = readFolderBase(id);
+    const r = F.mergeDevice({
+      local, origOf, readOnly: ro, ownDeleted, base, dev: { header: dev.header, body: { items: devItems } }, hk, label: F.label(dev.header.device.name), unreadable,
+    });
+    const failed = [];
+    Object.keys(r.writes).forEach((n) => {
+      const w = r.writes[n];
+      if (writeLocal(n, w.item, local[n])) {
+        // mdat 는 병합 뒤 채운다. 그때까지는 같은 표시로 맞춰 이 실행의 다른 기기 병합이 원래 수정 시각(w.orig)을 쓰게 한다
+        local[n] = Object.assign({}, local[n] || {}, w.item, { prefix: PREFIX, svc: PREFIX + n, mtime: SYNC_PENDING });
+        book[n] = { mtime: SYNC_PENDING, orig: w.orig };
+        counts.down++;
+      } else {
+        failed.push(n);
+        counts.fail++;
+      }
+    });
+    r.deletes.forEach((n) => {
+      deleteLocal(n);
+      if (kcGone(n)) {
+        delete local[n];
+        delete book[n];
+        counts.delLocal++;
+      } else {
+        failed.push(n);
+        counts.fail++;
+      }
+    });
+    counts.conflict += r.counts.conflict;
+    r.lines.forEach((l) => res.lines.push(l));
+    failed.forEach((n) => {
+      res.lines.push(r.writes[n] ? `실패: ${n} 키체인에 쓰지 못했습니다` : `실패: ${n} 키체인에서 지우지 못했습니다`);
+      // 반영하지 못한 항목은 예전 기준으로 둬서 다음 동기화가 다시 판정하게 한다
+      if (base && base.items[n]) {
+        r.base.items[n] = base.items[n];
+      } else {
+        delete r.base.items[n];
+      }
+    });
+    if (failed.length) {
+      // 순번을 올리면 다음 동기화가 같은 파일을 "변경 없음"으로 건너뛰어 다시 시도하지 않는다. 반영한 항목은 새 해시라 다시 받지 않는다
+      r.base.seq = base ? base.seq : 0;
+    }
+    writeFolderBase(id, r.base);
+    Object.keys(r.hist).forEach((n) => {
+      FOLDER_HIST[n] = (FOLDER_HIST[n] || []).concat(r.hist[n]);
+    });
+  });
+  writeSeen(seen);
+  res.items = Object.keys(local).length;
+  return res;
+}
+
+/** 폴더의 기기 파일 목록 줄. "  <파일>   MM-DD HH:mm (이 PC)" */
+function folderFileLines(st) {
+  const files = folderScan(st.path);
+  const w = files.reduce((m, x) => Math.max(m, x.file.length), 0);
+  return files.map((x) => `  ${x.file.padEnd(w)}   ${shortTime(x.header ? x.header.written : x.mtime)}${x.header && x.header.device.id === st.device.id ? ' (이 PC)' : ''}`);
+}
+
+/**
+ * 폴더 쓰기: 키체인 상태(읽기 전용 사본 제외)로 이 PC 파일과 folder/self.keyring 을 쓴다(임시 파일 -> 이름 바꾸기).
+ * 본문이 직전 파일과 같고 폴더에 그 파일이 그대로 있으면 다시 쓰지 않는다. 기록부에서 키체인에 없는 이름은 뺀다
+ * @param {Object} book 기록부(고침)
+ * @param {Object} local 같은 실행의 키체인 항목 맵(folderIn · bwSync 결과 반영). 이번에 쓴 항목의 mdat 는 여기서 채운다
+ * @param {string[]} [unreadable] 목록에는 있지만 값을 읽지 못한 이름. 이 PC 파일의 직전 항목을 그대로 두고 삭제 기록을 만들지 않는다
+ * @return {string[]} "폴더 <경로>" 와 기기 파일 목록 줄. 폴더에 접근할 수 없으면 빈 배열(folderIn 이 이미 알림)
+ */
+function folderOut(book, local, unreadable) {
+  const st = folderState();
+  if (!st || !isDir(st.path)) {
+    FOLDER_HIST = {};
+    return [];
+  }
+  const F = folderLib();
+  refreshPending(local, book);
+  const own = ownPrev(st);
+  const now = nowIso();
+  const held = unreadable || [];
+  const body = F.snapshot({
+    local, readOnly: readOnlyNames(book), origOf: (n) => F.effectiveOrig(local[n], book[n]), prev: own.body, hist: FOLDER_HIST, now, unreadable: held,
+  });
+  FOLDER_HIST = {};
+  Object.keys(book).forEach((n) => {
+    if (!local[n] && held.indexOf(n) < 0) {
+      delete book[n];
+    }
+  });
+  const file = F.fileName(st.device.name);
+  const target = `${st.path}/${file}`;
+  let same = false;
+  if (own.body && own.header.device.name === st.device.name && canon(own.body) === canon(body)) {
+    try {
+      const h = F.parse(readText(target));
+      same = h.device.id === st.device.id && h.seq === own.seq;
+    } catch (e) {
+      same = false;
+    }
+  }
+  if (!same) {
+    const text = F.encode({ key: st.key, lock: lockFor(st), device: st.device, written: now, seq: own.seq + 1, body });
+    writeReplace(target, text);
+    writePrivate(SELF_FILE, text);
+  }
+  // 이 PC 가 쓴 파일은 자동 받기 대상이 아니다
+  const s = fileStat(target);
+  if (s) {
+    const seen = readSeen();
+    seen[file] = `${s.mtime}:${s.size}`;
+    writeSeen(seen);
+  }
+  return [`폴더 ${shown(st.path)}`].concat(folderFileLines(st));
+}
+
+/**
+ * 자동 받기용(folder-status --fresh): 폴더에 이 PC 가 아닌 기기의 .keyring 파일 가운데 마지막 폴더 받기 이후 바뀐(새로 생겼거나 수정 시각 · 크기가 다른) 것이 있는지.
+ * 복사 도구가 원래 수정 시각을 유지해도 알 수 있게 "이후" 가 아니라 "다른지" 로 본다. 폴더가 없으면 false
+ */
+function freshFiles() {
+  const f = readJson(`${CONF_DIR}/config.json`, {}).folder || {};
+  if (!f.path || !f.device || !f.device.id || !isDir(f.path)) {
+    return false;
+  }
+  const seen = readSeen();
+  const list = $.NSFileManager.defaultManager.contentsOfDirectoryAtPathError(f.path, null);
+  if (list.isNil()) {
+    return false;
+  }
+  const changed = ObjC.deepUnwrap(list).filter((n) => FOLDER_FILE_RE.test(n) && !n.startsWith('._')).some((n) => {
+    const full = `${f.path}/${n}`;
+    const s = fileStat(full);
+    if (!s || !s.file || seen[n] === `${s.mtime}:${s.size}`) {
+      return false;
+    }
+    try {
+      return folderLib().parse(readText(full)).device.id !== f.device.id;
+    } catch (e) {
+      return true;
+    }
+  });
+  // 폴더 키가 없으면 받아도 병합할 수 없다
+  return changed && Boolean(folderState());
+}
+
+/** folder-status 출력 줄 */
+function folderStatus() {
+  const f = readJson(`${CONF_DIR}/config.json`, {}).folder || {};
+  const st = f.path ? folderState() : null;
+  const lines = [
+    `폴더: ${f.path ? shown(f.path) : '-'}`,
+    `기기 이름: ${(f.device && f.device.name) || '-'}`,
+    `기기 ID: ${(f.device && f.device.id) || '-'}`,
+    `연결: ${st ? '됨' : f.path ? '안 됨 (폴더 키 없음)' : '안 됨'}`,
+  ];
+  if (!f.path) {
+    return lines;
+  }
+  if (!isDir(f.path)) {
+    lines.push(`폴더에 접근할 수 없습니다: ${shown(f.path)}`);
+    return lines;
+  }
+  const ids = {};
+  folderScan(f.path).forEach((x) => {
+    if (x.header) {
+      ids[x.header.device.id] = true;
+    }
+  });
+  lines.push(`기기: ${Object.keys(ids).length}대`);
+  return lines.concat(folderFileLines({ path: f.path, device: f.device || {} }));
+}
+
+/** folder-connect: 표준 입력 JSON {path, name, pass, confirm}. 연결되면 첫 동기화(sync.sh)를 한다. 입력이 틀리면 종료 코드 1, JSON 이 아니면 2 */
+function cmdFolderConnect() {
+  let o = null;
+  try {
+    o = JSON.parse(stdin());
+  } catch (e) {
+    o = null;
+  }
+  if (!o || typeof o !== 'object' || Array.isArray(o)) {
+    printOut('표준 입력에 JSON {"path", "name", "pass", "confirm"} 을 넣으십시오.');
+    return 2;
+  }
+  let lines;
+  try {
+    lines = folderConnect(o);
+  } catch (e) {
+    if (e instanceof folderLib().FolderError) {
+      printOut(e.message);
+      return 1;
+    }
+    throw e;
+  }
+  printOut(lines.join('\n'));
+  printOut(firstSync().text);
+  return 0;
+}
+
+/** folder-vectors <cases.json>: 병합 판정 시험 사례의 결과를 "이름<TAB>정렬한 JSON" 줄로(시험용. node-merge.js --lines 와 같은 출력) */
+function cmdFolderVectors(file) {
+  const F = folderLib();
+  const data = JSON.parse(readText(file));
+  const hk = new Uint8Array(data.hk.match(/../g).map((x) => parseInt(x, 16)));
+  const EPOCH = '1970-01-01T00:00:00Z';
+  const mapObj = (o, fn) => {
+    const r = {};
+    Object.keys(o).forEach((k) => {
+      r[k] = fn(o[k]);
+    });
+    return r;
+  };
+  return data.cases.map((c) => {
+    const origOf = (n) => (c.orig[n] !== undefined ? c.orig[n] : EPOCH);
+    let r;
+    if (c.kind === 'effectiveOrig') {
+      r = F.effectiveOrig(c.item, c.entry || undefined);
+    } else if (c.kind === 'label') {
+      r = F.label(c.input);
+    } else if (c.kind === 'snapshot') {
+      r = F.snapshot({ local: c.local, readOnly: c.readOnly, origOf, prev: c.prev, hist: c.hist, now: c.now, unreadable: c.unreadable });
+    } else {
+      const names = {};
+      [c.local, c.base ? c.base.items : {}, c.dev.items].forEach((m) => Object.keys(m).forEach((k) => {
+        names[F.valueHash(hk, m[k])] = m[k].pw;
+      }));
+      const base = c.base ? { seq: c.base.seq, items: mapObj(c.base.items, (v) => ({ h: F.valueHash(hk, v) })) } : null;
+      const dev = { header: { seq: c.dev.seq, written: c.dev.written }, body: { items: c.dev.items, deleted: {} } };
+      r = F.mergeDevice({ local: c.local, origOf, readOnly: c.readOnly, ownDeleted: c.ownDeleted, base, dev, hk, label: c.label, unreadable: c.unreadable });
+      r.base = { seq: r.base.seq, items: mapObj(r.base.items, (b) => ({ h: names[b.h] !== undefined ? names[b.h] : b.h })) };
+    }
+    return `${c.name}\t${canon(r)}`;
+  }).join('\n');
+}
 
 function cmdStatus() {
   const conf = config();
@@ -1523,9 +2752,14 @@ function updateConfig(fn) {
   writePrivate(path, JSON.stringify(conf, null, 2) + '\n');
 }
 
+// ── 셋업 창(키링 동기화: Bitwarden 탭 · 폴더 탭) ─────────────
+
 /**
- * 셋업 창: 서버 주소 · API 키 · 마스터 암호를 받아 잠금을 푼다.
- * 값은 이 프로세스 안에서만 쓰고 출력하지 않는다(API 키는 키체인, 마스터 암호는 버림). 실패하면 이유를 창에 보여 주고 다시 받는다
+ * 셋업 창: Bitwarden 탭(서버 주소 · API 키 · 마스터 암호로 잠금 해제)과 폴더 탭(폴더 · 기기 이름 · 동기화 암호로 연결 · 첫 동기화).
+ * [저장]은 지금 탭만 처리한다(한쪽이 실패했을 때 결과 설명이 복잡해지지 않게 두 탭을 한 번에 저장하지 않음).
+ * 값은 이 프로세스 안에서만 쓰고 출력하지 않는다(API 키 · 폴더 키는 키체인, 마스터 암호 · 동기화 암호는 버림).
+ * 실패하면 이유를 창에 보여 주고(칸이 정해진 실패는 그 칸 이름을 빨갛게) 다시 받는다.
+ * 시험용 환경 변수: KS_SETUP_TAB(처음 열 탭 bitwarden | folder), KS_SETUP_SCRIPT(창을 띄우지 않고 단계 JSON 을 실행, setupScriptStep)
  */
 function cmdSetup() {
   ObjC.import('Cocoa');
@@ -1533,55 +2767,231 @@ function cmdSetup() {
   app.setActivationPolicy($.NSApplicationActivationPolicyAccessory);
   installEditMenu(app);
   setupController();
-  const bw0 = readJson(`${CONF_DIR}/config.json`, {}).bitwarden || {};
-  const api0 = kcRead(API_ITEM);
-  let values = { server: bw0.server || 'https://vault.bitwarden.com', id: api0 ? api0.user : '', secret: '', pw: '' };
-  // 직전 시도의 실패 사유. 있으면 창 위쪽에 보인다
-  let error = '';
+  if (env('KS_SETUP_SCRIPT')) {
+    KS_SETUP_SCRIPT = JSON.parse(readText(env('KS_SETUP_SCRIPT')));
+  }
+  const state = syncState();
+  let error = { text: '', field: '' };
   for (;;) {
-    const r = askSetup(app, values, error, Boolean(api0 && api0.pw), Boolean(api0 || kcRead(KEY_ITEM) || readJson(VAULT, null)));
-    if (r.disconnect) {
-      if (confirmDisconnect(app)) {
+    const r = askSync(app, state, error);
+    state.tab = r.tab;
+    state.bitwarden.values = r.values.bitwarden;
+    state.folder.values = r.values.folder;
+    state.folder.confirm = r.values.confirmShown;
+    error = { text: '', field: '' };
+    if (r.action === 'cancel') {
+      throw new KsError('취소했습니다', 1);
+    }
+    if (r.action === 'disconnect') {
+      if (r.tab === 'folder') {
+        const c = confirmFolderDisconnect(app);
+        if (c) {
+          return folderDisconnect(c.removeFile).join('\n');
+        }
+      } else if (confirmDisconnect(app)) {
         return disconnect();
       }
       continue;
     }
-    if (!r.ok) {
-      throw new KsError('취소했습니다', 1);
-    }
-    values = r.values;
     try {
-      urls(values.server);
-      if (!/^user\.[\w-]+$/.test(values.id)) {
-        throw new KsError('client_id 는 user. 으로 시작합니다', 1);
-      }
-      const secret = values.secret || (api0 && api0.user === values.id ? api0.pw : '');
-      if (!secret) {
-        throw new KsError('client_secret 을 입력하십시오', 1);
-      }
-      kcWrite(API_ITEM, values.id, secret);
-      // API 키가 바뀌었을 수 있으므로 저장해 둔 접근 토큰은 버린다
-      exec(sec(['delete-generic-password', '-s', PREFIX + TOKEN_ITEM]));
-      updateConfig((c) => {
-        c.bitwarden = Object.assign({}, c.bitwarden, { server: values.server.trim().replace(/\/+$/, '') });
-      });
-      const res = unlock(values.pw);
-      // 잠금 해제에 이어 동기화할 폴더를 고른다(다른 폴더가 있을 때만 창이 뜬다)
-      let folders = '';
-      try {
-        folders = chooseFolders(app);
-      } catch (e) {
-        folders = `폴더 선택을 건너뛰었습니다 (${e.message})`;
-      }
-      return `${res}\n${folders}`;
+      return r.tab === 'folder' ? saveFolder(state) : saveBitwarden(app, state);
     } catch (e) {
       if (!(e instanceof KsError)) {
         throw e;
       }
-      error = e.message;
-      values.pw = '';
+      error = { text: e.message, field: e.field || '' };
+      // 다시 받을 암호 칸은 비운다(마스터 암호는 늘, 동기화 암호 · 암호 확인은 그 칸이 틀렸을 때)
+      if (r.tab === 'bitwarden') {
+        state.bitwarden.values.pw = '';
+      } else if (error.field === 'pass') {
+        state.folder.values.pass = '';
+        state.folder.values.confirm = '';
+      } else if (error.field === 'confirm') {
+        state.folder.values.confirm = '';
+      }
     }
   }
+}
+
+/**
+ * 셋업 창의 처음 상태. 처음 열 탭은 폴더만 연결된 PC 는 폴더, 그 밖에는 Bitwarden(서버 접속은 확인하지 않음)
+ * @return {{tab: string, bitwarden: Object, folder: Object}} 탭마다 connected(해지 버튼) · status(상태 줄) · values(칸 값), 폴더는 confirm(암호 확인 칸 표시)도
+ */
+function syncState() {
+  const conf = readJson(`${CONF_DIR}/config.json`, {});
+  const bw = conf.bitwarden || {};
+  const f = conf.folder || {};
+  const api = kcRead(API_ITEM);
+  const bwOn = Boolean(api || kcRead(KEY_ITEM) || readJson(VAULT, null));
+  let st = null;
+  try {
+    st = f.path ? folderState() : null;
+  } catch (e) {
+    st = null;
+  }
+  const folderOn = Boolean(f.path);
+  const path = shown(f.path || expandHome(FOLDER_DEFAULT));
+  const want = env('KS_SETUP_TAB');
+  return {
+    tab: want === 'bitwarden' || want === 'folder' ? want : folderOn && !bwOn ? 'folder' : 'bitwarden',
+    bitwarden: {
+      connected: bwOn,
+      hasSecret: Boolean(api && api.pw),
+      status: bwStatusText(bwOn),
+      values: { server: bw.server || 'https://vault.bitwarden.com', id: api ? api.user : '', secret: '', pw: '' },
+    },
+    folder: {
+      connected: folderOn,
+      status: folderStatusText(f, st),
+      confirm: !st && folderNeedsConfirm(path),
+      values: { path, name: (f.device && f.device.name) || hostName(), pass: '', confirm: '' },
+    },
+  };
+}
+
+/** Bitwarden 탭 상태 줄: 마지막 동기화 시각(bitwarden/base.json) */
+function bwStatusText(on) {
+  if (!on) {
+    return '연결 안 됨';
+  }
+  const b = readJsonSafe(BASE);
+  return b && b.synced ? `${shortTime(b.synced)} 동기화` : '연결됨';
+}
+
+/** 폴더 탭 상태 줄: 마지막 폴더 동기화 시각(folder/last-in, 폴더 받기 · 쓰기마다 씀)과 폴더의 기기 수 */
+function folderStatusText(f, st) {
+  if (!f.path) {
+    return '연결 안 됨';
+  }
+  if (!st) {
+    return '연결 안 됨 (폴더 키 없음)';
+  }
+  const s = fileStat(LAST_IN);
+  const when = s ? `${shortTime(s.mtime * 1000)} 동기화` : '연결됨';
+  if (!isDir(st.path)) {
+    return `${when} / 폴더에 접근할 수 없음`;
+  }
+  const ids = {};
+  folderScan(st.path).forEach((x) => {
+    if (x.header) {
+      ids[x.header.device.id] = true;
+    }
+  });
+  return `${when} / 기기 ${Object.keys(ids).length}대`;
+}
+
+/** 폴더 칸의 경로에 키링 파일(머리말을 읽을 수 있는 .keyring)이 없으면 true(폴더가 없어도). 이때 새 동기화 암호라 암호 확인 칸이 필요하다 */
+function folderNeedsConfirm(p) {
+  const dir = resolvePath(expandHome(String(p || '').trim() || FOLDER_DEFAULT));
+  return !isDir(dir) || !folderScan(dir).some((x) => x.header);
+}
+
+/** 칸이 정해진 실패(셋업 창이 그 칸 이름을 빨갛게 표시) */
+function setupError(message, field) {
+  const e = new KsError(message, 1);
+  e.field = field;
+  return e;
+}
+
+/**
+ * 폴더 탭 [저장]. 폴더에 키링 파일이 없는데 암호 확인 칸이 숨어 있으면(경로를 직접 입력한 경우) 칸을 보이고 창을 유지한다.
+ * 연결돼 있고 동기화 암호를 비웠으면 경로 · 기기 이름만 바꾼다. 연결 · 변경 뒤 첫 동기화를 하고 연결 줄과 동기화 결과 줄을 모두 돌려준다(동기화가 실패해도 보이게)
+ * @return {string} 결과 줄
+ */
+function saveFolder(state) {
+  const v = state.folder.values;
+  let st = null;
+  try {
+    st = folderState();
+  } catch (e) {
+    st = null;
+  }
+  let lines;
+  // 경로 · 기기 이름만 바꾸는 경우의 예전 기기 이름(첫 동기화가 새 이름으로 쓴 뒤 예전 이름의 이 PC 파일을 지움. 다시 연결하는 경우는 지우지 않음)
+  let renamedFrom = '';
+  try {
+    if (st && !v.pass) {
+      lines = folderUpdate(st, v);
+      renamedFrom = st.device.name;
+    } else {
+      if (!state.folder.confirm && folderNeedsConfirm(v.path)) {
+        state.folder.confirm = true;
+        throw setupError('폴더에 키링 파일이 없습니다. 암호 확인을 입력하십시오.', 'confirm');
+      }
+      lines = folderConnect({ path: v.path, name: v.name, pass: v.pass, confirm: state.folder.confirm ? v.confirm : undefined });
+    }
+  } catch (e) {
+    if (e instanceof folderLib().FolderError) {
+      throw setupError(e.message, e.field || '');
+    }
+    throw e;
+  }
+  const s = firstSync();
+  lines.push(s.text);
+  if (s.code !== 0) {
+    lines.push(`첫 동기화 종료 코드: ${s.code}`);
+  }
+  removeOldFile(renamedFrom).forEach((l) => lines.push(l));
+  return lines.filter(Boolean).join('\n');
+}
+
+/**
+ * Bitwarden 탭 [저장]: API 키를 키체인에 두고 잠금을 푼 뒤 동기화할 폴더를 고른다.
+ * 연결돼 있고 마스터 암호를 비웠으면 서버 주소 · client_id 가 그대로일 때만 client_secret 을 갱신한다(바뀌었으면 잠금을 다시 풀어야 함)
+ * @return {string} 결과 줄
+ */
+function saveBitwarden(app, state) {
+  const v = state.bitwarden.values;
+  const api0 = kcRead(API_ITEM);
+  try {
+    urls(v.server);
+  } catch (e) {
+    e.field = 'server';
+    throw e;
+  }
+  if (!/^user\.[\w-]+$/.test(v.id)) {
+    throw setupError('client_id 는 user. 으로 시작합니다', 'id');
+  }
+  const secret = v.secret || (api0 && api0.user === v.id ? api0.pw : '');
+  if (!secret) {
+    throw setupError('client_secret 을 입력하십시오', 'secret');
+  }
+  const server = v.server.trim().replace(/\/+$/, '');
+  if (!v.pw) {
+    const bw0 = readJson(`${CONF_DIR}/config.json`, {}).bitwarden || {};
+    if (!(api0 && api0.user === v.id && bw0.server === server && kcRead(KEY_ITEM))) {
+      throw setupError('마스터 암호를 입력하십시오', 'pw');
+    }
+    if (secret === api0.pw) {
+      return 'Bitwarden 설정은 그대로입니다.';
+    }
+    kcWrite(API_ITEM, v.id, secret);
+    exec(sec(['delete-generic-password', '-s', PREFIX + TOKEN_ITEM]));
+    return 'Bitwarden client_secret 을 바꿨습니다.';
+  }
+  kcWrite(API_ITEM, v.id, secret);
+  // API 키가 바뀌었을 수 있으므로 저장해 둔 접근 토큰은 버린다
+  exec(sec(['delete-generic-password', '-s', PREFIX + TOKEN_ITEM]));
+  updateConfig((c) => {
+    c.bitwarden = Object.assign({}, c.bitwarden, { server });
+  });
+  let res;
+  try {
+    res = unlock(v.pw);
+  } catch (e) {
+    if (e instanceof KsError && e.code === 5) {
+      e.field = 'pw';
+    }
+    throw e;
+  }
+  // 잠금 해제에 이어 동기화할 폴더를 고른다(다른 폴더가 있을 때만 창이 뜬다)
+  let folders = '';
+  try {
+    folders = chooseFolders(app);
+  } catch (e) {
+    folders = `폴더 선택을 건너뛰었습니다 (${e.message})`;
+  }
+  return `${res}\n${folders}`;
 }
 
 /**
@@ -1599,29 +3009,24 @@ function apiKeyPage(server) {
 }
 
 /**
- * 셋업 입력 창을 한 번 띄운다. 칸은 한 줄로 두고(긴 client_id 가 줄바꿈되지 않게), 암호 칸에는 평문 보기(눈) 버튼을 둔다.
- * 입력 칸 위의 링크 버튼은 서버 주소 칸에 맞는 웹 금고의 API 키 화면을 연다.
- * 버튼은 아래 한 줄에 둔다(왼쪽 연결 해지, 오른쪽 취소 · 저장. Windows 셋업 창과 같은 배치).
+ * 셋업 창(키링 동기화)을 한 번 띄운다. 위쪽 가운데 탭 전환(Bitwarden · 폴더)으로 칸 묶음 둘 가운데 하나를 보인다(syncShowTab).
+ * 칸은 한 줄로 두고(긴 client_id 가 줄바꿈되지 않게), 암호 칸에는 평문 보기(눈) 버튼을 둔다. Bitwarden 칸 위의 링크 버튼은 서버 주소 칸에 맞는 웹 금고의 API 키 화면을 연다.
+ * 폴더 칸 옆 선택... 은 폴더 선택 창을 연다. 암호 확인 칸은 폴더에 키링 파일이 없을 때만 보인다(창을 열 때 · 선택... 직후 · [저장] 때 판정).
+ * 아래에서부터 버튼 줄(왼쪽 해지: 지금 탭이 연결된 경우만, 오른쪽 닫기 · 저장. Windows 셋업 창과 같은 배치), 상태 줄, 칸, 실패 사유(있을 때), 탭 전환.
  * NSAlert 은 버튼이 셋이면 세로로 쌓으므로 창을 직접 구성한다
- * @param {string} error 직전 시도의 실패 사유. 있으면 창 위쪽에 빨간 글자로 보인다
- * @param {boolean} hasSecret 저장된 client_secret 이 있으면 비워 둬도 된다고 안내
- * @param {boolean} connected 연결돼 있으면 연결 해지 버튼을 둔다
- * @return {{ok: boolean, disconnect: boolean, values: Object}}
+ * @param {Object} state syncState()(탭 · 탭별 연결 여부 · 상태 줄 · 칸 값 · 암호 확인 칸 표시)
+ * @param {{text: string, field: string}} error 직전 [저장]의 실패 사유와 칸. 사유는 그 탭에서 빨간 글자로 보이고 칸 이름도 빨갛게 표시한다
+ * @return {{tab: string, action: string, values: {bitwarden: Object, folder: Object, confirmShown: boolean}}} action 은 save · cancel · disconnect
  */
-function askSetup(app, values, error, hasSecret, connected) {
-  const fields = [
-    { key: 'server', label: '서버 주소', secure: false },
-    { key: 'id', label: 'client_id', secure: false },
-    { key: 'secret', label: 'client_secret', secure: true, hint: hasSecret ? '비워 두면 저장된 값 사용' : '' },
-    { key: 'pw', label: '마스터 암호', secure: true, hint: '저장하지 않음' },
-  ];
+function askSync(app, state, error) {
   const labelWidth = 100;
   const inputWidth = 380;
   const eyeWidth = 30;
+  const pickWidth = 84;
   const row = 30;
   const linkRow = 26;
   const width = labelWidth + inputWidth + eyeWidth;
-  const view = $.NSView.alloc.initWithFrame($.NSMakeRect(0, 0, width, row * fields.length + linkRow));
+  const formHeight = row * 4 + linkRow;
   // 한 줄 입력칸: 줄바꿈하지 않고 가로로 밀어 보인다
   const oneLine = (input) => {
     input.usesSingleLineMode = true;
@@ -1629,80 +3034,129 @@ function askSetup(app, values, error, hasSecret, connected) {
     input.cell.scrollable = true;
     input.cell.lineBreakMode = $.NSLineBreakByClipping;
   };
-  const pairs = {};
-  const inputs = fields.map((fd, i) => {
-    const top = row * (fields.length - 1 - i);
+  KS_SETUP_PAIRS = {};
+  const labels = {};
+  const inputs = {};
+  // 칸 한 줄: parent 의 top 위치에 이름과 입력 칸. 암호 칸은 가린 칸과 평문 칸을 겹쳐 두고 눈 버튼(tag)으로 바꾼다
+  const addField = (parent, fd, top, tag, w) => {
     const label = $.NSTextField.labelWithString(fd.label);
     label.frame = $.NSMakeRect(0, top + 3, labelWidth - 8, 18);
-    view.addSubview(label);
-    const frame = $.NSMakeRect(labelWidth, top, inputWidth, 24);
+    parent.addSubview(label);
+    labels[fd.key] = label;
+    const frame = $.NSMakeRect(labelWidth, top, w || inputWidth, 24);
     const plain = $.NSTextField.alloc.initWithFrame(frame);
     oneLine(plain);
-    plain.stringValue = values[fd.key];
     if (fd.hint) {
       plain.placeholderString = fd.hint;
     }
-    view.addSubview(plain);
+    parent.addSubview(plain);
     if (!fd.secure) {
-      return plain;
+      inputs[fd.key] = { focus: plain, get: () => plain.stringValue.js, set: (s) => { plain.stringValue = s; } };
+      return;
     }
-    // 암호 칸: 가린 칸과 평문 칸을 겹쳐 두고 눈 버튼으로 바꾼다
     const secure = $.NSSecureTextField.alloc.initWithFrame(frame);
     oneLine(secure);
-    secure.stringValue = values[fd.key];
     if (fd.hint) {
       secure.placeholderString = fd.hint;
     }
     plain.hidden = true;
-    view.addSubview(secure);
+    parent.addSubview(secure);
     const eye = $.NSImage.imageWithSystemSymbolNameAccessibilityDescription('eye', '암호 보기');
     const btn = eye && !eye.isNil()
       ? $.NSButton.buttonWithImageTargetAction(eye, KS_SETUP_CONTROLLER, 'toggleSecret:')
       : $.NSButton.buttonWithTitleTargetAction('보기', KS_SETUP_CONTROLLER, 'toggleSecret:');
     btn.bezelStyle = $.NSBezelStyleRecessed;
     btn.toolTip = '암호 보기 / 가리기';
-    btn.tag = i;
+    btn.tag = tag;
     btn.frame = $.NSMakeRect(labelWidth + inputWidth + 4, top, eyeWidth - 4, 24);
-    view.addSubview(btn);
-    pairs[i] = { plain, secure, btn, shown: false };
-    return { pair: pairs[i] };
-  });
-  KS_SETUP_PAIRS = pairs;
-  const valueOf = (x) => (x.pair ? (x.pair.shown ? x.pair.plain : x.pair.secure) : x).stringValue.js;
-  // 입력 칸 위 링크: 서버 주소 칸에 맞는 API 키 화면
-  KS_SETUP_SERVER_INPUT = inputs[0];
+    parent.addSubview(btn);
+    const p = { plain, secure, btn, shown: false };
+    KS_SETUP_PAIRS[tag] = p;
+    inputs[fd.key] = {
+      focus: secure,
+      get: () => (p.shown ? p.plain : p.secure).stringValue.js,
+      set: (s) => {
+        p.plain.stringValue = s;
+        p.secure.stringValue = s;
+      },
+    };
+  };
+  // Bitwarden 칸 묶음: 링크 줄 아래 네 칸
+  const bwView = $.NSView.alloc.initWithFrame($.NSMakeRect(0, 0, width, formHeight));
+  const bwFields = [
+    { key: 'server', label: '서버 주소' },
+    { key: 'id', label: 'client_id' },
+    { key: 'secret', label: 'client_secret', secure: true, hint: state.bitwarden.hasSecret ? '비워 두면 저장된 값 사용' : '' },
+    { key: 'pw', label: '마스터 암호', secure: true, hint: '저장하지 않음' },
+  ];
+  bwFields.forEach((fd, i) => addField(bwView, fd, row * (bwFields.length - 1 - i), i));
+  KS_SETUP_SERVER_INPUT = inputs.server.focus;
   const link = $.NSButton.buttonWithTitleTargetAction('Bitwarden 웹 금고에서 API 키 보기 (설정 > 보안 > 키)', KS_SETUP_CONTROLLER, 'openApiKeyPage:');
   link.bordered = false;
   link.contentTintColor = $.NSColor.linkColor;
-  link.frame = $.NSMakeRect(labelWidth - 4, row * fields.length + 2, inputWidth, 20);
-  view.addSubview(link);
-  const focusables = inputs.map((x) => (x.pair ? x.pair.secure : x));
-  focusables.forEach((input, i) => {
-    input.nextKeyView = focusables[(i + 1) % focusables.length];
-  });
-  // 창: 위에서부터 실패 사유(있을 때만), 입력 칸, 버튼 줄
+  link.frame = $.NSMakeRect(labelWidth - 4, row * bwFields.length + 2, inputWidth, 20);
+  bwView.addSubview(link);
+  // 폴더 칸 묶음: Bitwarden 칸과 같은 줄 위치. 암호 확인 칸은 따로 묶어 숨긴다
+  const fdView = $.NSView.alloc.initWithFrame($.NSMakeRect(0, 0, width, formHeight));
+  addField(fdView, { key: 'path', label: '폴더' }, row * 3, 10, inputWidth + eyeWidth - pickWidth - 6);
+  const pick = $.NSButton.buttonWithTitleTargetAction('선택...', KS_SETUP_CONTROLLER, 'chooseFolder:');
+  pick.frame = $.NSMakeRect(width - pickWidth, row * 3 - 2, pickWidth, 28);
+  fdView.addSubview(pick);
+  addField(fdView, { key: 'name', label: '기기 이름' }, row * 2, 11);
+  addField(fdView, { key: 'pass', label: '동기화 암호', secure: true, hint: state.folder.connected ? '비워 두면 저장된 값 사용' : '' }, row, 12);
+  const confirmRow = $.NSView.alloc.initWithFrame($.NSMakeRect(0, 0, width, 24));
+  addField(confirmRow, { key: 'confirm', label: '암호 확인', secure: true }, 0, 13);
+  fdView.addSubview(confirmRow);
+  // 칸 값
+  Object.keys(state.bitwarden.values).forEach((k) => inputs[k].set(state.bitwarden.values[k]));
+  Object.keys(state.folder.values).forEach((k) => inputs[k].set(state.folder.values[k]));
+  // Tab 순서: 탭마다 칸끼리 돈다(숨은 칸은 건너뜀)
+  const order = { bitwarden: ['server', 'id', 'secret', 'pw'], folder: ['path', 'name', 'pass', 'confirm'] };
+  Object.keys(order).forEach((t) => order[t].forEach((k, i, a) => {
+    inputs[k].focus.nextKeyView = inputs[a[(i + 1) % a.length]].focus;
+  }));
+  // 창: 아래에서부터 버튼 줄, 상태 줄, 칸, 실패 사유(있을 때만), 탭 전환
   const pad = 20;
   const buttonHeight = 32;
-  const formTop = pad + buttonHeight + 16;
-  let top = formTop + row * fields.length + linkRow;
+  const statusY = pad + buttonHeight + 12;
+  const formY = statusY + 18 + 14;
+  let top = formY + formHeight;
   let note = null;
-  if (error) {
-    note = $.NSTextField.wrappingLabelWithString(error);
+  if (error.text) {
+    note = $.NSTextField.wrappingLabelWithString(error.text);
     note.font = $.NSFont.systemFontOfSize($.NSFont.smallSystemFontSize);
     note.textColor = $.NSColor.systemRedColor;
     const noteHeight = Math.ceil(note.cell.cellSizeForBounds($.NSMakeRect(0, 0, width, 10000)).height);
     note.frame = $.NSMakeRect(pad, top + 10, width, noteHeight);
     top += 10 + noteHeight;
   }
+  if (error.field && labels[error.field]) {
+    labels[error.field].textColor = $.NSColor.systemRedColor;
+  }
+  const seg = $.NSSegmentedControl.segmentedControlWithLabelsTrackingModeTargetAction($(['Bitwarden', '폴더']), $.NSSegmentSwitchTrackingSelectOne, KS_SETUP_CONTROLLER, 'tabChanged:');
+  seg.setWidthForSegment(110, 0);
+  seg.setWidthForSegment(110, 1);
+  seg.sizeToFit;
+  const segWidth = Number(seg.frame.size.width);
+  seg.frame = $.NSMakeRect(pad + Math.round((width - segWidth) / 2), top + 14, segWidth, Number(seg.frame.size.height));
+  top += 14 + Number(seg.frame.size.height);
   const win = $.NSPanel.alloc.initWithContentRectStyleMaskBackingDefer(
-    $.NSMakeRect(0, 0, width + pad * 2, top + pad), $.NSWindowStyleMaskTitled, $.NSBackingStoreBuffered, false);
-  win.title = 'Bitwarden 저장소';
-  view.setFrameOrigin($.NSMakePoint(pad, formTop));
-  win.contentView.addSubview(view);
+    $.NSMakeRect(0, 0, width + pad * 2, top + 16), $.NSWindowStyleMaskTitled, $.NSBackingStoreBuffered, false);
+  win.title = '키링 동기화';
+  [bwView, fdView].forEach((v) => {
+    v.setFrameOrigin($.NSMakePoint(pad, formY));
+    win.contentView.addSubview(v);
+  });
+  win.contentView.addSubview(seg);
   if (note) {
     win.contentView.addSubview(note);
   }
-  // 버튼마다 동작(창을 닫는 결과)을 따로 둔다. Return 은 저장, Esc 는 취소
+  const status = $.NSTextField.labelWithString('');
+  status.font = $.NSFont.systemFontOfSize($.NSFont.smallSystemFontSize);
+  status.textColor = $.NSColor.secondaryLabelColor;
+  status.frame = $.NSMakeRect(pad, statusY, width, 18);
+  win.contentView.addSubview(status);
+  // 버튼마다 동작(창을 닫는 결과)을 따로 둔다. Return 은 저장, Esc 는 닫기
   const addButton = (title, action, key) => {
     const button = $.NSButton.buttonWithTitleTargetAction(title, KS_SETUP_CONTROLLER, action);
     button.keyEquivalent = key;
@@ -1711,35 +3165,169 @@ function askSetup(app, values, error, hasSecret, connected) {
     return { button, width: Math.max(Number(button.frame.size.width), 84) };
   };
   const ok = addButton('저장', 'setupSave:', '\r');
-  const cancel = addButton('취소', 'setupCancel:', '\u001b');
+  const cancel = addButton('닫기', 'setupCancel:', '\u001b');
   ok.button.frame = $.NSMakeRect(pad + width - ok.width, pad, ok.width, buttonHeight);
   cancel.button.frame = $.NSMakeRect(pad + width - ok.width - 8 - cancel.width, pad, cancel.width, buttonHeight);
-  if (connected) {
-    // 이 기기의 Bitwarden 연결을 끊는다(확인 창을 한 번 더 띄움). 잘못 누르지 않게 저장 버튼과 떨어진 왼쪽에 둔다
-    const off = addButton('연결 해지', 'setupDisconnect:', '');
-    off.button.frame = $.NSMakeRect(pad, pad, off.width, buttonHeight);
+  // 지금 탭의 연결을 끊는다(확인 창을 한 번 더 띄움). 잘못 누르지 않게 저장 버튼과 떨어진 왼쪽에 둔다
+  const off = addButton('해지', 'setupDisconnect:', '');
+  off.button.frame = $.NSMakeRect(pad, pad, off.width, buttonHeight);
+  KS_SYNC_UI = {
+    win, seg, status, note, inputs, labels, confirmRow,
+    groups: { bitwarden: bwView, folder: fdView },
+    statusText: { bitwarden: state.bitwarden.status, folder: state.folder.status },
+    connected: { bitwarden: state.bitwarden.connected, folder: state.folder.connected },
+    order,
+    errorTab: state.tab,
+    errorField: error.field && labels[error.field] ? error.field : '',
+    buttons: [['API 키 링크', link], ['선택...', pick], ['해지', off.button], ['닫기', cancel.button], ['저장', ok.button]],
+    tab: state.tab,
+    confirmShown: false,
+  };
+  syncSetConfirm(Boolean(state.folder.confirm));
+  syncShowTab(state.tab);
+  win.initialFirstResponder = inputs[syncFirstField(state.tab)].focus;
+  let answer;
+  if (KS_SETUP_SCRIPT) {
+    answer = setupScriptStep();
+  } else {
+    win.center;
+    app.activateIgnoringOtherApps(true);
+    answer = Number(app.runModalForWindow(win));
+    win.orderOut($());
   }
-  win.initialFirstResponder = focusables.find((input) => input.stringValue.js.length === 0) || focusables[3];
-  win.center;
-  app.activateIgnoringOtherApps(true);
-  const answer = Number(app.runModalForWindow(win));
-  win.orderOut($());
-  const out = {};
-  fields.forEach((fd, i) => {
-    const v = valueOf(inputs[i]);
-    out[fd.key] = fd.secure ? v : v.trim();
-  });
-  return { ok: answer === KS_SETUP_OK, disconnect: answer === KS_SETUP_DISCONNECT, values: out };
+  const ui = KS_SYNC_UI;
+  const value = (k, secure) => (secure ? inputs[k].get() : inputs[k].get().trim());
+  const values = {
+    bitwarden: { server: value('server'), id: value('id'), secret: value('secret', true), pw: value('pw', true) },
+    folder: { path: value('path'), name: value('name'), pass: value('pass', true), confirm: ui.confirmShown ? value('confirm', true) : '' },
+    confirmShown: ui.confirmShown,
+  };
+  const action = answer === KS_SETUP_OK ? 'save' : answer === KS_SETUP_DISCONNECT ? 'disconnect' : 'cancel';
+  return { tab: ui.tab, action, values };
 }
 
-// 셋업 창의 버튼 동작(눈 · 링크 · 창 닫기). NSButton 의 대상은 Objective-C 객체여야 해서 클래스를 등록한다
-// 아래 버튼 줄의 결과. 누르면 이 값으로 창이 닫힌다(askSetup 의 runModalForWindow 반환값)
+/** 탭 전환: 그 탭의 칸 묶음 · 상태 줄 · 해지 버튼(연결된 탭만) · 실패 사유(실패한 탭만)를 보이고 첫 칸에 커서를 둔다 */
+function syncShowTab(tab) {
+  const ui = KS_SYNC_UI;
+  ui.tab = tab;
+  ui.seg.selectedSegment = tab === 'folder' ? 1 : 0;
+  ui.groups.bitwarden.hidden = tab !== 'bitwarden';
+  ui.groups.folder.hidden = tab !== 'folder';
+  ui.status.stringValue = ui.statusText[tab];
+  ui.buttons.find((b) => b[0] === '해지')[1].hidden = !ui.connected[tab];
+  if (ui.note) {
+    ui.note.hidden = tab !== ui.errorTab;
+  }
+  ui.win.makeFirstResponder(ui.inputs[syncFirstField(tab)].focus);
+}
+
+/** 탭에서 커서를 둘 칸: 실패한 칸, 없으면 처음 빈 칸, 없으면 마지막 칸(암호) */
+function syncFirstField(tab) {
+  const ui = KS_SYNC_UI;
+  const keys = ui.order[tab].filter((k) => k !== 'confirm' || ui.confirmShown);
+  if (ui.errorField && keys.includes(ui.errorField)) {
+    return ui.errorField;
+  }
+  return keys.find((k) => ui.inputs[k].get().length === 0) || keys[keys.length - 1];
+}
+
+/** 암호 확인 칸을 보이거나 숨긴다. 숨기면 값을 비운다 */
+function syncSetConfirm(show) {
+  const ui = KS_SYNC_UI;
+  ui.confirmShown = show;
+  ui.confirmRow.hidden = !show;
+  if (!show) {
+    ui.inputs.confirm.set('');
+  }
+}
+
+/** 선택... 으로 고른 폴더를 폴더 칸에 넣고 암호 확인 칸이 필요한지 다시 판정한다 */
+function syncPickFolder(dir) {
+  KS_SYNC_UI.inputs.path.set(shown(dir));
+  syncSetConfirm(folderNeedsConfirm(dir));
+}
+
+/** 시험용: 창 모습 한 줄(값은 폴더 · 기기 이름 칸만) */
+function syncDescribe() {
+  const ui = KS_SYNC_UI;
+  const vis = (v) => !v.isHiddenOrHasHiddenAncestor;
+  const keys = Object.keys(ui.labels).filter((k) => vis(ui.labels[k]));
+  const red = keys.filter((k) => ui.labels[k].textColor.isEqual($.NSColor.systemRedColor)).map((k) => ui.labels[k].stringValue.js);
+  return [
+    `제목=${ui.win.title.js}`,
+    `탭=${ui.tab}`,
+    `칸=${keys.map((k) => ui.labels[k].stringValue.js).join(',')}`,
+    `버튼=${ui.buttons.filter((b) => vis(b[1])).map((b) => b[0]).join(',')}`,
+    `상태=${ui.status.stringValue.js}`,
+    `오류=${ui.note && vis(ui.note) ? ui.note.stringValue.js : '-'}`,
+    `오류칸=${red.join(',') || '-'}`,
+    `커서=${ui.labels[syncFirstField(ui.tab)].stringValue.js}`,
+    `폴더=${ui.inputs.path.get()}`,
+    `기기=${ui.inputs.name.get()}`,
+  ].join(' | ');
+}
+
+/**
+ * 시험용(KS_SETUP_SCRIPT): 창을 띄우지 않고 단계 하나를 실행한다. 창 모습을 표준 오류에 "[창] 열림 ..." 으로 낸 뒤
+ * 단계의 tab(탭 전환) · choose(선택... 으로 고른 폴더) · set(칸: 값)을 창 동작과 같은 함수로 적용하고 "[창] <action> ..." 으로 다시 낸다.
+ * 단계: {tab?, choose?, set?, action: save | cancel | disconnect, confirm?: 해지 확인, removeFile?: 체크 상자}
+ * @return {number} 창을 닫는 결과(KS_SETUP_OK 등)
+ */
+function setupScriptStep() {
+  const step = KS_SETUP_SCRIPT.shift();
+  if (!step) {
+    throw new KsError('시험 단계가 더 없습니다', 1);
+  }
+  KS_SETUP_STEP = step;
+  warn(`[창] 열림 ${syncDescribe()}`);
+  if (step.tab) {
+    syncShowTab(step.tab);
+  }
+  if (step.choose) {
+    syncPickFolder(step.choose);
+  }
+  Object.keys(step.set || {}).forEach((k) => KS_SYNC_UI.inputs[k].set(step.set[k]));
+  warn(`[창] ${step.action} ${syncDescribe()}`);
+  if (step.snapshot) {
+    syncSnapshot(step.snapshot);
+  }
+  return { save: KS_SETUP_OK, disconnect: KS_SETUP_DISCONNECT }[step.action] || KS_SETUP_CANCEL;
+}
+
+/** 시험용(단계의 snapshot): 창을 앞에 띄워 제목 막대를 포함한 창 그림을 밝은 모양 PNG 로 쓴다(화면이 잠겨 screencapture 를 쓸 수 없을 때 설명서 그림용) */
+function syncSnapshot(path) {
+  const win = KS_SYNC_UI.win;
+  const app = $.NSApplication.sharedApplication;
+  // 설명서의 다른 그림과 같은 밝은 모양
+  win.appearance = $.NSAppearance.appearanceNamed($.NSAppearanceNameAqua);
+  win.center;
+  app.activateIgnoringOtherApps(true);
+  win.makeKeyAndOrderFront($());
+  $.NSRunLoop.currentRunLoop.runUntilDate($.NSDate.dateWithTimeIntervalSinceNow(0.5));
+  const view = win.contentView.superview;
+  const rect = view.bounds;
+  const rep = view.bitmapImageRepForCachingDisplayInRect(rect);
+  view.cacheDisplayInRectToBitmapImageRep(rect, rep);
+  const png = rep.representationUsingTypeProperties($.NSBitmapImageFileTypePNG, $({}));
+  if (!png.writeToFileAtomically(path, true)) {
+    throw new KsError(`그림을 쓰지 못했습니다: ${path}`, 1);
+  }
+  win.orderOut($());
+}
+
+// 셋업 창의 버튼 동작(탭 · 눈 · 링크 · 폴더 선택 · 창 닫기). NSButton 의 대상은 Objective-C 객체여야 해서 클래스를 등록한다
+// 아래 버튼 줄의 결과. 누르면 이 값으로 창이 닫힌다(askSync 의 runModalForWindow 반환값)
 const KS_SETUP_CANCEL = 0;
 const KS_SETUP_OK = 1;
 const KS_SETUP_DISCONNECT = 2;
 let KS_SETUP_PAIRS = {};
 let KS_SETUP_SERVER_INPUT = null;
 let KS_SETUP_CONTROLLER = null;
+// 지금 띄운 셋업 창의 칸 · 버튼(askSync 가 채움)
+let KS_SYNC_UI = null;
+// 시험용 단계 목록(KS_SETUP_SCRIPT)과 지금 단계
+let KS_SETUP_SCRIPT = null;
+let KS_SETUP_STEP = null;
 
 /** 셋업 창 버튼 동작용 객체 */
 function setupController() {
@@ -1782,6 +3370,29 @@ function setupController() {
         implementation: () => {
           const server = KS_SETUP_SERVER_INPUT ? KS_SETUP_SERVER_INPUT.stringValue.js : '';
           $.NSWorkspace.sharedWorkspace.openURL($.NSURL.URLWithString(apiKeyPage(server)));
+        },
+      },
+      'tabChanged:': {
+        types: ['void', ['id']],
+        implementation: (sender) => {
+          syncShowTab(Number(sender.selectedSegment) === 1 ? 'folder' : 'bitwarden');
+        },
+      },
+      // 폴더 선택 창. 폴더 칸의 경로(없으면 홈 폴더)에서 시작한다
+      'chooseFolder:': {
+        types: ['void', ['id']],
+        implementation: () => {
+          const panel = $.NSOpenPanel.openPanel;
+          panel.canChooseFiles = false;
+          panel.canChooseDirectories = true;
+          panel.canCreateDirectories = true;
+          panel.allowsMultipleSelection = false;
+          const cur = resolvePath(expandHome(KS_SYNC_UI.inputs.path.get().trim() || FOLDER_DEFAULT));
+          panel.directoryURL = $.NSURL.fileURLWithPath(isDir(cur) ? cur : HOME);
+          // NSModalResponseOK
+          if (Number(panel.runModal) === 1) {
+            syncPickFolder(panel.URL.path.js);
+          }
         },
       },
       'setupSave:': endSetup(KS_SETUP_OK),
@@ -1911,8 +3522,40 @@ function confirmDisconnect(app) {
   alert.addButtonWithTitle('해지');
   alert.addButtonWithTitle('취소');
   alert.alertStyle = $.NSAlertStyleWarning;
+  if (KS_SETUP_SCRIPT) {
+    warn(`[해지 확인] ${alert.messageText.js}`);
+    return Boolean(KS_SETUP_STEP && KS_SETUP_STEP.confirm);
+  }
   app.activateIgnoringOtherApps(true);
   return Number(alert.runModal) === Number($.NSAlertFirstButtonReturn);
+}
+
+/**
+ * 폴더 동기화 해지 확인 창. 체크 상자(기본 해제)로 폴더의 이 PC 파일도 지울지 고른다(folder-disconnect --remove-file)
+ * @return {?{removeFile: boolean}} 취소하면 null
+ */
+function confirmFolderDisconnect(app) {
+  const alert = $.NSAlert.alloc.init;
+  alert.messageText = '폴더 동기화를 해지할까요?';
+  alert.informativeText = '이 PC 의 폴더 키 · 병합 기준 · 설정의 폴더 경로를 지웁니다. 키체인의 항목과 폴더 안의 다른 기기 파일은 그대로 남습니다.';
+  alert.addButtonWithTitle('해지');
+  alert.addButtonWithTitle('취소');
+  alert.alertStyle = $.NSAlertStyleWarning;
+  const box = $.NSButton.checkboxWithTitleTargetAction('이 PC 파일도 폴더에서 지우기', $(), null);
+  box.state = $.NSControlStateValueOff;
+  box.sizeToFit;
+  alert.accessoryView = box;
+  const checked = () => Number(box.state) === Number($.NSControlStateValueOn);
+  if (KS_SETUP_SCRIPT) {
+    warn(`[해지 확인] ${alert.messageText.js} | 체크 상자=${box.title.js} | 기본=${checked() ? '선택' : '해제'}`);
+    const s = KS_SETUP_STEP || {};
+    return s.confirm ? { removeFile: Boolean(s.removeFile) } : null;
+  }
+  app.activateIgnoringOtherApps(true);
+  if (Number(alert.runModal) !== Number($.NSAlertFirstButtonReturn)) {
+    return null;
+  }
+  return { removeFile: checked() };
 }
 
 /** folders 명령: 폴더 선택 창 */
@@ -1963,7 +3606,26 @@ function main(argv) {
   if (cmd === 'disconnect') {
     return disconnect();
   }
-  throw new KsError('사용: bw.js setup | folders | disconnect | unlock | sync | pull | status', 2);
+  if (cmd === 'folder-connect' && !rest.length) {
+    return cmdFolderConnect();
+  }
+  if (cmd === 'folder-disconnect' && (!rest.length || (rest.length === 1 && rest[0] === '--remove-file'))) {
+    return folderDisconnect(rest[0] === '--remove-file').join('\n');
+  }
+  if (cmd === 'folder-status' && !rest.length) {
+    return folderStatus().join('\n');
+  }
+  if (cmd === 'folder-status' && rest.length === 1 && rest[0] === '--fresh') {
+    try {
+      return freshFiles() ? 0 : 1;
+    } catch (e) {
+      return 1;
+    }
+  }
+  if (cmd === 'folder-vectors' && rest.length === 1) {
+    return cmdFolderVectors(rest[0]);
+  }
+  throw new KsError('사용: bw.js setup | folders | disconnect | unlock | sync | pull | status | folder-connect | folder-disconnect [--remove-file] | folder-status [--fresh]', 2);
 }
 
 /**

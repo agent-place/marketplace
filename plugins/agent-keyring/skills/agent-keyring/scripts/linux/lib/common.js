@@ -46,6 +46,24 @@ function writeConfig(c) {
   writeFileAtomic(path.join(ensureDir(confDir()), 'config.json'), JSON.stringify(c, null, 2) + '\n', 0o600);
 }
 
+/**
+ * 원래 수정 시각 기록부(설정 폴더의 orig.json). 동기화가 바탕 저장소에 값을 쓸 때마다 항목별로 (기록 직후 수정 시각, 원래 수정 시각)을 남긴다.
+ * 바탕 저장소의 수정 시각이 기록부의 mtime 과 같으면 그 값은 동기화가 쓴 뒤 바뀌지 않은 것이므로 orig 를 원래 수정 시각으로 쓴다. 값은 두지 않는다
+ * @return {Object<string, {mtime: string, orig: string}>}
+ */
+function readLedger() {
+  try {
+    const o = JSON.parse(fs.readFileSync(path.join(confDir(), 'orig.json'), 'utf8'));
+    return o && typeof o === 'object' && !Array.isArray(o) ? o : {};
+  } catch (e) {
+    return {};
+  }
+}
+
+function writeLedger(ledger) {
+  writeFileAtomic(path.join(ensureDir(confDir()), 'orig.json'), JSON.stringify(ledger), 0o600);
+}
+
 function writeFileAtomic(file, data, mode = 0o600) {
   const tmp = `${file}.${process.pid}.tmp`;
   fs.writeFileSync(tmp, data, { mode });
@@ -275,6 +293,6 @@ function sleep(ms) {
 }
 
 module.exports = {
-  PREFIX, NAME_RE, home, confDir, dataDir, ensureDir, readConfig, writeConfig, writeFileAtomic, run, which, isTermux, openUrl,
+  PREFIX, NAME_RE, home, confDir, dataDir, ensureDir, readConfig, writeConfig, readLedger, writeLedger, writeFileAtomic, run, which, isTermux, openUrl,
   nowIso, nameOf, byteLen, charLen, checkItem, expiryNotes, inspectSecret, shq, lock, unlock, sleep,
 };

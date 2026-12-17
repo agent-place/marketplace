@@ -1,5 +1,6 @@
 'use strict';
 // 입력 양식(TUI). 칸 · 선택 · 체크 · 링크 · 버튼을 세로로 두고 Tab 으로 옮겨 다닌다.
+// 탭 머리줄(Tabs)이 있으면 칸 묶음(o.groups) 가운데 고른 탭의 묶음만 그린다. 탭은 커서가 머리줄에 있을 때 ←/→ 로 바꾼다(입력 칸 안의 커서 이동과 겹치지 않게).
 // 그리기는 term.js 의 Screen(이중 버퍼)에 맡기고, 키 입력이 여러 개 몰려 와도(붙여 넣기 · 빠른 입력) 한 틱에 한 번만 그린다.
 // 넓은 터미널은 "이름  [값]" 한 줄, 좁은 터미널(휴대폰 Termux 세로 화면 등)은 이름 줄 아래에 값 줄을 둔다.
 // 칸이 화면보다 많으면 지금 칸이 보이게 위아래로 밀어 그린다. 터미널 커서를 입력 위치에 두어 한글 입력기의
@@ -7,16 +8,20 @@
 const { graphemes, graphemeWidth, textWidth, fit, wrap } = require('./width');
 const { Terminal, MIN_COLS, MIN_ROWS } = require('./term');
 
-/** 한 줄 입력 칸. secret 이면 글자마다 * 로 보인다 */
+/** 입력 칸. secret 이면 글자마다 * 로 보인다. rows 를 주면 그 줄 수만큼 높이를 두고 글을 줄 바꿔 보인다(값은 한 줄) */
 class Field {
   constructor(o) {
     this.type = 'field';
     this.key = o.key;
     this.label = o.label;
+    this.rows = o.secret ? 1 : Math.max(1, o.rows || 1);
+    this.top = 0;
     this.secret = !!o.secret;
     this.multiline = !!o.secret;
     this.placeholder = o.placeholder || '';
     this.show = o.show || (() => true);
+    // 커서가 이 칸을 떠날 때 부를 함수(값을 보고 다른 칸을 보이거나 숨길 때)
+    this.onLeave = o.onLeave || null;
     this.g = graphemes(o.value || '');
     this.cur = this.g.length;
     this.scroll = 0;
@@ -30,6 +35,7 @@ class Field {
     this.g = graphemes(v || '');
     this.cur = this.g.length;
     this.scroll = 0;
+    this.top = 0;
   }
 
   /** 넣은 글. 암호가 아닌 칸은 줄바꿈 · 탭을 공백으로, 다른 제어 문자는 버림 */
@@ -156,6 +162,79 @@ class Field {
     }
     return focused ? cursorX : null;
   }
+
+  /** 차지하는 줄 수 */
+  lines() {
+    return this.rows;
+  }
+
+  /**
+   * 여러 줄 칸을 그린다. 글자 단위로 너비 w-1 에서 줄을 바꾸고, 커서가 있는 줄이 보이게 세로로 민다.
+   * 화면 맨 아래 줄(도움말)은 덮지 않는다
+   * @return {{x: number, y: number}|number|null} 포커스가 있으면 커서 위치
+   */
+  renderLines(scr, x, y, w, focused) {
+    if (this.rows === 1) {
+      return this.render(scr, x, y, w, focused);
+    }
+    const style = focused ? 'fieldFocus' : 'field';
+    const rows = Math.max(1, Math.min(this.rows, scr.rows - 1 - y));
+    for (let i = 0; i < rows; i++) {
+      scr.fill(x, y + i, w, style);
+    }
+    if (!this.g.length) {
+      if (this.placeholder) {
+        wrap(this.placeholder, w - 1).slice(0, rows).forEach((l, i) => scr.text(x, y + i, l, focused ? 'fieldFocus' : 'dim', x + w));
+      }
+      return focused ? { x, y } : null;
+    }
+    // 줄마다 [시작, 끝) 글자 번호. 커서가 맨 끝이면 마지막 줄 뒤에 둔다
+    const inner = w - 1;
+    const spans = [];
+    let start = 0;
+    let lw = 0;
+    this.g.forEach((ch, i) => {
+      const gw = graphemeWidth(ch) || 1;
+      if (lw + gw > inner && i > start) {
+        spans.push([start, i]);
+        start = i;
+        lw = 0;
+      }
+      lw += gw;
+    });
+    spans.push([start, this.g.length]);
+    let curLine = spans.findIndex(([a, b]) => this.cur >= a && this.cur < b);
+    if (curLine < 0) {
+      curLine = spans.length - 1;
+    }
+    if (curLine < this.top) {
+      this.top = curLine;
+    } else if (curLine >= this.top + rows) {
+      this.top = curLine - rows + 1;
+    }
+    this.top = Math.max(0, Math.min(this.top, spans.length - 1));
+    let cursor = null;
+    for (let i = 0; i < rows && this.top + i < spans.length; i++) {
+      const [a, b] = spans[this.top + i];
+      let cx = x;
+      for (let j = a; j < b; j++) {
+        if (j === this.cur) {
+          cursor = { x: cx, y: y + i };
+        }
+        cx = scr.text(cx, y + i, /^[\r\n\t]$/.test(this.g[j]) ? '~' : this.g[j], style, x + inner);
+      }
+      if (this.top + i === curLine && this.cur >= b) {
+        cursor = { x: cx, y: y + i };
+      }
+    }
+    if (this.top > 0) {
+      scr.text(x + w - 1, y, '^', 'dim', x + w);
+    }
+    if (this.top + rows < spans.length) {
+      scr.text(x + w - 1, y + rows - 1, 'v', 'dim', x + w);
+    }
+    return focused ? cursor : null;
+  }
 }
 
 /** 여러 값 중 하나 고르기 (←/→ · Space) */
@@ -271,17 +350,68 @@ class Link {
 }
 
 /**
+ * 탭 머리줄. value 는 고른 탭의 번호(labels 의 위치). 커서가 이 줄에 있을 때 ←/→ 로 바꾼다(끝에서 처음으로 돈다).
+ * runForm 은 o.groups[value] 의 칸만 그린다. 이름 칸 없이 줄 왼쪽부터 "Bitwarden │ [폴더]" 처럼 그린다
+ */
+class Tabs {
+  constructor(o) {
+    this.type = 'tabs';
+    this.key = o.key;
+    this.label = '';
+    this.labels = o.labels;
+    this.value = Math.max(0, Math.min(o.labels.length - 1, Number(o.value) || 0));
+    this.show = () => true;
+  }
+
+  handle(k) {
+    const n = this.labels.length;
+    if (k.name === 'left') {
+      this.value = (this.value + n - 1) % n;
+      return true;
+    }
+    if (k.name === 'right') {
+      this.value = (this.value + 1) % n;
+      return true;
+    }
+    return false;
+  }
+
+  render(scr, x, y, w, focused) {
+    let cx = x;
+    this.labels.forEach((l, i) => {
+      if (i > 0) {
+        cx = scr.text(cx, y, ' │ ', 'dim', x + w);
+      }
+      const on = i === this.value;
+      cx = scr.text(cx, y, on ? `[${l}]` : ` ${l} `, on ? (focused ? 'focus' : 'bold') : '', x + w);
+    });
+    return null;
+  }
+}
+
+/**
  * 양식 하나를 띄우고 끝날 때까지 기다린다
- * @param {object} o title · items(Field · Choice · Check · Link) · buttons([{label, action}]) · info(처음 안내 줄) · help
- *   action(form) 은 {done: 값} (양식을 닫고 그 값을 돌려줌) · {message: [{text, style}]} (안내를 바꾸고 계속) 를 돌려준다(Promise 가능)
+ * @param {object} o title · items(Field · Choice · Check · Link · Tabs) · buttons([{label, action, show, key}]) · info(처음 안내 줄) · help · start(처음 커서 칸 · 버튼 key)
+ *   groups: 탭별 칸 묶음(items 에 Tabs 가 있을 때). items 다음에 groups[탭 번호] 의 칸을 그린다. 안내 줄 · 오류 칸은 탭마다 따로 둔다
+ *   status: 칸과 버튼 사이에 그릴 상태 줄을 돌려주는 함수(선택)
+ *   버튼의 show 가 false 를 돌려주면 그 버튼은 그리지 않는다(예: 연결된 탭에서만 보이는 해지)
+ *   action(form) 은 {done: 값} (양식을 닫고 그 값을 돌려줌) · {message: [{text, style}], error: 칸 key, focus: 칸 key} (안내를 바꾸고 계속.
+ *   error 칸의 이름은 빨갛게 그린다) 를 돌려준다(Promise 가능)
  * @return {Promise<any>} 취소(Esc · Ctrl+C)면 null
  */
 function runForm(o, term = new Terminal()) {
   return new Promise((resolve, reject) => {
+    const tabs = o.items.find((it) => it.type === 'tabs') || null;
+    const groups = tabs && o.groups ? o.groups : [];
+    // 지금 그릴 칸: 공통 칸 + 고른 탭의 묶음. 모든 칸: 탭과 관계없이(이름 칸 너비 · 커서 칸 찾기용)
+    const itemsNow = () => (tabs ? o.items.concat(groups[tabs.value] || []) : o.items);
+    const allItems = () => o.items.concat(...groups);
+    const buttonsNow = () => o.buttons.filter((b) => !b.show || b.show());
+    // 안내 줄 · 오류 칸은 탭마다
+    const tabKey = () => (tabs ? tabs.value : 0);
     const form = {
-      items: o.items,
-      buttons: o.buttons,
-      message: o.info || [],
+      messages: { [tabKey()]: o.info || [] },
+      errors: {},
       focus: 0,
       top: 0,
       focusOffset: 0,
@@ -289,13 +419,24 @@ function runForm(o, term = new Terminal()) {
       wide: null,
       busy: false,
     };
-    const focusables = () => form.items.filter((it) => it.show()).concat(form.buttons);
+    const focusables = () => itemsNow().filter((it) => it.show()).concat(buttonsNow());
     const focusIndexOf = (it) => focusables().indexOf(it);
     let current = focusables()[0];
-    // 처음 커서: o.start 칸, 없으면 비어 있는 첫 칸, 모두 채워져 있으면 첫 칸
-    const start = o.items.find((it) => it.key === o.start && it.show());
-    const empty = o.items.find((it) => it.type === 'field' && it.show() && !it.value);
-    current = start || empty || current;
+    // 처음 커서: o.start 칸, 없으면 탭 머리줄, 없으면 비어 있는 첫 칸, 모두 채워져 있으면 첫 칸
+    const start = itemsNow().find((it) => it.key === o.start && it.show()) || buttonsNow().find((b) => b.key && b.key === o.start);
+    const empty = itemsNow().find((it) => it.type === 'field' && it.show() && !it.value);
+    current = start || tabs || empty || current;
+    // 커서를 옮긴다. 떠나는 칸에 onLeave 가 있으면 부른다
+    const focusOn = (it) => {
+      if (it === current) {
+        return;
+      }
+      const from = current;
+      current = it;
+      if (from && from.onLeave) {
+        from.onLeave(from);
+      }
+    };
 
     let pending = false;
     let finished = false;
@@ -328,12 +469,17 @@ function runForm(o, term = new Terminal()) {
       // 제목 줄 · 아래 도움말 줄
       scr.fill(0, 0, W, 'title');
       scr.text(1, 0, fit(o.title, W - 2), 'title');
-      const help = o.help || 'Tab 다음  Shift+Tab 이전  Enter 확인  Esc 취소';
+      let help = o.help || (tabs ? 'Tab 다음 칸  ←/→ 탭  Ctrl+S 저장  Esc 닫기' : 'Tab 다음  Shift+Tab 이전  Enter 확인  Esc 취소');
+      if (tabs && !help.includes('←/→ 탭')) {
+        help += '  ←/→ 탭';
+      }
       scr.text(1, H - 1, fit(help, W - 3), 'dim');
 
       // 칸 배치. 넓으면 이름 칸 옆에 값, 좁으면 이름 아래 줄에 값
-      const shown = form.items.filter((it) => it.show());
-      const labelW = Math.max(...shown.map((it) => textWidth(it.label)), 4) + 2;
+      const shown = itemsNow().filter((it) => it.show());
+      const buttons = buttonsNow();
+      // 이름 칸 너비는 모든 탭의 칸으로 잰다(탭을 바꿔도 값 칸이 옮겨 가지 않게)
+      const labelW = Math.max(...allItems().filter((it) => it.show()).map((it) => textWidth(it.label)), 4) + 2;
       // 넓음/좁음 경계에서 배치가 오가지 않게 2칸 여유(이전 배치를 유지)
       const need = labelW + 30;
       const wide = form.wide === null ? W >= need : form.wide ? W >= need - 1 : W >= need + 1;
@@ -345,7 +491,7 @@ function runForm(o, term = new Terminal()) {
       const valW = Math.max(8, W - valX - 2);
       const rows = [];
       shown.forEach((it) => {
-        const n = it.type === 'choice' ? it.lines(valW) : 1;
+        const n = it.lines ? it.lines(valW) : 1;
         if (wide) {
           rows.push({ it, label: true, value: true, n });
           for (let i = 1; i < n; i++) {
@@ -365,17 +511,24 @@ function runForm(o, term = new Terminal()) {
           rows.push({ gap: true, small: true });
         }
       });
+      const status = o.status ? o.status() : '';
+      if (status) {
+        if (!wide) {
+          rows.push({ gap: true });
+        }
+        rows.push({ status });
+      }
       rows.push({ gap: true });
       rows.push({ buttons: true });
       rows.push({ gap: true });
       const msgLines = [];
-      form.message.forEach((m) => wrap(m.text, W - 4).forEach((l) => msgLines.push({ text: l, style: m.style || '' })));
+      (form.messages[tabKey()] || []).forEach((m) => wrap(m.text, W - 4).forEach((l) => msgLines.push({ text: l, style: m.style || '' })));
       msgLines.forEach((m) => rows.push({ msg: m }));
 
       // 세로 밀기: 지금 칸이 보이게
       const viewTop = 2;
       const viewH = H - 3;
-      const focusRow = rows.findIndex((r) => (r.it === current && (r.value || (wide && r.label))) || (r.buttons && form.buttons.includes(current)));
+      const focusRow = rows.findIndex((r) => (r.it === current && (r.value || (wide && r.label))) || (r.buttons && buttons.includes(current)));
       if (form.resized) {
         // 크기가 바뀌면 지금 칸이 화면에서 있던 자리(위에서 몇째 줄)를 되도록 유지
         form.resized = false;
@@ -390,25 +543,33 @@ function runForm(o, term = new Terminal()) {
       form.focusOffset = Math.max(0, focusRow - form.top);
       // 버튼 줄에 포커스가 없으면 안내 줄이 보이게 가능한 한 아래까지
       let cursor = null;
+      const errKey = form.errors[tabKey()] || '';
       for (let i = 0; i < viewH && form.top + i < rows.length; i++) {
         const r = rows[form.top + i];
         const y = viewTop + i;
         if (r.label) {
           const focused = r.it === current;
-          scr.text(2, y, fit(r.it.label, labelW), focused ? 'label' : 'bold');
+          scr.text(2, y, fit(r.it.label, labelW), r.it.key && r.it.key === errKey ? 'err' : focused ? 'label' : 'bold');
         }
         if (r.value) {
           const focused = r.it === current;
-          const cx = r.it.type === 'choice'
-            ? r.it.renderLines(scr, valX, y, valW, focused)
-            : r.it.render(scr, valX, y, valW, focused);
+          // 탭 머리줄은 이름 칸 없이 줄 왼쪽부터
+          // 여러 줄 칸(선택 · 메모)은 커서 위치를 {x, y} 로 돌려준다
+          const cx = r.it.type === 'tabs'
+            ? r.it.render(scr, 2, y, W - 4, focused)
+            : r.it.renderLines
+              ? r.it.renderLines(scr, valX, y, valW, focused)
+              : r.it.render(scr, valX, y, valW, focused);
           if (cx !== null) {
-            cursor = { x: cx, y };
+            cursor = typeof cx === 'object' ? cx : { x: cx, y };
           }
+        }
+        if (r.status) {
+          scr.text(2, y, fit(r.status, W - 4), 'dim');
         }
         if (r.buttons) {
           let bx = 2;
-          form.buttons.forEach((b) => {
+          buttons.forEach((b) => {
             const focused = b === current;
             const label = `[ ${b.label} ]`;
             bx = scr.text(bx, y, label, focused ? 'focus' : 'bold') + 2;
@@ -442,7 +603,7 @@ function runForm(o, term = new Terminal()) {
     const move = (d) => {
       const list = focusables();
       const i = list.indexOf(current);
-      current = list[(i + d + list.length) % list.length];
+      focusOn(list[(i + d + list.length) % list.length]);
     };
 
     const activate = async (b) => {
@@ -457,16 +618,23 @@ function runForm(o, term = new Terminal()) {
           return;
         }
         if (r && r.message) {
-          form.message = r.message;
+          form.messages[tabKey()] = r.message;
+          form.errors[tabKey()] = r.error || '';
         }
         if (r && r.focus) {
-          const it = form.items.find((x) => x.key === r.focus);
+          const it = allItems().find((x) => x.key === r.focus);
+          // 다른 탭의 칸이면 그 탭으로 바꾼다
+          const g = groups.findIndex((list) => list.includes(it));
+          if (it && g >= 0 && tabs) {
+            tabs.value = g;
+          }
           if (it && it.show()) {
-            current = it;
+            focusOn(it);
           }
         }
       } catch (e) {
-        form.message = [{ text: `오류: ${e.message}`, style: 'err' }];
+        form.messages[tabKey()] = [{ text: `오류: ${e.message}`, style: 'err' }];
+        form.errors[tabKey()] = '';
       } finally {
         form.busy = false;
       }
@@ -487,7 +655,7 @@ function runForm(o, term = new Terminal()) {
         return;
       }
       if (k.name === 'ctrl-s') {
-        activate(form.buttons[0]);
+        activate(buttonsNow()[0]);
         return;
       }
       if (k.name === 'tab' || k.name === 'down') {
@@ -495,7 +663,7 @@ function runForm(o, term = new Terminal()) {
       } else if (k.name === 'shift-tab' || k.name === 'up') {
         move(-1);
       } else if (k.name === 'enter') {
-        if (form.buttons.includes(current)) {
+        if (buttonsNow().includes(current)) {
           activate(current);
           return;
         }
@@ -509,16 +677,17 @@ function runForm(o, term = new Terminal()) {
           // 마지막 입력 칸에서 Enter 면 첫 버튼(저장), 아니면 다음 칸
           const list = focusables();
           const next = list[list.indexOf(current) + 1];
-          if (form.buttons.includes(next)) {
-            activate(form.buttons[0]);
+          if (buttonsNow().includes(next)) {
+            activate(buttonsNow()[0]);
             return;
           }
           move(1);
         }
-      } else if (form.buttons.includes(current)) {
+      } else if (buttonsNow().includes(current)) {
         if (k.name === 'left' || k.name === 'right') {
-          const i = form.buttons.indexOf(current);
-          current = form.buttons[(i + (k.name === 'left' ? -1 : 1) + form.buttons.length) % form.buttons.length];
+          const bs = buttonsNow();
+          const i = bs.indexOf(current);
+          focusOn(bs[(i + (k.name === 'left' ? -1 : 1) + bs.length) % bs.length]);
         }
       } else if (k.text !== undefined || k.paste !== undefined) {
         if (current.type === 'field') {
@@ -531,7 +700,7 @@ function runForm(o, term = new Terminal()) {
       }
       // 보이지 않게 된 칸에 포커스가 남지 않게
       if (focusIndexOf(current) < 0) {
-        current = focusables()[0];
+        focusOn(focusables()[0]);
       }
       invalidate();
     };
@@ -550,4 +719,4 @@ function runForm(o, term = new Terminal()) {
   });
 }
 
-module.exports = { Field, Choice, Check, Link, runForm };
+module.exports = { Field, Choice, Check, Link, Tabs, runForm };

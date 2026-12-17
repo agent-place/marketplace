@@ -1,10 +1,12 @@
 #!/bin/zsh
-# agent-keyring 동기화 (macOS). 키체인 keyring/ 항목과 Bitwarden 금고를 양방향으로 맞춘다(bw.js sync, 3방향 병합).
-# 3.0.0 부터 age · git · 폴더 동기화와 PC 승인은 없다. 기기 간 전달은 Bitwarden 이 한다
+# agent-keyring 동기화 (macOS). 키체인 keyring/ 항목을 Bitwarden 금고 · 동기화 폴더(.keyring 파일)와 맞춘다(bw.js sync, 3방향 병합).
+# 동기화 폴더가 연결돼 있으면 폴더 받기 -> Bitwarden(연결돼 있으면) -> 폴더 쓰기 순서다. 2.x 의 age · git 동기화와 PC 승인은 3.0.0 부터 없다
 # 사용: sync.sh                    동기화. 결과를 화면과 설정 폴더의 last-sync.log 에 남기고 끝에 "== 결과: 종료 코드 N · <UTC 시각> ==" 줄을 붙인다
 #       sync.sh --notice           목록(kc.js list)이 부른다. 마지막 동기화가 실패했으면 [agent-keyring 알림] 줄을 낸다. 동기화는 시작하지 않는다
-#       sync.sh --pull list|miss   자동 동기화. 목록(list) · 찾는 항목이 없을 때(miss) 부른다. Bitwarden 이 연결돼 있고 자동 동기화를 끄지 않았고 마지막 동기화(또는 시작)가
+#       sync.sh --pull list|miss   자동 동기화. 목록(list) · 찾는 항목이 없을 때(miss) 부른다. Bitwarden 이나 동기화 폴더가 연결돼 있고 자동 동기화를 끄지 않았을 때,
+#                                  동기화 폴더에 다른 기기 파일이 새로 들어왔으면(bw.js folder-status --fresh) 바로, Bitwarden 이 연결돼 있으면 마지막 동기화(또는 시작)가
 #                                  list 는 KS_PULL_EVERY 분(기본 1440, 하루), miss 는 KS_PULL_MISS 분(기본 60)보다 오래됐으면 받고 KS_PULL_WAIT 초(기본 15)까지 기다린다.
+#                                  폴더만 연결된 PC 는 주기 받기를 하지 않는다(받을 것이 폴더 파일뿐이고, 폴더가 없을 때 받기를 시작하지 않기 위함).
 #                                  "== 자동 받기 ==" 아래에 결과를 낸다. 종료 코드: 0 받지 않음(출력 없음) · 3 끝남 · 4 시간 안에 끝나지 않아 뒤에서 계속
 # 종료 코드(동기화): 0 성공, 1 실패(일부 항목 포함), 2 오프라인, 4 잠금 해제 필요
 set -u
@@ -19,34 +21,52 @@ if [[ ${1:-} == --notice ]]; then
   lines=("${(@f)$(<$sync_log)}")
   if [[ ${lines[-1]:-} =~ '^== 결과: 종료 코드 ([0-9]+) · ([^ ]+) ==$' ]] && (( match[1] != 0 )); then
     when=${match[2]}
+    # 까닭은 마지막 "실패:" 줄(폴더 목록 줄이 뒤에 붙으므로), 없으면 마지막 줄
     reason=''
     for l in "${(@Oa)lines[1,-2]}"; do
-      [[ -n ${l//[[:space:]]/} ]] && { reason=$l; break; }
+      [[ $l == '실패: '* ]] && { reason=$l; break; }
     done
-    print -r -- "[agent-keyring 알림] Bitwarden 과 동기화하지 못했습니다 ($when): $reason"
+    if [[ -z $reason ]]; then
+      for l in "${(@Oa)lines[1,-2]}"; do
+        [[ -n ${l//[[:space:]]/} ]] && { reason=$l; break; }
+      done
+    fi
+    what='Bitwarden 과'
+    grep -qE '"server"[[:space:]]*:' "$conf_dir/config.json" 2> /dev/null || what='폴더와'
+    print -r -- "[agent-keyring 알림] $what 동기화하지 못했습니다 ($when): ${reason#실패: }"
   fi
   exit 0
 fi
 
-# --pull: 자동 동기화. 뒤에서 동기화하고 정해진 시간까지만 기다린다. Bitwarden 이 연결되지 않았으면 하지 않는다
+# --pull: 자동 동기화. 뒤에서 동기화하고 정해진 시간까지만 기다린다. Bitwarden · 동기화 폴더가 모두 연결되지 않았으면 하지 않는다
 if [[ ${1:-} == --pull ]]; then
   mode=${2:-list}
-  grep -qE '"server"[[:space:]]*:' "$conf_dir/config.json" 2> /dev/null || exit 0
+  bw_on=0 folder_on=0
+  grep -qE '"server"[[:space:]]*:' "$conf_dir/config.json" 2> /dev/null && bw_on=1
+  # 설정에서 "path" 는 동기화 폴더(folder.path)에만 있다. 정확한 판정은 bw.js folder-status --fresh 가 한다
+  grep -qE '"path"[[:space:]]*:' "$conf_dir/config.json" 2> /dev/null && folder_on=1
+  (( bw_on || folder_on )) || exit 0
   # 자동 동기화를 껐으면("autoSync": false) 자동 받기도 하지 않는다
   grep -qE '"autoSync"[[:space:]]*:[[:space:]]*false' "$conf_dir/config.json" 2> /dev/null && exit 0
   [[ -d $conf_dir/sync.lock ]] && exit 0
-  zmodload zsh/datetime
-  zmodload -F zsh/stat b:zstat
-  every=$(( ${KS_PULL_EVERY:-1440} * 60 ))
-  [[ $mode == miss ]] && every=$(( ${KS_PULL_MISS:-60} * 60 ))
+  # 동기화 폴더에 다른 기기 파일이 새로 들어왔으면 주기와 관계없이 받는다(로컬 파일 확인만, 폴더가 없으면 받지 않음)
+  fresh=0
+  (( folder_on )) && osascript -l JavaScript "$dir/bw.js" folder-status --fresh > /dev/null 2>&1 && fresh=1
   mkdir -p "$conf_dir"
   started=$conf_dir/last-sync.started
-  for f in $sync_log $started; do
-    if [[ -e $f ]]; then
-      mt=$(zstat +mtime -- "$f" 2> /dev/null) || mt=0
-      (( EPOCHSECONDS - mt < every )) && exit 0
-    fi
-  done
+  if (( ! fresh )); then
+    (( bw_on )) || exit 0
+    zmodload zsh/datetime
+    zmodload -F zsh/stat b:zstat
+    every=$(( ${KS_PULL_EVERY:-1440} * 60 ))
+    [[ $mode == miss ]] && every=$(( ${KS_PULL_MISS:-60} * 60 ))
+    for f in $sync_log $started; do
+      if [[ -e $f ]]; then
+        mt=$(zstat +mtime -- "$f" 2> /dev/null) || mt=0
+        (( EPOCHSECONDS - mt < every )) && exit 0
+      fi
+    done
+  fi
   : > "$started"
   out=$conf_dir/pull.out
   rm -f "$out" "$out.done"

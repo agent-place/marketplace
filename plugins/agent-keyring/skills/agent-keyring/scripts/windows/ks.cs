@@ -59,6 +59,8 @@ public static class KsCred2
     private const int CRED_PERSIST_LOCAL_MACHINE = 2;
     // CRED_MAX_CREDENTIAL_BLOB_SIZE (5 * 512). 넘는 값은 <대상>~2 · ~3 … 에 나눠 담음
     private const int MAX_BLOB = 2560;
+    // CredEnumerate 가 "일치하는 항목 없음"으로 실패할 때의 오류
+    private const int ERROR_NOT_FOUND = 1168;
     private const string URL_KEYWORD = "url";
     // 암호 인코딩 표시. 2.0.0 이하는 표시 없이 UTF-16 으로 저장했음
     private const string ENC_KEYWORD = "enc";
@@ -130,7 +132,14 @@ public static class KsCred2
         IntPtr pointers;
         if (!CredEnumerate(filter, 0, out count, out pointers))
         {
-            return items;
+            // 항목이 없을 때만 빈 목록. 그 밖의 실패(SSH 키 로그온 세션의 1312 등)를 빈 목록으로 보면
+            // 동기화가 모든 항목을 지운 것으로 판정하므로 예외로 알린다
+            int error = Marshal.GetLastWin32Error();
+            if (error == ERROR_NOT_FOUND)
+            {
+                return items;
+            }
+            throw new System.ComponentModel.Win32Exception(error);
         }
         try
         {
