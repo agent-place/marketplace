@@ -1,0 +1,31 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "google-gemini",
+  "version": "0.1.0",
+  "description": "사용자 Google 계정의 Gemini 웹 채팅 · Gemini Notebook(NotebookLM) · Antigravity(agy) 프로젝트를 셸 명령 하나로 조회 · 연동 · 제어하는 스킬. 채팅 · Gem 목록, 대화 읽기 · 보내기, 생성 이미지 받기, 노트북 소스 원문 마크다운 추출과 원본 Google Docs 링크, 노트북으로 새 프로젝트 만들기, 노트북 질문 · 소스 추가 · 스튜디오 생성, agy 프로젝트 · 대화 조회와 이어서 작업 보내기. 브라우저 작업은 ego-browser 의 로그인 세션을 쓰고 쿠키 · 토큰을 남기지 않는다.",
+  "author": {
+    "name": "agent-place"
+  },
+  "homepage": "https://github.com/agent-place/marketplace",
+  "repository": "https://github.com/agent-place/marketplace",
+  "keywords": [
+    "gemini",
+    "notebooklm",
+    "gemini-notebook",
+    "antigravity",
+    "agy",
+    "google",
+    "ego-browser",
+    "delegation"
+  ],
+  "extensions": {
+    "com.openai": {
+      "interface": {
+        "displayName": "Google Gemini",
+        "shortDescription": "Gemini 채팅 · Notebook · Antigravity 를 셸 명령으로 조회 · 제어",
+        "developerName": "agent-place",
+        "category": "Productivity"
+      }
+    }
+  }
+}
