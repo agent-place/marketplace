@@ -133,6 +133,8 @@ async function cmdList(args) {
       syncNotice().forEach(err);
     }
     C.expiryNotes(rows.concat(others)).forEach(err);
+    // 잠기기 1일 전이면 경고 한 줄(status 의 "N시간 뒤 잠김")
+    lockWarning().forEach(err);
   }
   rows.forEach((r) => out([r.name, r.user, r.site, r.memo].join('\t')));
   if (others.length) {
@@ -140,6 +142,37 @@ async function cmdList(args) {
     others.forEach((r) => out([r.name, r.user, r.site, r.memo].join('\t')));
   }
   return filtered && !rows.length ? 1 : 0;
+}
+
+/** 잠금을 쓰고 잠기기 1일 전이면 status 의 "N시간 뒤 잠김" 줄. 아니면 빈 배열 */
+function lockWarning() {
+  try {
+    const L = require('./lib/lockstore');
+    const s = openStore();
+    if (L.lockState(s) !== 'open') {
+      return [];
+    }
+    return L.status(s).filter((l) => /^[0-9]+시간 뒤 잠김$/.test(l));
+  } catch (e) {
+    return [];
+  }
+}
+
+/** lock: 지금 잠근다 */
+function cmdLock() {
+  const L = require('./lib/lockstore');
+  if (L.lockState(openStore()) === 'off') {
+    out('잠금을 쓰지 않습니다');
+    return 0;
+  }
+  out(L.lockNow());
+  return 0;
+}
+
+/** status: 잠금 상태 줄들 */
+function cmdStatus() {
+  require('./lib/lockstore').status(openStore()).forEach(out);
+  return 0;
 }
 
 function cmdGet(args) {
@@ -487,6 +520,12 @@ async function cmdSync(args) {
  */
 async function autoPull(mode, noWait) {
   if (!syncOn()) {
+    return 0;
+  }
+  // 잠겨 있으면 받지 않는다(받으려면 값을 열어야 함). 잠금을 쓰지 않으면 KS_LOCK 확인만 하고 지나간다
+  const L = require('./lib/lockstore');
+  if (L.lockState(openStore()) === 'locked') {
+    err('잠겨 있어 동기화를 건너뜀');
     return 0;
   }
   const dir = C.ensureDir(C.confDir());
@@ -880,6 +919,8 @@ async function main(argv) {
     case 'delete': return cmdDelete(args);
     case 'with': return cmdWith(args);
     case 'sync': return cmdSync(args);
+    case 'lock': return cmdLock();
+    case 'status': return cmdStatus();
     case 'setup': return cmdSetup(args);
     case 'tui': return cmdTui(args);
     case 'store': out(describeStore(openStore())); return 0;
@@ -889,7 +930,7 @@ async function main(argv) {
     case 'bitwarden': return cmdBitwarden(args);
     case 'folder': return cmdFolder(args);
     default:
-      out('사용: keyring.js list | get | save | edit | rename | delete | with | sync | setup | store | import | migrate | update | bitwarden | folder');
+      out('사용: keyring.js list | get | save | edit | rename | delete | with | sync | lock | status | setup | store | import | migrate | update | bitwarden | folder');
       return 2;
   }
 }
