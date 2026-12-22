@@ -312,17 +312,28 @@ function openStore() {
       }
     }
   }
+  let inner = null;
   if (kind === 'secret') {
-    return new SecretStore();
+    inner = new SecretStore();
+  } else if (kind === 'file') {
+    inner = new FileStore();
+  } else {
+    throw new Error(`알 수 없는 저장소: ${kind} (secret | file)`);
   }
-  if (kind === 'file') {
-    return new FileStore();
+  // PIN 잠금을 쓰면(keyring/KS_LOCK 있음) 값 읽기 · 쓰기를 상주 프로그램으로 암호화 · 복호화하는 저장소로 감싼다.
+  // lockstore.js 는 잠금을 쓸 때만 불러온다(잠금이 없으면 지금과 같은 동작)
+  if (inner.get('KS_LOCK', false)) {
+    const { LockedStore } = require('./lockstore');
+    return new LockedStore(inner);
   }
-  throw new Error(`알 수 없는 저장소: ${kind} (secret | file)`);
+  return inner;
 }
 
-/** 저장소 설명(셋업 · 목록 안내용) */
+/** 저장소 설명(셋업 · 목록 안내용). 잠금을 쓰면 끝에 ", 잠금 사용" */
 function describeStore(s) {
+  if (s && s.inner && s instanceof require('./lockstore').LockedStore) {
+    return `${describeStore(s.inner)}, 잠금 사용`;
+  }
   return s.kind === 'secret' ? 'Secret Service (secret-tool)' : `암호화 파일 (${s.file})`;
 }
 
