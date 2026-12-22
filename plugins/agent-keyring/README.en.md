@@ -131,8 +131,9 @@ Times are entered in days, hours and minutes fields.
 
 - While locked, commands that need a value print "키링이 잠겨 있습니다. keyring.js unlock 으로 PIN 을 입력하십시오." (the keyring is locked; enter the PIN with keyring.js unlock) and exit with code 6. The agent tells you, shows the PIN screen, and runs the same command once more after the keyring is unlocked
 - Sync while locked prints a "실패:" (failed) line containing the same message and exits with code 1
-- While locked, listing does not start the automatic pull and prints "잠겨 있어 동기화를 건너뜀" (skipped sync because locked). Unlocking does not pull automatically afterwards; ask for a sync if needed
-- When less than 1 day remains until the maximum unlock time, the list and `status` show "N시간 뒤 잠김" (locks in N hours)
+- While locked, listing does not start the automatic pull. If sync (Bitwarden or a sync folder) is connected and automatic sync is not turned off, it prints "잠겨 있어 동기화를 건너뜀" (skipped sync because locked). Without a sync connection, this message does not appear
+- Unlocking does not pull automatically afterwards; ask for a sync if needed
+- While unlocked, when less than 1 day remains until the maximum unlock time, the list output and `status` show "N시간 뒤 잠김" (locks in N hours). It is not shown while locked
 - The unlocked state survives closing the SSH connection. Restarting the device locks the keyring
 - Jobs without a terminal, such as cron jobs, do not ask for the PIN while locked and fail with exit code 6
 - If node has no built-in Argon2 (`crypto.argon2Sync`), checking the PIN takes a few seconds (about 3.1 seconds measured with node v24.4 on macOS; not measured on Termux)
@@ -605,7 +606,7 @@ Detailed changes for each version and the actions needed when upgrading are reco
 
 | Version | Main changes |
 |---|---|
-| 3.3.0 | Added the Linux PIN lock (optional, off by default): Lock tab in the setup window, `keyring.js unlock`, `lock`, `status`, exit code 6 while locked. On Termux, Android Keystore is used when Termux:API is installed |
+| 3.3.0 | Added the Linux PIN lock (optional, off by default): Lock tab in the setup window, `keyring.js unlock`, `lock`, `status`, exit code 6 while locked. On Termux, Android Keystore is used when Termux:API is installed. Skill docs (SKILL.md, references) rewritten in English with the Korean sources (`*.ko.md`) kept alongside; the agent replies in the language of the OS locale |
 | 3.2.0 | Save window and setup window shown in English depending on the system language (can be set with `AGENT_KEYRING_LANG`). Added the English manual (README.en.md) and updated the manual's screenshots |
 | 3.1.0 | Added the sync folder (for internal-network PCs without internet access; the user carries per-device encrypted files). Setup window changed to Bitwarden and Folder tabs. Conflict resolution now based on original modification time. Long passwords exceeding Bitwarden's field limit are split when stored. Notes field in the save window made five lines tall |
 | 3.0.7 | Removed the guidance text from the Linux setup window and added a link line that opens the API key page. Removed the descriptive text for the save and setup windows from the manual, keeping only the screenshots |
