@@ -82,8 +82,9 @@ class LockedStore {
     return it;
   }
 
+  /** KS_LOCK 이 아니면 값을 항상 암호화한다(ks1: 로 시작하는 실제 암호도 다시 암호화해 읽을 때 원래 값이 나오게) */
   save(name, item) {
-    if (name === LOCK_ITEM || vault.isSealed(item.pw)) {
+    if (name === LOCK_ITEM) {
       return this.inner.save(name, item);
     }
     const [pw] = sealValues([{ name, user: item.user, site: item.site, pw: item.pw }]);
@@ -246,7 +247,8 @@ function withMasterKey(cfg, pin, fn) {
       if (!(e instanceof vault.VaultError && e.code === 'badpin')) {
         throw e;
       }
-      const fails = st.fails + 1;
+      // 동시에 시도한 다른 프로세스의 기록을 덮지 않도록 쓰기 직전에 다시 읽는다
+      const fails = readFails().fails + 1;
       writeFails({ fails, until: Date.now() + vault.backoffSec(fails) * 1000 });
       throw new Error(`PIN 이 틀렸습니다 (연속 ${fails}회)`);
     }
@@ -326,7 +328,14 @@ function enable(inner, opts) {
       mac: vault.settingsMac(mk, { idleSec: settings.idleSec, maxSec: settings.maxSec, hw: !!hw }),
     };
     saveConfig(base, cfg);
-    agent.start(mk, settings);
+    try {
+      agent.start(mk, settings);
+    } catch (e) {
+      // 아직 아무 값도 암호화하지 않았으므로 KS_LOCK 을 지워 잠금 전 상태로 되돌린다
+      // (남겨 두면 저장 · 해제 · 끄기 · 다시 켜기가 모두 막힘)
+      base.remove(LOCK_ITEM);
+      throw e;
+    }
     const n = sealPlain(base);
     return [`잠금을 켰습니다: 항목 ${n}개 암호화, ${settingsText(settings)}, ${hw ? 'Android Keystore 사용' : 'Android Keystore 사용 안 함 (PIN 8자리 이상)'}`];
   } finally {
@@ -379,7 +388,9 @@ function disable(inner) {
     const it = all[n];
     base.save(n, { user: it.user || '', site: it.site || '', memo: it.memo || '', mtime: it.mtime || '', pw: values[i] });
   });
-  base.remove(LOCK_ITEM);
+  if (!base.remove(LOCK_ITEM)) {
+    throw new Error(`잠금 설정을 지우지 못했습니다: keyring/${LOCK_ITEM} (값은 암호화 전 값으로 저장됨, 다시 실행하십시오)`);
+  }
   clearFails();
   lockNow();
   return [`잠금을 껐습니다: 항목 ${names.length}개를 암호화 전 값으로 저장`];
