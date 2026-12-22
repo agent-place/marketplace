@@ -84,6 +84,59 @@ Import-KsNative
 
 $script:KsPrefix = 'keyring/'
 
+# ── 창 문구 언어(..\i18n\windows.json) ──────────────────────
+# 창에 보이는 글만 바꾼다. 표준 출력 줄과 오류 메시지 원문은 한글 그대로 둔다(SKILL.md · 시험이 그 문구로 판단).
+# bw.ps1 이 불러올 때 칸 이름 표를 만들므로 bw.ps1 보다 먼저 정의한다
+
+# 창 언어(ko | en). AGENT_KEYRING_LANG 이 ko · en 이면(대소문자 무시) 그 값, 아니면 UI 문화 이름으로 판정한다.
+#   ko 로 시작하거나 비었거나(불변 문화) C · POSIX · C.* 이면 ko(지금 동작, 시험 환경), 그 밖에는 en. 시험은 문화 이름 · 환경 변수 값을 직접 준다
+function Get-KsUiLang([string]$Culture = [Globalization.CultureInfo]::CurrentUICulture.Name, [string]$Override = $env:AGENT_KEYRING_LANG) {
+    $o = "$Override".Trim().ToLowerInvariant()
+    if ($o -eq 'ko' -or $o -eq 'en') { return $o }
+    $c = "$Culture".Trim()
+    if (-not $c -or $c -match '^ko([-_.@]|$)' -or $c -match '^(C|POSIX)$' -or $c -match '^C\.') { return 'ko' }
+    return 'en'
+}
+
+# 번역 목록(UTF-8). strings: 원문 -> 영문(정확히 같을 때), patterns: [정규식, 바꿀 글]. 처음 영문이 필요할 때 한 번 읽는다.
+#   파일이 없거나 형식이 틀리면 빈 목록(창은 한글로 보인다)
+$script:KsTextCatalog = $null
+function Read-KsTextCatalog {
+    $strings = New-Object 'Collections.Generic.Dictionary[string,string]' ([StringComparer]::Ordinal)
+    $patterns = New-Object Collections.Generic.List[object]
+    try {
+        $f = [IO.Path]::Combine($PSScriptRoot, '..', 'i18n', 'windows.json')
+        $o = [IO.File]::ReadAllText($f, [Text.Encoding]::UTF8) | ConvertFrom-Json
+        # ConvertFrom-Json 은 PSCustomObject 를 돌려주므로 속성을 사전으로 옮긴다(PowerShell 5.1 에는 -AsHashtable 이 없음)
+        if ($o.strings) { foreach ($p in $o.strings.PSObject.Properties) { $strings[[string]$p.Name] = [string]$p.Value } }
+        foreach ($p in @($o.patterns)) {
+            if ($null -eq $p -or @($p).Count -lt 2) { continue }
+            $patterns.Add(@((New-Object Text.RegularExpressions.Regex ([string]@($p)[0])), [string]@($p)[1]))
+        }
+    } catch { }
+    return @{ Strings = $strings; Patterns = $patterns }
+}
+
+# 창 문구. 한글 원문을 받아 ko 면 그대로, en 이면 strings 에서 찾고 없으면 처음 맞는 patterns 로 바꾸며, 그래도 없으면 원문.
+#   그 뒤 {0} {1} … 을 뒤의 인자로 바꾼다. 원문은 리터럴 한 개(작은따옴표)로 적는다(.claude/tests/i18n/coverage.js 가 목록과 맞춰 봄).
+#   다른 코드에서 온 문장(창에 보이는 오류 · 상태 줄)은 그대로 넣는다(patterns 로 번역)
+function Get-KsText([string]$Text) {
+    $out = $Text
+    if ((Get-KsUiLang) -eq 'en') {
+        if ($null -eq $script:KsTextCatalog) { $script:KsTextCatalog = Read-KsTextCatalog }
+        $cat = $script:KsTextCatalog
+        if ($cat.Strings.ContainsKey($Text)) {
+            $out = $cat.Strings[$Text]
+        } else {
+            foreach ($p in $cat.Patterns) {
+                if ($p[0].IsMatch($Text)) { $out = $p[0].Replace($Text, $p[1], 1); break }
+            }
+        }
+    }
+    for ($i = 0; $i -lt $args.Count; $i++) { $out = $out.Replace('{' + $i + '}', [string]$args[$i]) }
+    return $out
+}
+
 # 작업 저장소(자격 증명 관리자)와 Bitwarden 동기화 함수
 . (Join-Path $PSScriptRoot 'bw.ps1')
 # 폴더 동기화(.keyring 파일)와 동기화 순서(Invoke-KsSync)
@@ -362,18 +415,19 @@ function Invoke-KsAutoPull([string]$Mode = 'list', [switch]$ToError, [switch]$No
 }
 
 # 입력창의 암호 칸 값을 살펴 빈 칸에 넣을 제안값과 알릴 점을 돌려준다. 값 자체는 돌려주지 않는다
-# 웹사이트 · 메모(· 사용자 이름)는 비어 있을 때만 채운다. macOS prompt.js 의 inspectSecret 과 같은 규칙
+# 웹사이트 · 메모(· 사용자 이름)는 비어 있을 때만 채운다. macOS prompt.js 의 inspectSecret 과 같은 규칙.
+# 종류 · 인증 방식 · 메모 제안값 · 안내 · 경고는 창 언어로 적는다(Get-KsText)
 $script:KsTokenKinds = @(
-    @{ Re = '^github_pat_'; Kind = 'GitHub fine-grained 토큰'; Site = 'https://github.com'; Auth = 'Bearer' },
-    @{ Re = '^gh[pousr]_'; Kind = 'GitHub 토큰'; Site = 'https://github.com'; Auth = 'Bearer' },
-    @{ Re = '^glpat-'; Kind = 'GitLab 액세스 토큰'; Site = 'https://gitlab.com'; Auth = 'Bearer' },
-    @{ Re = '^xox[abp]-'; Kind = 'Slack 토큰'; Site = 'https://slack.com'; Auth = 'Bearer' },
-    @{ Re = '^sk-ant-'; Kind = 'Anthropic API 키'; Site = 'https://api.anthropic.com'; Auth = 'x-api-key 헤더' },
-    @{ Re = '^sk-proj-'; Kind = 'OpenAI API 키'; Site = 'https://api.openai.com'; Auth = 'Bearer' },
-    @{ Re = '^ATATT'; Kind = 'Atlassian API 토큰'; Site = ''; Auth = 'Basic, 사용자 이름은 Atlassian 이메일' },
-    @{ Re = '^npm_'; Kind = 'npm 액세스 토큰'; Site = 'https://registry.npmjs.org'; Auth = 'Bearer' },
-    @{ Re = '^pypi-'; Kind = 'PyPI API 토큰'; Site = 'https://upload.pypi.org'; Auth = '사용자 이름 __token__'; User = '__token__' },
-    @{ Re = '^eyJ[\w-]*\.[\w-]*\.[\w-]*$'; Kind = 'JWT 토큰'; Site = ''; Auth = 'Bearer' }
+    @{ Re = '^github_pat_'; Kind = (Get-KsText 'GitHub fine-grained 토큰'); Site = 'https://github.com'; Auth = 'Bearer' },
+    @{ Re = '^gh[pousr]_'; Kind = (Get-KsText 'GitHub 토큰'); Site = 'https://github.com'; Auth = 'Bearer' },
+    @{ Re = '^glpat-'; Kind = (Get-KsText 'GitLab 액세스 토큰'); Site = 'https://gitlab.com'; Auth = 'Bearer' },
+    @{ Re = '^xox[abp]-'; Kind = (Get-KsText 'Slack 토큰'); Site = 'https://slack.com'; Auth = 'Bearer' },
+    @{ Re = '^sk-ant-'; Kind = (Get-KsText 'Anthropic API 키'); Site = 'https://api.anthropic.com'; Auth = (Get-KsText 'x-api-key 헤더') },
+    @{ Re = '^sk-proj-'; Kind = (Get-KsText 'OpenAI API 키'); Site = 'https://api.openai.com'; Auth = 'Bearer' },
+    @{ Re = '^ATATT'; Kind = (Get-KsText 'Atlassian API 토큰'); Site = ''; Auth = (Get-KsText 'Basic, 사용자 이름은 Atlassian 이메일') },
+    @{ Re = '^npm_'; Kind = (Get-KsText 'npm 액세스 토큰'); Site = 'https://registry.npmjs.org'; Auth = 'Bearer' },
+    @{ Re = '^pypi-'; Kind = (Get-KsText 'PyPI API 토큰'); Site = 'https://upload.pypi.org'; Auth = (Get-KsText '사용자 이름 __token__'); User = '__token__' },
+    @{ Re = '^eyJ[\w-]*\.[\w-]*\.[\w-]*$'; Kind = (Get-KsText 'JWT 토큰'); Site = ''; Auth = 'Bearer' }
 )
 function Get-KsSecretHint([string]$Password, [string]$User, [string]$Site, [string]$Memo) {
     $r = [pscustomobject]@{ User = $User; Site = $Site; Memo = $Memo; Notes = @(); Warnings = @() }
@@ -381,25 +435,26 @@ function Get-KsSecretHint([string]$Password, [string]$User, [string]$Site, [stri
     $k = $script:KsTokenKinds | Where-Object { $Password -cmatch $_.Re } | Select-Object -First 1
     if ($k) {
         $filled = @()
-        if (-not $Site -and $k.Site) { $r.Site = $k.Site; $filled += '웹사이트' }
-        if (-not $Memo) { $r.Memo = "$($k.Kind). 인증: $($k.Auth)"; $filled += '메모' }
-        if (-not $User -and $k.User) { $r.User = $k.User; $filled += '사용자 이름' }
-        $r.Notes += "토큰 종류: $($k.Kind)$(if ($filled) { '. ' + ($filled -join ' · ') + ' 칸을 채웠음' })"
+        if (-not $Site -and $k.Site) { $r.Site = $k.Site; $filled += (Get-KsText '웹사이트') }
+        if (-not $Memo) { $r.Memo = Get-KsText '{0}. 인증: {1}' $k.Kind $k.Auth; $filled += (Get-KsText '메모') }
+        if (-not $User -and $k.User) { $r.User = $k.User; $filled += (Get-KsText '사용자 이름') }
+        if ($filled) { $r.Notes += Get-KsText '토큰 종류: {0}. {1} 칸을 채웠음' $k.Kind ($filled -join (Get-KsText ' · ')) }
+        else { $r.Notes += Get-KsText '토큰 종류: {0}' $k.Kind }
     }
-    if ($Password -match '^https?://') { $r.Warnings += '암호 칸에 URL 이 들어 있음' }
-    if ($Password -match '^[^@\s]+@[^@\s]+\.[^@\s]+$') { $r.Warnings += '암호 칸에 이메일 주소가 들어 있음' }
-    if ($Password -cne $Password.Trim()) { $r.Warnings += '암호 앞뒤에 공백이 있음' }
-    if ($User -and $Password -ceq $User) { $r.Warnings += '암호가 사용자 이름과 같음' }
-    if ($Password -cmatch '^(AKIA|ASIA)[A-Z0-9]{16}$') { $r.Warnings += 'AWS 액세스 키 ID 로 보임. 키 ID 는 사용자 이름 칸, 비밀 액세스 키는 암호 칸에 넣음' }
-    if ($Password -cmatch '-----BEGIN [A-Z0-9 ]+-----') { $r.Warnings += '키 · 인증서로 보임. 줄바꿈이 사라졌을 수 있으므로 base64 한 줄로 바꿔 저장' }
+    if ($Password -match '^https?://') { $r.Warnings += Get-KsText '암호 칸에 URL 이 들어 있음' }
+    if ($Password -match '^[^@\s]+@[^@\s]+\.[^@\s]+$') { $r.Warnings += Get-KsText '암호 칸에 이메일 주소가 들어 있음' }
+    if ($Password -cne $Password.Trim()) { $r.Warnings += Get-KsText '암호 앞뒤에 공백이 있음' }
+    if ($User -and $Password -ceq $User) { $r.Warnings += Get-KsText '암호가 사용자 이름과 같음' }
+    if ($Password -cmatch '^(AKIA|ASIA)[A-Z0-9]{16}$') { $r.Warnings += Get-KsText 'AWS 액세스 키 ID 로 보임. 키 ID 는 사용자 이름 칸, 비밀 액세스 키는 암호 칸에 넣음' }
+    if ($Password -cmatch '-----BEGIN [A-Z0-9 ]+-----') { $r.Warnings += Get-KsText '키 · 인증서로 보임. 줄바꿈이 사라졌을 수 있으므로 base64 한 줄로 바꿔 저장' }
     return $r
 }
 
-# 메모의 "만료: YYYY-MM-DD" 가 지났거나 7일 안에 오는 항목. 목록 끝에 [agent-keyring 알림] 줄로 붙인다
+# 메모의 "만료: YYYY-MM-DD"(영문 메모는 "Expires: YYYY-MM-DD") 가 지났거나 7일 안에 오는 항목. 목록 끝에 [agent-keyring 알림] 줄로 붙인다
 # macOS kc.js 의 expiryNotes 와 같은 규칙. $Today 는 시험용
 function Get-KsExpiryNotes($Items, [datetime]$Today = (Get-Date).Date) {
     foreach ($it in @($Items | Sort-Object Name)) {
-        if ("$($it.Memo)" -notmatch '만료\s*[:：]?\s*(\d{4})-(\d{2})-(\d{2})') { continue }
+        if ("$($it.Memo)" -notmatch '(?:만료|expires?)\s*[:：]?\s*(\d{4})-(\d{2})-(\d{2})') { continue }
         try { $d = New-Object DateTime ([int]$Matches[1]), ([int]$Matches[2]), ([int]$Matches[3]) } catch { continue }  # 없는 날짜(2월 30일 등)는 건너뜀
         $left = [int][Math]::Round(($d - $Today).TotalDays)
         $ymd = $d.ToString('yyyy-MM-dd')

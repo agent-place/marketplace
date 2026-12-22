@@ -48,6 +48,7 @@ const { spawn, spawnSync } = require('child_process');
 const C = require('./lib/common');
 const { openStore, describeStore } = require('./lib/store');
 const { makeJob, cleanup, runVisible } = require('./lib/launch');
+const { tr, uiLang } = require('./lib/i18n');
 
 const SELF = __filename;
 const NODE = process.execPath;
@@ -159,7 +160,8 @@ function cmdGet(args) {
 
 /**
  * 보이는 터미널(tmux 새 창 · 터미널 앱)은 그 서버 · 앱의 환경으로 명령을 실행하므로, 이 명령과 같은 저장소 · 설정을 쓰도록
- * 넘길 환경 변수. 저장소 위치(HOME · XDG) · Secret Service 연결(DBUS) · PATH · KS_ 설정만 넘긴다(다른 비밀이 든 변수는 넘기지 않음)
+ * 넘길 환경 변수. 저장소 위치(HOME · XDG) · Secret Service 연결(DBUS) · PATH · KS_ 설정만 넘긴다(다른 비밀이 든 변수는 넘기지 않음).
+ * 창 언어는 이 명령이 정한 언어를 AGENT_KEYRING_LANG 으로 넘긴다(보이는 터미널의 로케일이 달라도 이 명령과 같은 언어)
  */
 function screenEnv() {
   const keep = ['HOME', 'XDG_CONFIG_HOME', 'XDG_DATA_HOME', 'XDG_RUNTIME_DIR', 'DBUS_SESSION_BUS_ADDRESS', 'PATH'];
@@ -169,6 +171,7 @@ function screenEnv() {
       env[k] = process.env[k];
     }
   });
+  env.AGENT_KEYRING_LANG = uiLang();
   return env;
 }
 
@@ -189,7 +192,8 @@ async function showScreen(kind, req, manualArgs) {
   }
   const job = makeJob(Object.assign({ kind, env: screenEnv() }, req));
   try {
-    const r = runVisible(job, [NODE, SELF, 'tui', job.req], kind === 'save' ? '키링 저장' : kind === 'folders' ? '키링 Bitwarden 폴더' : '키링 동기화');
+    // 팝업 제목(tmux display-popup -T)은 창 문구
+    const r = runVisible(job, [NODE, SELF, 'tui', job.req], kind === 'save' ? tr('키링 저장') : kind === 'folders' ? tr('키링 Bitwarden 폴더') : tr('키링 동기화'));
     if (r.result) {
       return r.result;
     }

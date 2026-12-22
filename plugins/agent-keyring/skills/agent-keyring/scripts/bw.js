@@ -206,6 +206,66 @@ function selfDir() {
   return path.replace(/\/?bw\.js$/, '') || '.';
 }
 
+// ── 창 언어 ─────────────────────────────────────────────────
+// 셋업 창 · 폴더 선택 창 · 해지 확인 창의 글은 시스템 언어가 한국어가 아니면 영문(i18n/macos.json)으로 보인다.
+// 표준 출력 · 오류 줄은 한글 그대로 둔다(SKILL.md · 시험이 그 문구로 판단)
+
+/**
+ * 창 언어. AGENT_KEYRING_LANG(ko | en)이 있으면 그것, 없으면 로케일이 ko 로 시작하거나 비었거나 C · POSIX 면 ko, 그 밖에는 en
+ * @param {?string} override AGENT_KEYRING_LANG
+ * @param {?string} locale 첫 번째 선호 언어(예: ko-KR, en-US)
+ * @return {string} ko | en
+ */
+function uiLangOf(override, locale) {
+  const o = String(override || '').trim().toLowerCase();
+  if (o === 'ko' || o === 'en') {
+    return o;
+  }
+  const l = String(locale || '').trim();
+  return !l || /^ko([-_.@]|$)/i.test(l) || /^(c|posix)$/i.test(l) || /^c\./i.test(l) ? 'ko' : 'en';
+}
+
+// 창 언어와 영문 목록. tr() 을 처음 부를 때 채운다
+let UI_TEXT = null;
+
+/** 창 언어(ko | en) */
+function uiLang() {
+  return uiText().lang;
+}
+
+/** 창 언어와 영문 목록(처음 부를 때 읽음) */
+function uiText() {
+  if (!UI_TEXT) {
+    const first = $.NSLocale.preferredLanguages.firstObject;
+    const lang = uiLangOf(env('AGENT_KEYRING_LANG'), first.isNil() ? '' : first.js);
+    const cat = (lang === 'en' && readJsonSafe(`${selfDir()}/i18n/macos.json`)) || {};
+    UI_TEXT = { lang, strings: cat.strings || {}, patterns: (cat.patterns || []).map((p) => [new RegExp(p[0]), p[1]]) };
+  }
+  return UI_TEXT;
+}
+
+/**
+ * 창에 보일 글. ko 면 원문, en 이면 목록의 strings 에서 찾고 없으면 patterns(처음 맞는 것)로 바꾸며, 그래도 없으면 원문.
+ * 그 뒤 {0} {1} … 을 인자로 바꾼다
+ * @param {string} ko 한글 원문
+ * @return {string}
+ */
+function tr(ko, ...args) {
+  uiText();
+  let s = String(ko);
+  if (UI_TEXT.lang === 'en') {
+    if (Object.prototype.hasOwnProperty.call(UI_TEXT.strings, s)) {
+      s = UI_TEXT.strings[s];
+    } else {
+      const p = UI_TEXT.patterns.find((x) => x[0].test(s));
+      if (p) {
+        s = s.replace(p[0], p[1]);
+      }
+    }
+  }
+  return s.replace(/\{(\d+)\}/g, (m, i) => (Number(i) < args.length ? String(args[Number(i)]) : m));
+}
+
 /** HKDF-Expand(SHA256) 32바이트. Bitwarden 은 마스터 키를 extract 없이 늘린다 */
 const hkdfExpand = (prk, info) => hmac(prk, cat(utf8(info), fromB64('AQ==')));
 
@@ -2852,24 +2912,24 @@ function syncState() {
 /** Bitwarden 탭 상태 줄: 마지막 동기화 시각(bitwarden/base.json) */
 function bwStatusText(on) {
   if (!on) {
-    return '연결 안 됨';
+    return tr('연결 안 됨');
   }
   const b = readJsonSafe(BASE);
-  return b && b.synced ? `${shortTime(b.synced)} 동기화` : '연결됨';
+  return b && b.synced ? tr('{0} 동기화', shortTime(b.synced)) : tr('연결됨');
 }
 
 /** 폴더 탭 상태 줄: 마지막 폴더 동기화 시각(folder/last-in, 폴더 받기 · 쓰기마다 씀)과 폴더의 기기 수 */
 function folderStatusText(f, st) {
   if (!f.path) {
-    return '연결 안 됨';
+    return tr('연결 안 됨');
   }
   if (!st) {
-    return '연결 안 됨 (폴더 키 없음)';
+    return tr('연결 안 됨 (폴더 키 없음)');
   }
   const s = fileStat(LAST_IN);
-  const when = s ? `${shortTime(s.mtime * 1000)} 동기화` : '연결됨';
+  const when = s ? tr('{0} 동기화', shortTime(s.mtime * 1000)) : tr('연결됨');
   if (!isDir(st.path)) {
-    return `${when} / 폴더에 접근할 수 없음`;
+    return `${when} / ${tr('폴더에 접근할 수 없음')}`;
   }
   const ids = {};
   folderScan(st.path).forEach((x) => {
@@ -2877,7 +2937,8 @@ function folderStatusText(f, st) {
       ids[x.header.device.id] = true;
     }
   });
-  return `${when} / 기기 ${Object.keys(ids).length}대`;
+  const n = Object.keys(ids).length;
+  return `${when} / ${n === 1 ? tr('기기 1대') : tr('기기 {0}대', n)}`;
 }
 
 /** 폴더 칸의 경로에 키링 파일(머리말을 읽을 수 있는 .keyring)이 없으면 true(폴더가 없어도). 이때 새 동기화 암호라 암호 확인 칸이 필요하다 */
@@ -3019,7 +3080,8 @@ function apiKeyPage(server) {
  * @return {{tab: string, action: string, values: {bitwarden: Object, folder: Object, confirmShown: boolean}}} action 은 save · cancel · disconnect
  */
 function askSync(app, state, error) {
-  const labelWidth = 100;
+  // 영문 칸 이름(Master password · Confirm password)이 들어가게 이름 칸을 넓힌다
+  const labelWidth = uiLang() === 'en' ? 130 : 100;
   const inputWidth = 380;
   const eyeWidth = 30;
   const pickWidth = 84;
@@ -3061,12 +3123,12 @@ function askSync(app, state, error) {
     }
     plain.hidden = true;
     parent.addSubview(secure);
-    const eye = $.NSImage.imageWithSystemSymbolNameAccessibilityDescription('eye', '암호 보기');
+    const eye = $.NSImage.imageWithSystemSymbolNameAccessibilityDescription('eye', tr('암호 보기'));
     const btn = eye && !eye.isNil()
       ? $.NSButton.buttonWithImageTargetAction(eye, KS_SETUP_CONTROLLER, 'toggleSecret:')
-      : $.NSButton.buttonWithTitleTargetAction('보기', KS_SETUP_CONTROLLER, 'toggleSecret:');
+      : $.NSButton.buttonWithTitleTargetAction(tr('보기'), KS_SETUP_CONTROLLER, 'toggleSecret:');
     btn.bezelStyle = $.NSBezelStyleRecessed;
-    btn.toolTip = '암호 보기 / 가리기';
+    btn.toolTip = tr('암호 보기 / 가리기');
     btn.tag = tag;
     btn.frame = $.NSMakeRect(labelWidth + inputWidth + 4, top, eyeWidth - 4, 24);
     parent.addSubview(btn);
@@ -3084,28 +3146,31 @@ function askSync(app, state, error) {
   // Bitwarden 칸 묶음: 링크 줄 아래 네 칸
   const bwView = $.NSView.alloc.initWithFrame($.NSMakeRect(0, 0, width, formHeight));
   const bwFields = [
-    { key: 'server', label: '서버 주소' },
+    { key: 'server', label: tr('서버 주소') },
     { key: 'id', label: 'client_id' },
-    { key: 'secret', label: 'client_secret', secure: true, hint: state.bitwarden.hasSecret ? '비워 두면 저장된 값 사용' : '' },
-    { key: 'pw', label: '마스터 암호', secure: true, hint: '저장하지 않음' },
+    { key: 'secret', label: 'client_secret', secure: true, hint: state.bitwarden.hasSecret ? tr('비워 두면 저장된 값 사용') : '' },
+    { key: 'pw', label: tr('마스터 암호'), secure: true, hint: tr('저장하지 않음') },
   ];
   bwFields.forEach((fd, i) => addField(bwView, fd, row * (bwFields.length - 1 - i), i));
   KS_SETUP_SERVER_INPUT = inputs.server.focus;
-  const link = $.NSButton.buttonWithTitleTargetAction('Bitwarden 웹 금고에서 API 키 보기 (설정 > 보안 > 키)', KS_SETUP_CONTROLLER, 'openApiKeyPage:');
+  const link = $.NSButton.buttonWithTitleTargetAction(tr('Bitwarden 웹 금고에서 API 키 보기 (설정 > 보안 > 키)'), KS_SETUP_CONTROLLER, 'openApiKeyPage:');
   link.bordered = false;
   link.contentTintColor = $.NSColor.linkColor;
-  link.frame = $.NSMakeRect(labelWidth - 4, row * bwFields.length + 2, inputWidth, 20);
+  // 링크 글(영문은 더 김)이 잘리지 않게 글 폭만큼 넓히고, 창 폭을 넘으면 왼쪽으로 당긴다
+  link.sizeToFit;
+  const linkWidth = Math.min(width, Math.max(inputWidth, Math.ceil(Number(link.frame.size.width))));
+  link.frame = $.NSMakeRect(Math.min(labelWidth - 4, width - linkWidth), row * bwFields.length + 2, linkWidth, 20);
   bwView.addSubview(link);
   // 폴더 칸 묶음: Bitwarden 칸과 같은 줄 위치. 암호 확인 칸은 따로 묶어 숨긴다
   const fdView = $.NSView.alloc.initWithFrame($.NSMakeRect(0, 0, width, formHeight));
-  addField(fdView, { key: 'path', label: '폴더' }, row * 3, 10, inputWidth + eyeWidth - pickWidth - 6);
-  const pick = $.NSButton.buttonWithTitleTargetAction('선택...', KS_SETUP_CONTROLLER, 'chooseFolder:');
+  addField(fdView, { key: 'path', label: tr('폴더') }, row * 3, 10, inputWidth + eyeWidth - pickWidth - 6);
+  const pick = $.NSButton.buttonWithTitleTargetAction(tr('선택...'), KS_SETUP_CONTROLLER, 'chooseFolder:');
   pick.frame = $.NSMakeRect(width - pickWidth, row * 3 - 2, pickWidth, 28);
   fdView.addSubview(pick);
-  addField(fdView, { key: 'name', label: '기기 이름' }, row * 2, 11);
-  addField(fdView, { key: 'pass', label: '동기화 암호', secure: true, hint: state.folder.connected ? '비워 두면 저장된 값 사용' : '' }, row, 12);
+  addField(fdView, { key: 'name', label: tr('기기 이름') }, row * 2, 11);
+  addField(fdView, { key: 'pass', label: tr('동기화 암호'), secure: true, hint: state.folder.connected ? tr('비워 두면 저장된 값 사용') : '' }, row, 12);
   const confirmRow = $.NSView.alloc.initWithFrame($.NSMakeRect(0, 0, width, 24));
-  addField(confirmRow, { key: 'confirm', label: '암호 확인', secure: true }, 0, 13);
+  addField(confirmRow, { key: 'confirm', label: tr('암호 확인'), secure: true }, 0, 13);
   fdView.addSubview(confirmRow);
   // 칸 값
   Object.keys(state.bitwarden.values).forEach((k) => inputs[k].set(state.bitwarden.values[k]));
@@ -3123,7 +3188,8 @@ function askSync(app, state, error) {
   let top = formY + formHeight;
   let note = null;
   if (error.text) {
-    note = $.NSTextField.wrappingLabelWithString(error.text);
+    // 실패 사유는 다른 코드가 한글로 낸 문장이라 창에 보일 때 바꾼다
+    note = $.NSTextField.wrappingLabelWithString(tr(error.text));
     note.font = $.NSFont.systemFontOfSize($.NSFont.smallSystemFontSize);
     note.textColor = $.NSColor.systemRedColor;
     const noteHeight = Math.ceil(note.cell.cellSizeForBounds($.NSMakeRect(0, 0, width, 10000)).height);
@@ -3133,7 +3199,7 @@ function askSync(app, state, error) {
   if (error.field && labels[error.field]) {
     labels[error.field].textColor = $.NSColor.systemRedColor;
   }
-  const seg = $.NSSegmentedControl.segmentedControlWithLabelsTrackingModeTargetAction($(['Bitwarden', '폴더']), $.NSSegmentSwitchTrackingSelectOne, KS_SETUP_CONTROLLER, 'tabChanged:');
+  const seg = $.NSSegmentedControl.segmentedControlWithLabelsTrackingModeTargetAction($(['Bitwarden', tr('폴더')]), $.NSSegmentSwitchTrackingSelectOne, KS_SETUP_CONTROLLER, 'tabChanged:');
   seg.setWidthForSegment(110, 0);
   seg.setWidthForSegment(110, 1);
   seg.sizeToFit;
@@ -3142,7 +3208,7 @@ function askSync(app, state, error) {
   top += 14 + Number(seg.frame.size.height);
   const win = $.NSPanel.alloc.initWithContentRectStyleMaskBackingDefer(
     $.NSMakeRect(0, 0, width + pad * 2, top + 16), $.NSWindowStyleMaskTitled, $.NSBackingStoreBuffered, false);
-  win.title = '키링 동기화';
+  win.title = tr('키링 동기화');
   [bwView, fdView].forEach((v) => {
     v.setFrameOrigin($.NSMakePoint(pad, formY));
     win.contentView.addSubview(v);
@@ -3164,12 +3230,12 @@ function askSync(app, state, error) {
     win.contentView.addSubview(button);
     return { button, width: Math.max(Number(button.frame.size.width), 84) };
   };
-  const ok = addButton('저장', 'setupSave:', '\r');
-  const cancel = addButton('닫기', 'setupCancel:', '\u001b');
+  const ok = addButton(tr('저장'), 'setupSave:', '\r');
+  const cancel = addButton(tr('닫기'), 'setupCancel:', '\u001b');
   ok.button.frame = $.NSMakeRect(pad + width - ok.width, pad, ok.width, buttonHeight);
   cancel.button.frame = $.NSMakeRect(pad + width - ok.width - 8 - cancel.width, pad, cancel.width, buttonHeight);
   // 지금 탭의 연결을 끊는다(확인 창을 한 번 더 띄움). 잘못 누르지 않게 저장 버튼과 떨어진 왼쪽에 둔다
-  const off = addButton('해지', 'setupDisconnect:', '');
+  const off = addButton(tr('해지'), 'setupDisconnect:', '');
   off.button.frame = $.NSMakeRect(pad, pad, off.width, buttonHeight);
   KS_SYNC_UI = {
     win, seg, status, note, inputs, labels, confirmRow,
@@ -3358,7 +3424,7 @@ function setupController() {
           from.hidden = true;
           to.hidden = false;
           p.shown = !p.shown;
-          const img = $.NSImage.imageWithSystemSymbolNameAccessibilityDescription(p.shown ? 'eye.slash' : 'eye', '암호 보기');
+          const img = $.NSImage.imageWithSystemSymbolNameAccessibilityDescription(p.shown ? 'eye.slash' : 'eye', tr('암호 보기'));
           if (img && !img.isNil()) {
             p.btn.image = img;
           }
@@ -3412,16 +3478,16 @@ function setupController() {
  */
 function askFolders(app, primary, names, selected) {
   const alert = $.NSAlert.alloc.init;
-  alert.messageText = '동기화할 Bitwarden 폴더';
-  alert.informativeText = `${primary} 폴더는 늘 포함하고, 키링으로 저장 · 변경 · 삭제합니다.\n다른 폴더의 항목은 읽기와 with-keyring 에만 쓰고 바꾸지 않습니다. 이름은 대문자와 _ 로 바꿔 쓰고(예: github.com -> GITHUB_COM), 겹치면 keyring 폴더 · 위쪽 폴더가 우선이며 나머지는 _2, _3 을 붙입니다.`;
-  alert.addButtonWithTitle('저장');
-  alert.addButtonWithTitle('취소');
+  alert.messageText = tr('동기화할 Bitwarden 폴더');
+  alert.informativeText = tr('{0} 폴더는 늘 포함하고, 키링으로 저장 · 변경 · 삭제합니다.\n다른 폴더의 항목은 읽기와 with-keyring 에만 쓰고 바꾸지 않습니다. 이름은 대문자와 _ 로 바꿔 쓰고(예: github.com -> GITHUB_COM), 겹치면 keyring 폴더 · 위쪽 폴더가 우선이며 나머지는 _2, _3 을 붙입니다.', primary);
+  alert.addButtonWithTitle(tr('저장'));
+  alert.addButtonWithTitle(tr('취소'));
   const row = 24;
   const width = 420;
   const all = [primary].concat(names);
   const inner = $.NSView.alloc.initWithFrame($.NSMakeRect(0, 0, width, row * all.length));
   const boxes = all.map((n, i) => {
-    const b = $.NSButton.checkboxWithTitleTargetAction(n === primary ? `${n} (늘 포함)` : n, $(), null);
+    const b = $.NSButton.checkboxWithTitleTargetAction(n === primary ? tr('{0} (늘 포함)', n) : n, $(), null);
     b.frame = $.NSMakeRect(0, row * (all.length - 1 - i), width, row - 2);
     b.state = n === primary || selected.includes(n) ? $.NSControlStateValueOn : $.NSControlStateValueOff;
     if (n === primary) {
@@ -3517,10 +3583,10 @@ function disconnect() {
 /** 연결 해지 확인 창 */
 function confirmDisconnect(app) {
   const alert = $.NSAlert.alloc.init;
-  alert.messageText = 'Bitwarden 연결을 해지할까요?';
-  alert.informativeText = '이 기기의 API 키 · 사용자 키 · 로컬 사본을 지웁니다. Bitwarden 금고의 항목은 그대로 남습니다.\n해지하면 다시 셋업할 때까지 키링으로 항목을 읽을 수 없습니다.';
-  alert.addButtonWithTitle('해지');
-  alert.addButtonWithTitle('취소');
+  alert.messageText = tr('Bitwarden 연결을 해지할까요?');
+  alert.informativeText = tr('이 기기의 API 키 · 사용자 키 · 로컬 사본을 지웁니다. Bitwarden 금고의 항목은 그대로 남습니다.\n해지하면 다시 셋업할 때까지 키링으로 항목을 읽을 수 없습니다.');
+  alert.addButtonWithTitle(tr('해지'));
+  alert.addButtonWithTitle(tr('취소'));
   alert.alertStyle = $.NSAlertStyleWarning;
   if (KS_SETUP_SCRIPT) {
     warn(`[해지 확인] ${alert.messageText.js}`);
@@ -3536,12 +3602,12 @@ function confirmDisconnect(app) {
  */
 function confirmFolderDisconnect(app) {
   const alert = $.NSAlert.alloc.init;
-  alert.messageText = '폴더 동기화를 해지할까요?';
-  alert.informativeText = '이 PC 의 폴더 키 · 병합 기준 · 설정의 폴더 경로를 지웁니다. 키체인의 항목과 폴더 안의 다른 기기 파일은 그대로 남습니다.';
-  alert.addButtonWithTitle('해지');
-  alert.addButtonWithTitle('취소');
+  alert.messageText = tr('폴더 동기화를 해지할까요?');
+  alert.informativeText = tr('이 PC 의 폴더 키 · 병합 기준 · 설정의 폴더 경로를 지웁니다. 키체인의 항목과 폴더 안의 다른 기기 파일은 그대로 남습니다.');
+  alert.addButtonWithTitle(tr('해지'));
+  alert.addButtonWithTitle(tr('취소'));
   alert.alertStyle = $.NSAlertStyleWarning;
-  const box = $.NSButton.checkboxWithTitleTargetAction('이 PC 파일도 폴더에서 지우기', $(), null);
+  const box = $.NSButton.checkboxWithTitleTargetAction(tr('이 PC 파일도 폴더에서 지우기'), $(), null);
   box.state = $.NSControlStateValueOff;
   box.sizeToFit;
   alert.accessoryView = box;
@@ -3570,8 +3636,8 @@ function cmdFolders() {
 function installEditMenu(app) {
   const mainMenu = $.NSMenu.alloc.init;
   const editItem = $.NSMenuItem.alloc.init;
-  const editMenu = $.NSMenu.alloc.initWithTitle('편집');
-  [['실행 취소', 'undo:', 'z'], ['잘라내기', 'cut:', 'x'], ['복사', 'copy:', 'c'], ['붙여넣기', 'paste:', 'v'], ['모두 선택', 'selectAll:', 'a']]
+  const editMenu = $.NSMenu.alloc.initWithTitle(tr('편집'));
+  [[tr('실행 취소'), 'undo:', 'z'], [tr('잘라내기'), 'cut:', 'x'], [tr('복사'), 'copy:', 'c'], [tr('붙여넣기'), 'paste:', 'v'], [tr('모두 선택'), 'selectAll:', 'a']]
     .forEach(([title, action, key]) => editMenu.addItemWithTitleActionKeyEquivalent(title, action, key));
   editItem.submenu = editMenu;
   mainMenu.addItem(editItem);

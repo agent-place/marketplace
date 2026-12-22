@@ -5,6 +5,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { spawnSync } = require('child_process');
+const { tr } = require('./i18n');
 
 const PREFIX = 'keyring/';
 const NAME_RE = /^[A-Z0-9_]+$/;
@@ -176,7 +177,7 @@ function expiryNotes(items, today) {
   const base = Date.UTC(t.getFullYear(), t.getMonth(), t.getDate());
   const out = [];
   items.slice().sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0)).forEach((it) => {
-    const m = /만료\s*[:：]?\s*(\d{4})-(\d{2})-(\d{2})/.exec(it.memo || '');
+    const m = /(?:만료|[Ee]xpires?)\s*[:：]?\s*(\d{4})-(\d{2})-(\d{2})/.exec(it.memo || '');
     if (!m) {
       return;
     }
@@ -198,60 +199,65 @@ function expiryNotes(items, today) {
   return out;
 }
 
-// 붙여 넣은 토큰의 앞부분으로 종류를 알아낸다 (prompt.js TOKEN_KINDS 와 같음)
-const TOKEN_KINDS = [
-  { re: /^github_pat_/, kind: 'GitHub fine-grained 토큰', site: 'https://github.com', auth: 'Bearer' },
-  { re: /^gh[pousr]_/, kind: 'GitHub 토큰', site: 'https://github.com', auth: 'Bearer' },
-  { re: /^glpat-/, kind: 'GitLab 액세스 토큰', site: 'https://gitlab.com', auth: 'Bearer' },
-  { re: /^xox[abp]-/, kind: 'Slack 토큰', site: 'https://slack.com', auth: 'Bearer' },
-  { re: /^sk-ant-/, kind: 'Anthropic API 키', site: 'https://api.anthropic.com', auth: 'x-api-key 헤더' },
-  { re: /^sk-proj-/, kind: 'OpenAI API 키', site: 'https://api.openai.com', auth: 'Bearer' },
-  { re: /^ATATT/, kind: 'Atlassian API 토큰', site: '', auth: 'Basic, 사용자 이름은 Atlassian 이메일' },
-  { re: /^npm_/, kind: 'npm 액세스 토큰', site: 'https://registry.npmjs.org', auth: 'Bearer' },
-  { re: /^pypi-/, kind: 'PyPI API 토큰', site: 'https://upload.pypi.org', auth: '사용자 이름 __token__', user: '__token__' },
-  { re: /^eyJ[\w-]*\.[\w-]*\.[\w-]*$/, kind: 'JWT 토큰', site: '', auth: 'Bearer' },
-];
+// 붙여 넣은 토큰의 앞부분으로 종류를 알아낸다 (prompt.js TOKEN_KINDS 와 같음). 종류 · 인증 방식은 창 언어로(메모 제안값에 들어감)
+function tokenKinds() {
+  return [
+    { re: /^github_pat_/, kind: tr('GitHub fine-grained 토큰'), site: 'https://github.com', auth: 'Bearer' },
+    { re: /^gh[pousr]_/, kind: tr('GitHub 토큰'), site: 'https://github.com', auth: 'Bearer' },
+    { re: /^glpat-/, kind: tr('GitLab 액세스 토큰'), site: 'https://gitlab.com', auth: 'Bearer' },
+    { re: /^xox[abp]-/, kind: tr('Slack 토큰'), site: 'https://slack.com', auth: 'Bearer' },
+    { re: /^sk-ant-/, kind: tr('Anthropic API 키'), site: 'https://api.anthropic.com', auth: tr('x-api-key 헤더') },
+    { re: /^sk-proj-/, kind: tr('OpenAI API 키'), site: 'https://api.openai.com', auth: 'Bearer' },
+    { re: /^ATATT/, kind: tr('Atlassian API 토큰'), site: '', auth: tr('Basic, 사용자 이름은 Atlassian 이메일') },
+    { re: /^npm_/, kind: tr('npm 액세스 토큰'), site: 'https://registry.npmjs.org', auth: 'Bearer' },
+    { re: /^pypi-/, kind: tr('PyPI API 토큰'), site: 'https://upload.pypi.org', auth: tr('사용자 이름 __token__'), user: '__token__' },
+    { re: /^eyJ[\w-]*\.[\w-]*\.[\w-]*$/, kind: tr('JWT 토큰'), site: '', auth: 'Bearer' },
+  ];
+}
 
-/** 암호 칸의 값을 살펴 빈 칸 제안값과 알릴 점 (prompt.js inspectSecret 와 같은 규칙). 값 자체는 돌려주지 않는다 */
+/**
+ * 암호 칸의 값을 살펴 빈 칸 제안값과 알릴 점 (prompt.js inspectSecret 와 같은 규칙). 값 자체는 돌려주지 않는다.
+ * 알릴 점 · 메모 제안값은 저장 화면에 보이므로 창 언어로 쓴다
+ */
 function inspectSecret(pw, user, site, memo) {
   const r = { user, site, memo, notes: [], warnings: [] };
   if (!pw) {
     return r;
   }
-  const k = TOKEN_KINDS.find((t) => t.re.test(pw));
+  const k = tokenKinds().find((t) => t.re.test(pw));
   if (k) {
     const filled = [];
     if (!site && k.site) {
       r.site = k.site;
-      filled.push('웹사이트');
+      filled.push(tr('웹사이트'));
     }
     if (!memo) {
-      r.memo = `${k.kind}. 인증: ${k.auth}`;
-      filled.push('메모');
+      r.memo = tr('{0}. 인증: {1}', k.kind, k.auth);
+      filled.push(tr('메모'));
     }
     if (!user && k.user) {
       r.user = k.user;
-      filled.push('사용자 이름');
+      filled.push(tr('사용자 이름'));
     }
-    r.notes.push(`토큰 종류: ${k.kind}${filled.length ? `. ${filled.join(', ')} 칸을 채웠음` : ''}`);
+    r.notes.push(filled.length ? tr('토큰 종류: {0}. {1} 칸을 채웠음', k.kind, filled.join(', ')) : tr('토큰 종류: {0}', k.kind));
   }
   if (/^https?:\/\//i.test(pw)) {
-    r.warnings.push('암호 칸에 URL 이 들어 있음');
+    r.warnings.push(tr('암호 칸에 URL 이 들어 있음'));
   }
   if (/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(pw)) {
-    r.warnings.push('암호 칸에 이메일 주소가 들어 있음');
+    r.warnings.push(tr('암호 칸에 이메일 주소가 들어 있음'));
   }
   if (pw !== pw.trim()) {
-    r.warnings.push('암호 앞뒤에 공백이 있음');
+    r.warnings.push(tr('암호 앞뒤에 공백이 있음'));
   }
   if (user && pw === user) {
-    r.warnings.push('암호가 사용자 이름과 같음');
+    r.warnings.push(tr('암호가 사용자 이름과 같음'));
   }
   if (/^(AKIA|ASIA)[A-Z0-9]{16}$/.test(pw)) {
-    r.warnings.push('AWS 액세스 키 ID 로 보임. 키 ID 는 사용자 이름 칸, 비밀 액세스 키는 암호 칸에 넣음');
+    r.warnings.push(tr('AWS 액세스 키 ID 로 보임. 키 ID 는 사용자 이름 칸, 비밀 액세스 키는 암호 칸에 넣음'));
   }
   if (/-----BEGIN [A-Z0-9 ]+-----/.test(pw)) {
-    r.warnings.push('키 · 인증서로 보임. 줄바꿈이 사라졌을 수 있으므로 base64 한 줄로 바꿔 저장');
+    r.warnings.push(tr('키 · 인증서로 보임. 줄바꿈이 사라졌을 수 있으므로 base64 한 줄로 바꿔 저장'));
   }
   return r;
 }

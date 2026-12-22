@@ -1,0 +1,311 @@
+{
+  "strings": {
+    "키링에 저장": "Save to Keyring",
+    "키링 동기화": "Keyring Sync",
+    "동기화할 Bitwarden 폴더": "Bitwarden folders to sync",
+    "폴더 동기화를 해지할까요?": "Disconnect folder sync?",
+    "Bitwarden 연결을 해지할까요?": "Disconnect Bitwarden?",
+    "키링 저장": "Save to Keyring",
+    "키링 Bitwarden 폴더": "Keyring Bitwarden folders",
+    "제목": "Title",
+    "사용자 이름": "Username",
+    "암호": "Password",
+    "웹사이트": "Website",
+    "메모": "Notes",
+    "저장": "Save",
+    "취소": "Cancel",
+    "닫기": "Close",
+    "해지": "Disconnect",
+    "폴더": "Folder",
+    "서버 주소": "Server URL",
+    "마스터 암호": "Master password",
+    "기기 이름": "Device name",
+    "동기화 암호": "Sync password",
+    "암호 확인": "Confirm password",
+    "붙여 넣기 가능 (화면에는 * 로)": "Paste allowed (shown as *)",
+    "용도. 인증: 방식. 범위: 권한. 만료: YYYY-MM-DD": "Purpose. Auth: method. Scope: permissions. Expires: YYYY-MM-DD",
+    "비워 두면 저장된 값 사용": "Leave blank to keep the saved value",
+    "저장하지 않음": "Not stored",
+    "Bitwarden 웹 금고에서 API 키 보기 (설정 > 보안 > 키)": "View API key in the Bitwarden web vault (Settings > Security > Keys)",
+    "브라우저에서 열었음: {0}": "Opened in the browser: {0}",
+    "브라우저에서 열 주소: {0}": "Open in a browser: {0}",
+    "이 PC 파일도 폴더에서 지우기": "Also delete this PC's file from the folder",
+    "Tab 다음 칸  Enter 다음/저장  Ctrl+S 저장  Esc 취소": "Tab next field  Enter next/save  Ctrl+S save  Esc cancel",
+    "Tab 다음 칸  ←/→ 탭  Ctrl+S 저장  Esc 닫기": "Tab next field  ←/→ tabs  Ctrl+S save  Esc close",
+    "Tab 다음  Shift+Tab 이전  Enter 확인  Esc 취소": "Tab next  Shift+Tab previous  Enter confirm  Esc cancel",
+    "←/→ 탭": "←/→ tabs",
+    "Space 선택  Tab 다음  Enter 확인  Esc 취소": "Space select  Tab next  Enter confirm  Esc cancel",
+    "←/→ 버튼  Enter 확인  Esc 취소": "←/→ buttons  Enter confirm  Esc cancel",
+    "Space 선택  Tab 다음  Enter 저장  Esc 취소": "Space select  Tab next  Enter save  Esc cancel",
+    "창이 작음. {0}x{1} 이상으로 늘리기 (지금 {2}x{3}). Esc 취소": "Window too small. Enlarge to at least {0}x{1} (now {2}x{3}). Esc cancel",
+    "연결 안 됨": "Not connected",
+    "연결 안 됨 (폴더 키 없음)": "Not connected (no folder key)",
+    "연결됨": "Connected",
+    "{0} 동기화": "Synced {0}",
+    "{0} / 폴더에 접근할 수 없음": "{0} / Folder not accessible",
+    "{0} / 기기 1대": "{0} / 1 device",
+    "{0} / 기기 {1}대": "{0} / {1} devices",
+    "확인한 뒤 다시 저장": "Check, then press Save again",
+    "제목 규칙에 맞지 않음: {0} (keyring/ 뒤 영문 대문자, 숫자, _)": "Title does not follow the rule: {0} (after keyring/: uppercase letters, digits, _)",
+    "오류: {0}": "Error: {0}",
+    "이 PC 의 폴더 키 · 병합 기준 · 설정의 폴더 경로를 지웁니다. 바탕 저장소의 항목과 폴더 안의 다른 기기 파일은 그대로 남습니다.": "This deletes this PC's folder key, merge base and the folder path in the settings. Items in the local store and other devices' files in the folder stay as they are.",
+    "이 기기의 API 키 · 사용자 키 · 로컬 사본을 지웁니다. 바탕 저장소의 항목과 Bitwarden 금고의 항목은 그대로 남습니다.": "This deletes the API key, user key and local copy on this device. Items in the local store and in your Bitwarden vault stay as they are.",
+    "{0} 폴더는 늘 포함하고 키링으로 저장 · 변경 · 삭제합니다. 다른 폴더는 읽기와 with 에만 쓰고, 이름은 대문자와 _ 로 바꾸며(github.com -> GITHUB_COM) 겹치면 _2, _3 을 붙입니다": "The {0} folder is always included; the keyring saves, edits and deletes items there. Other folders are only read and used with with; their names are converted to uppercase and _ (github.com -> GITHUB_COM), and clashes get _2, _3",
+    "GitHub fine-grained 토큰": "GitHub fine-grained token",
+    "GitHub 토큰": "GitHub token",
+    "GitLab 액세스 토큰": "GitLab access token",
+    "Slack 토큰": "Slack token",
+    "Anthropic API 키": "Anthropic API key",
+    "x-api-key 헤더": "x-api-key header",
+    "OpenAI API 키": "OpenAI API key",
+    "Atlassian API 토큰": "Atlassian API token",
+    "Basic, 사용자 이름은 Atlassian 이메일": "Basic, username is the Atlassian email",
+    "npm 액세스 토큰": "npm access token",
+    "PyPI API 토큰": "PyPI API token",
+    "사용자 이름 __token__": "username __token__",
+    "JWT 토큰": "JWT",
+    "{0}. 인증: {1}": "{0}. Auth: {1}",
+    "토큰 종류: {0}. {1} 칸을 채웠음": "Token type: {0}. Filled in {1}",
+    "토큰 종류: {0}": "Token type: {0}",
+    "암호 칸에 URL 이 들어 있음": "The password field contains a URL",
+    "암호 칸에 이메일 주소가 들어 있음": "The password field contains an email address",
+    "암호 앞뒤에 공백이 있음": "The password has leading or trailing spaces",
+    "암호가 사용자 이름과 같음": "The password is the same as the username",
+    "AWS 액세스 키 ID 로 보임. 키 ID 는 사용자 이름 칸, 비밀 액세스 키는 암호 칸에 넣음": "Looks like an AWS access key ID. Put the key ID in Username and the secret access key in Password",
+    "키 · 인증서로 보임. 줄바꿈이 사라졌을 수 있으므로 base64 한 줄로 바꿔 저장": "Looks like a key or certificate. Line breaks may be lost, so save it as a single base64 line"
+  },
+  "patterns": [
+    [
+      "^폴더에 키링 파일이 없습니다\\. 암호 확인을 입력하십시오\\.$",
+      "There are no keyring files in the folder. Enter Confirm password."
+    ],
+    [
+      "^client_id 는 user\\. 으로 시작합니다$",
+      "client_id starts with \"user.\""
+    ],
+    [
+      "^client_secret 을 입력하십시오$",
+      "Enter client_secret."
+    ],
+    [
+      "^마스터 암호를 입력하십시오$",
+      "Enter the master password."
+    ],
+    [
+      "^Bitwarden 서버 주소는 https:// 로 시작해야 합니다: (.*)$",
+      "The Bitwarden server URL must start with https://: $1"
+    ],
+    [
+      "^Bitwarden 서버 주소가 설정되지 않았습니다\\. \\\"keyring\\.js bitwarden setup\\\" 으로 설정하십시오\\.$",
+      "The Bitwarden server URL is not set. Set it with \"keyring.js bitwarden setup\"."
+    ],
+    [
+      "^Bitwarden 서버에 연결하지 못했습니다 \\(시간 초과\\)$",
+      "Could not connect to the Bitwarden server (timed out)"
+    ],
+    [
+      "^Bitwarden 서버에 연결하지 못했습니다 \\((.*)\\)$",
+      "Could not connect to the Bitwarden server ($1)"
+    ],
+    [
+      "^Bitwarden 로그인에 실패했습니다 \\((.*)\\)\\. API 키를 확인하십시오\\.$",
+      "Bitwarden login failed ($1). Check the API key."
+    ],
+    [
+      "^Bitwarden API 키가 없습니다\\((.*)\\)\\. \\\"keyring\\.js bitwarden setup\\\" 으로 입력하십시오\\.$",
+      "No Bitwarden API key ($1). Enter it with \"keyring.js bitwarden setup\"."
+    ],
+    [
+      "^Bitwarden 잠금 해제가 필요합니다\\. \\\"keyring\\.js bitwarden setup\\\" 으로 마스터 암호를 입력하십시오\\.$",
+      "Bitwarden needs to be unlocked. Enter the master password with \"keyring.js bitwarden setup\"."
+    ],
+    [
+      "^Bitwarden 금고를 아직 받지 않았습니다\\. \\\"keyring\\.js bitwarden setup\\\" 으로 잠금 해제하십시오\\.$",
+      "The Bitwarden vault has not been downloaded yet. Unlock it with \"keyring.js bitwarden setup\"."
+    ],
+    [
+      "^금고를 받지 못했습니다 \\((.*)\\)$",
+      "Could not download the vault ($1)"
+    ],
+    [
+      "^금고 응답에 계정 정보가 없습니다$",
+      "The vault response has no account information."
+    ],
+    [
+      "^KDF 설정을 받지 못했습니다 \\((.*)\\)$",
+      "Could not get the KDF settings ($1)"
+    ],
+    [
+      "^지원하지 않는 KDF 입니다 \\((.*)\\)$",
+      "Unsupported KDF ($1)"
+    ],
+    [
+      "^마스터 암호가 비어 있습니다$",
+      "The master password is empty."
+    ],
+    [
+      "^마스터 암호가 맞지 않습니다$",
+      "The master password is incorrect."
+    ],
+    [
+      "^키 길이가 맞지 않습니다 \\((\\d+)\\)$",
+      "Wrong key length ($1)"
+    ],
+    [
+      "^암호문 검증\\((AES-GCM|MAC)\\)에 실패했습니다$",
+      "Ciphertext verification ($1) failed"
+    ],
+    [
+      "^형식 2 암호문에 v2 키를 쓸 수 없습니다$",
+      "A v2 key cannot decrypt a type 2 ciphertext"
+    ],
+    [
+      "^지원하지 않는 암호문 형식입니다 \\(형식 (.*)\\)$",
+      "Unsupported ciphertext type (type $1)"
+    ],
+    [
+      "^암호문 형식이 아닙니다$",
+      "Not a ciphertext"
+    ],
+    [
+      "^복호화한 값이 UTF-8 이 아닙니다$",
+      "The decrypted value is not UTF-8"
+    ],
+    [
+      "^COSE\\(CBOR\\) 형식 오류$",
+      "Malformed COSE (CBOR)"
+    ],
+    [
+      "^지원하지 않는 키 길이입니다 \\((\\d+)\\)$",
+      "Unsupported key length ($1)"
+    ],
+    [
+      "^COSE 키 형식이 아닙니다$",
+      "Not a COSE key"
+    ],
+    [
+      "^XAES-256-GCM 키 형식 오류$",
+      "Malformed XAES-256-GCM key"
+    ],
+    [
+      "^XChaCha20-Poly1305 키\\(Bitwarden v2\\)는 아직 지원하지 않습니다$",
+      "XChaCha20-Poly1305 keys (Bitwarden v2) are not supported yet"
+    ],
+    [
+      "^지원하지 않는 키 알고리즘입니다 \\((.*)\\)$",
+      "Unsupported key algorithm ($1)"
+    ],
+    [
+      "^형식 7 암호문에 맞지 않는 키입니다$",
+      "The key does not fit a type 7 ciphertext"
+    ],
+    [
+      "^COSE_Encrypt0 형식이 아닙니다$",
+      "Not a COSE_Encrypt0 message"
+    ],
+    [
+      "^지원하지 않는 암호화 알고리즘입니다 \\((.*)\\)$",
+      "Unsupported encryption algorithm ($1)"
+    ],
+    [
+      "^암호문의 키 ID 가 맞지 않습니다$",
+      "The ciphertext key ID does not match"
+    ],
+    [
+      "^폴더를 만들지 못했습니다: (.*) \\(([^()]*)\\)$",
+      "Could not create the folder: $1 ($2)"
+    ],
+    [
+      "^폴더가 아닙니다: (.*)$",
+      "Not a folder: $1"
+    ],
+    [
+      "^동기화 암호는 (\\d+)자 이상이어야 합니다$",
+      "The sync password must be at least $1 characters."
+    ],
+    [
+      "^폴더에 같은 이름의 다른 기기 파일이 있습니다: (.*)\\. 기기 이름을 바꾸십시오\\.$",
+      "The folder already has another device's file with this name: $1. Change the device name."
+    ],
+    [
+      "^암호 확인이 동기화 암호와 다릅니다$",
+      "Confirm password does not match the sync password."
+    ],
+    [
+      "^동기화 암호가 맞지 않습니다$",
+      "The sync password is incorrect."
+    ],
+    [
+      "^폴더의 파일과 동기화 암호가 다릅니다\\. 동기화 암호를 입력하십시오\\.$",
+      "The sync password differs from the one used by the folder's files. Enter the sync password."
+    ],
+    [
+      "^폴더 키가 파일의 키 ID 와 맞지 않습니다$",
+      "The folder key does not match the file's key ID."
+    ],
+    [
+      "^키링 파일 형식이 아닙니다 \\((.*)\\)$",
+      "Not a keyring file ($1)"
+    ],
+    [
+      "^제목 규칙에 맞지 않음: (.*) \\(keyring/ 뒤 영문 대문자 · 숫자 · _\\)$",
+      "Title does not follow the rule: $1 (after keyring/: uppercase letters, digits, _)"
+    ],
+    [
+      "^사용자 이름 · 암호가 비어 있어 저장하지 않음$",
+      "Username and password are required. Not saved"
+    ],
+    [
+      "^사용자 이름 · 웹사이트 · 메모에 줄바꿈이 있어 저장하지 않음$",
+      "Username, website and notes cannot contain line breaks. Not saved"
+    ],
+    [
+      "^메모가 256자를 넘어 저장하지 않음 \\((\\d+)자\\)$",
+      "Notes are longer than 256 characters. Not saved ($1 characters)"
+    ],
+    [
+      "^웹사이트가 256바이트를 넘어 저장하지 않음$",
+      "Website is longer than 256 bytes. Not saved"
+    ],
+    [
+      "^secret-tool 이 없음 \\(libsecret-tools 패키지\\)\\. 설치하거나 파일 저장소를 씀$",
+      "secret-tool not found (libsecret-tools package). Install it or use the file store"
+    ],
+    [
+      "^Secret Service 에 접근할 수 없음: secret-tool 종료 코드 (\\d+)$",
+      "Cannot access the Secret Service: secret-tool exit code $1"
+    ],
+    [
+      "^Secret Service 에 접근할 수 없음: (.*)$",
+      "Cannot access the Secret Service: $1"
+    ],
+    [
+      "^저장 실패: (.*)$",
+      "Save failed: $1"
+    ],
+    [
+      "^저장 확인 실패 \\(다시 읽은 값이 다름\\)$",
+      "Save check failed (the value read back differs)"
+    ],
+    [
+      "^키 파일이 올바르지 않음: (.*)$",
+      "Invalid key file: $1"
+    ],
+    [
+      "^저장소 파일은 있는데 키 파일이 없음: (.*)\\. 키 파일을 되살리기 전에는 저장하지 않음$",
+      "The store file exists but the key file is missing: $1. Nothing is saved until the key file is restored"
+    ],
+    [
+      "^키 파일이 없어 저장소를 열 수 없음: (.*)$",
+      "Cannot open the store without the key file: $1"
+    ],
+    [
+      "^저장소 파일 형식이 아님: (.*)$",
+      "Not a store file: $1"
+    ],
+    [
+      "^저장소가 잠겨 있음 \\((.*)\\)\\. 다른 작업이 끝난 뒤 다시 실행$",
+      "The store is locked ($1). Try again after the other task finishes"
+    ]
+  ]
+}

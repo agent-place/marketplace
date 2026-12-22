@@ -1,5 +1,6 @@
 'use strict';
 // 입력창 화면: 저장(제목 · 사용자 이름 · 암호 · 웹사이트 · 메모) · 셋업(키링 동기화: Bitwarden 탭 · 폴더 탭) · Bitwarden 폴더 선택.
+// 화면 문구는 창 언어(lib/i18n.js tr)로, 화면에 보이는 오류는 다른 코드의 한글 문장을 그대로 tr 에 넣어 옮긴다(번역 목록의 patterns).
 // 값(암호 · 토큰)은 이 프로세스 안에서 바로 저장소에 넣고, 밖으로는 저장한 칸과 암호 길이만 돌려준다
 const fs = require('fs');
 const os = require('os');
@@ -7,16 +8,17 @@ const path = require('path');
 const { Field, Check, Link, Tabs, runForm } = require('./form');
 const { checkItem, inspectSecret, readConfig, writeConfig, home, openUrl } = require('./common');
 const { describeStore } = require('./store');
+const { tr } = require('./i18n');
 
 /** 저장 입력창. 저장하면 {status: 'saved', title, user, site, memo, pwLength}, 취소하면 {status: 'cancel'} */
 async function saveScreen(req, store, term) {
   const fields = [
-    new Field({ key: 'title', label: '제목', value: req.title || 'keyring/' }),
-    new Field({ key: 'user', label: '사용자 이름', value: req.user || '' }),
-    new Field({ key: 'pw', label: '암호', secret: true, placeholder: '붙여 넣기 가능 (화면에는 * 로)' }),
-    new Field({ key: 'site', label: '웹사이트', value: req.site || '', placeholder: 'https://...' }),
+    new Field({ key: 'title', label: tr('제목'), value: req.title || 'keyring/' }),
+    new Field({ key: 'user', label: tr('사용자 이름'), value: req.user || '' }),
+    new Field({ key: 'pw', label: tr('암호'), secret: true, placeholder: tr('붙여 넣기 가능 (화면에는 * 로)') }),
+    new Field({ key: 'site', label: tr('웹사이트'), value: req.site || '', placeholder: 'https://...' }),
     // 메모는 긴 글이 보이게 5줄 높이로 줄을 바꿔 보인다(값은 한 줄)
-    new Field({ key: 'memo', label: '메모', value: req.memo || '', placeholder: '용도. 인증: 방식. 범위: 권한. 만료: YYYY-MM-DD', rows: 5 }),
+    new Field({ key: 'memo', label: tr('메모'), value: req.memo || '', placeholder: tr('용도. 인증: 방식. 범위: 권한. 만료: YYYY-MM-DD'), rows: 5 }),
   ];
   const f = (k) => fields.find((x) => x.key === k);
   // 처음 커서: 제목이 비었으면(keyring/ 만) 제목, 아니면 비어 있는 첫 칸, 모두 채워져 있으면 암호
@@ -24,13 +26,13 @@ async function saveScreen(req, store, term) {
   const start = /^keyring\/?$/.test(f('title').value) ? 'title' : firstEmpty ? firstEmpty.key : 'pw';
   let checked = false;
   const result = await runForm({
-    title: 'agent-keyring  키링에 저장',
+    title: `agent-keyring  ${tr('키링에 저장')}`,
     items: fields,
     start,
-    help: 'Tab 다음 칸  Enter 다음/저장  Ctrl+S 저장  Esc 취소',
+    help: tr('Tab 다음 칸  Enter 다음/저장  Ctrl+S 저장  Esc 취소'),
     buttons: [
       {
-        label: '저장',
+        label: tr('저장'),
         action: async () => {
           let title = f('title').value.trim().replace(/^(env|aisecrets)\//, 'keyring/');
           if (!/^keyring\//.test(title) && /^[A-Za-z0-9_]+$/.test(title)) {
@@ -38,7 +40,7 @@ async function saveScreen(req, store, term) {
           }
           f('title').value = title;
           if (!/^keyring\/[A-Z0-9_]+$/.test(title)) {
-            return { message: [{ text: `제목 규칙에 맞지 않음: ${title} (keyring/ 뒤 영문 대문자, 숫자, _)`, style: 'err' }], focus: 'title' };
+            return { message: [{ text: tr('제목 규칙에 맞지 않음: {0} (keyring/ 뒤 영문 대문자, 숫자, _)', title), style: 'err' }], focus: 'title' };
           }
           const pw = f('pw').value;
           if (!checked) {
@@ -57,7 +59,7 @@ async function saveScreen(req, store, term) {
               return {
                 message: x.notes.map((t) => ({ text: t, style: 'ok' }))
                   .concat(x.warnings.map((t) => ({ text: t, style: 'warn' })))
-                  .concat([{ text: '확인한 뒤 다시 저장', style: 'bold' }]),
+                  .concat([{ text: tr('확인한 뒤 다시 저장'), style: 'bold' }]),
               };
             }
           }
@@ -65,17 +67,17 @@ async function saveScreen(req, store, term) {
           const item = { user: f('user').value.trim(), pw, site: f('site').value.trim(), memo: f('memo').value.trim() };
           const err = checkItem(name, item);
           if (err) {
-            return { message: [{ text: err, style: 'err' }], focus: !item.user ? 'user' : !item.pw ? 'pw' : undefined };
+            return { message: [{ text: tr(err), style: 'err' }], focus: !item.user ? 'user' : !item.pw ? 'pw' : undefined };
           }
           try {
             store.save(name, item);
           } catch (e) {
-            return { message: [{ text: e.message, style: 'err' }] };
+            return { message: [{ text: tr(e.message), style: 'err' }] };
           }
           return { done: { status: 'saved', title, user: item.user, site: item.site, memo: item.memo, pwLength: Array.from(pw).length } };
         },
       },
-      { label: '취소', action: () => ({ done: { status: 'cancel' } }) },
+      { label: tr('취소'), action: () => ({ done: { status: 'cancel' } }) },
     ],
   }, term);
   return result || { status: 'cancel' };
@@ -85,7 +87,7 @@ async function saveScreen(req, store, term) {
 
 const BW_DEFAULT = 'https://vault.bitwarden.com';
 
-/** 칸이 정해진 실패(셋업 화면이 그 칸 이름을 빨갛게 표시) */
+/** 칸이 정해진 실패(셋업 화면이 그 칸 이름을 빨갛게 표시). message 는 한글(화면에 보일 때 tr 로 옮김) */
 function setupError(message, field) {
   const e = new Error(message);
   e.field = field;
@@ -95,7 +97,7 @@ function setupError(message, field) {
 /** Bitwarden 탭 상태 줄: 마지막 동기화 시각(bitwarden/base.json 의 synced) */
 function bwStatusText(on) {
   if (!on) {
-    return '연결 안 됨';
+    return tr('연결 안 됨');
   }
   const bw = require('./bitwarden');
   let b = null;
@@ -104,7 +106,7 @@ function bwStatusText(on) {
   } catch (e) {
     b = null;
   }
-  return b && b.synced ? `${require('./folder').shortTime(b.synced)} 동기화` : '연결됨';
+  return b && b.synced ? tr('{0} 동기화', require('./folder').shortTime(b.synced)) : tr('연결됨');
 }
 
 /**
@@ -223,19 +225,19 @@ async function saveBitwarden(v, store) {
 /** 해지 확인 화면. 폴더는 체크(기본 해제)로 폴더의 이 PC 파일도 지울지 고른다. 취소하면 null, 해지하면 {removeFile} */
 async function confirmDisconnect(tab, term) {
   const folderTab = tab === 'folder';
-  const items = folderTab ? [new Check({ key: 'removeFile', label: '', text: '이 PC 파일도 폴더에서 지우기', value: false })] : [];
+  const items = folderTab ? [new Check({ key: 'removeFile', label: '', text: tr('이 PC 파일도 폴더에서 지우기'), value: false })] : [];
   const text = folderTab
-    ? '이 PC 의 폴더 키 · 병합 기준 · 설정의 폴더 경로를 지웁니다. 바탕 저장소의 항목과 폴더 안의 다른 기기 파일은 그대로 남습니다.'
-    : '이 기기의 API 키 · 사용자 키 · 로컬 사본을 지웁니다. 바탕 저장소의 항목과 Bitwarden 금고의 항목은 그대로 남습니다.';
+    ? tr('이 PC 의 폴더 키 · 병합 기준 · 설정의 폴더 경로를 지웁니다. 바탕 저장소의 항목과 폴더 안의 다른 기기 파일은 그대로 남습니다.')
+    : tr('이 기기의 API 키 · 사용자 키 · 로컬 사본을 지웁니다. 바탕 저장소의 항목과 Bitwarden 금고의 항목은 그대로 남습니다.');
   return runForm({
-    title: `agent-keyring  ${folderTab ? '폴더 동기화를 해지할까요?' : 'Bitwarden 연결을 해지할까요?'}`,
+    title: `agent-keyring  ${folderTab ? tr('폴더 동기화를 해지할까요?') : tr('Bitwarden 연결을 해지할까요?')}`,
     items,
     info: [{ text, style: 'warn' }],
     start: 'cancel',
-    help: folderTab ? 'Space 선택  Tab 다음  Enter 확인  Esc 취소' : '←/→ 버튼  Enter 확인  Esc 취소',
+    help: folderTab ? tr('Space 선택  Tab 다음  Enter 확인  Esc 취소') : tr('←/→ 버튼  Enter 확인  Esc 취소'),
     buttons: [
-      { key: 'ok', label: '해지', action: () => ({ done: { removeFile: folderTab && items[0].value } }) },
-      { key: 'cancel', label: '취소', action: () => ({ done: null }) },
+      { key: 'ok', label: tr('해지'), action: () => ({ done: { removeFile: folderTab && items[0].value } }) },
+      { key: 'cancel', label: tr('취소'), action: () => ({ done: null }) },
     ],
   }, term);
 }
@@ -253,22 +255,22 @@ async function syncScreen(req, store, term) {
   const bw = require('./bitwarden');
   const folder = require('./folder');
   const state = syncState(store, req && req.tab);
-  const tabs = new Tabs({ key: 'tab', labels: ['Bitwarden', '폴더'], value: state.tab === 'folder' ? 1 : 0 });
+  const tabs = new Tabs({ key: 'tab', labels: ['Bitwarden', tr('폴더')], value: state.tab === 'folder' ? 1 : 0 });
   const tabName = () => (tabs.value === 1 ? 'folder' : 'bitwarden');
   const b = state.bitwarden.values;
   const bf = {
-    server: new Field({ key: 'server', label: '서버 주소', value: b.server }),
+    server: new Field({ key: 'server', label: tr('서버 주소'), value: b.server }),
     id: new Field({ key: 'id', label: 'client_id', value: b.id, placeholder: 'user.xxxxxxxx-...' }),
-    secret: new Field({ key: 'secret', label: 'client_secret', secret: true, placeholder: state.bitwarden.hasSecret ? '비워 두면 저장된 값 사용' : '붙여 넣기 가능 (화면에는 * 로)' }),
-    pw: new Field({ key: 'pw', label: '마스터 암호', secret: true, placeholder: '저장하지 않음' }),
+    secret: new Field({ key: 'secret', label: 'client_secret', secret: true, placeholder: state.bitwarden.hasSecret ? tr('비워 두면 저장된 값 사용') : tr('붙여 넣기 가능 (화면에는 * 로)') }),
+    pw: new Field({ key: 'pw', label: tr('마스터 암호'), secret: true, placeholder: tr('저장하지 않음') }),
   };
   // 입력 칸 위 링크: 서버 주소 칸에 맞는 웹 금고의 API 키 화면(macOS 셋업 창의 링크와 같음). 브라우저를 열 수 없으면 주소만 보인다
   const apiKeyLink = new Link({
     key: 'apikey',
-    text: 'Bitwarden 웹 금고에서 API 키 보기 (설정 > 보안 > 키)',
+    text: tr('Bitwarden 웹 금고에서 API 키 보기 (설정 > 보안 > 키)'),
     action: () => {
       const url = bw.apiKeyPage(bf.server.value);
-      return { message: [{ text: openUrl(url) ? `브라우저에서 열었음: ${url}` : `브라우저에서 열 주소: ${url}` }] };
+      return { message: [{ text: openUrl(url) ? tr('브라우저에서 열었음: {0}', url) : tr('브라우저에서 열 주소: {0}', url) }] };
     },
   });
   const fv = state.folder.values;
@@ -277,7 +279,7 @@ async function syncScreen(req, store, term) {
   const ff = {
     path: new Field({
       key: 'path',
-      label: '폴더',
+      label: tr('폴더'),
       value: fv.path,
       onLeave: (x) => {
         if (x.value === judged) {
@@ -290,9 +292,9 @@ async function syncScreen(req, store, term) {
         }
       },
     }),
-    name: new Field({ key: 'name', label: '기기 이름', value: fv.name }),
-    pass: new Field({ key: 'pass', label: '동기화 암호', secret: true, placeholder: state.folder.keyed ? '비워 두면 저장된 값 사용' : '' }),
-    confirm: new Field({ key: 'confirm', label: '암호 확인', secret: true, show: () => state.folder.confirm }),
+    name: new Field({ key: 'name', label: tr('기기 이름'), value: fv.name }),
+    pass: new Field({ key: 'pass', label: tr('동기화 암호'), secret: true, placeholder: state.folder.keyed ? tr('비워 두면 저장된 값 사용') : '' }),
+    confirm: new Field({ key: 'confirm', label: tr('암호 확인'), secret: true, show: () => state.folder.confirm }),
   };
 
   const save = async () => {
@@ -315,24 +317,24 @@ async function syncScreen(req, store, term) {
       } else if (field === 'confirm') {
         ff.confirm.value = '';
       }
-      return { message: [{ text: e.message, style: 'err' }], error: field, focus: field || (tab === 'bitwarden' ? 'pw' : undefined) };
+      return { message: [{ text: tr(e.message), style: 'err' }], error: field, focus: field || (tab === 'bitwarden' ? 'pw' : undefined) };
     }
   };
 
   let start = 'tab';
   for (;;) {
     const r = await runForm({
-      title: 'agent-keyring  키링 동기화',
+      title: `agent-keyring  ${tr('키링 동기화')}`,
       items: [tabs],
       groups: [[apiKeyLink, bf.server, bf.id, bf.secret, bf.pw], [ff.path, ff.name, ff.pass, ff.confirm]],
       start,
       status: () => state[tabName()].status,
-      help: 'Tab 다음 칸  ←/→ 탭  Ctrl+S 저장  Esc 닫기',
+      help: tr('Tab 다음 칸  ←/→ 탭  Ctrl+S 저장  Esc 닫기'),
       buttons: [
-        { key: 'save', label: '저장', action: save },
-        { key: 'close', label: '닫기', action: () => ({ done: { status: 'cancel' } }) },
+        { key: 'save', label: tr('저장'), action: save },
+        { key: 'close', label: tr('닫기'), action: () => ({ done: { status: 'cancel' } }) },
         // 지금 탭의 연결을 끊는다(확인 화면을 한 번 더 띄움). 연결된 탭에만
-        { key: 'off', label: '해지', show: () => state[tabName()].connected, action: () => ({ done: { status: 'disconnect', tab: tabName() } }) },
+        { key: 'off', label: tr('해지'), show: () => state[tabName()].connected, action: () => ({ done: { status: 'disconnect', tab: tabName() } }) },
       ],
     }, term);
     if (!r || r.status === 'cancel') {
@@ -363,13 +365,13 @@ async function foldersScreen(req, store, term) {
   }
   const checks = choices.names.map((n, i) => new Check({ key: `f${i}`, label: n, value: choices.selected.includes(n) }));
   const result = await runForm({
-    title: 'agent-keyring  동기화할 Bitwarden 폴더',
+    title: `agent-keyring  ${tr('동기화할 Bitwarden 폴더')}`,
     items: checks,
-    info: [{ text: `${choices.primary} 폴더는 늘 포함하고 키링으로 저장 · 변경 · 삭제합니다. 다른 폴더는 읽기와 with 에만 쓰고, 이름은 대문자와 _ 로 바꾸며(github.com -> GITHUB_COM) 겹치면 _2, _3 을 붙입니다`, style: 'dim' }],
-    help: 'Space 선택  Tab 다음  Enter 저장  Esc 취소',
+    info: [{ text: tr('{0} 폴더는 늘 포함하고 키링으로 저장 · 변경 · 삭제합니다. 다른 폴더는 읽기와 with 에만 쓰고, 이름은 대문자와 _ 로 바꾸며(github.com -> GITHUB_COM) 겹치면 _2, _3 을 붙입니다', choices.primary), style: 'dim' }],
+    help: tr('Space 선택  Tab 다음  Enter 저장  Esc 취소'),
     buttons: [
-      { label: '저장', action: () => ({ done: { status: 'saved', message: bw.applyFolders(choices, choices.names.filter((n, i) => checks[i].value)) } }) },
-      { label: '취소', action: () => ({ done: { status: 'cancel' } }) },
+      { label: tr('저장'), action: () => ({ done: { status: 'saved', message: bw.applyFolders(choices, choices.names.filter((n, i) => checks[i].value)) } }) },
+      { label: tr('취소'), action: () => ({ done: { status: 'cancel' } }) },
     ],
   }, term);
   return result || { status: 'cancel' };

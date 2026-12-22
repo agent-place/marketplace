@@ -65,7 +65,7 @@ function exec(args) {
 }
 
 /**
- * 메모의 "만료: YYYY-MM-DD" 가 지났거나 7일 안에 오는 항목의 알림 줄. windows/kc.ps1 의 Get-KsExpiryNotes 와 같은 규칙
+ * 메모의 "만료: YYYY-MM-DD"(영문 메모는 "Expires: YYYY-MM-DD") 가 지났거나 7일 안에 오는 항목의 알림 줄. windows/kc.ps1 의 Get-KsExpiryNotes 와 같은 규칙
  * @param {{name: string, memo: string}[]} items
  * @param {Date} today 시험용. 없으면 오늘
  * @return {string[]}
@@ -75,7 +75,7 @@ function expiryNotes(items, today) {
   const base = Date.UTC(t.getFullYear(), t.getMonth(), t.getDate());
   const out = [];
   items.slice().sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0)).forEach((it) => {
-    const m = /만료\s*[:：]?\s*(\d{4})-(\d{2})-(\d{2})/.exec(it.memo || '');
+    const m = /(?:만료|[Ee]xpires?)\s*[:：]?\s*(\d{4})-(\d{2})-(\d{2})/.exec(it.memo || '');
     if (!m) {
       return;
     }

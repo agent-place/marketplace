@@ -29,7 +29,7 @@ if ($existing) {
 # 입력창을 띄우고 결과를 돌려줌. Result 는 OK(저장) · Cancel(취소) · Retry(셋업 버튼)
 function Show-SaveForm([string]$Title, [string]$User, [string]$Site, [string]$Memo) {
     $form = New-Object System.Windows.Forms.Form
-    $form.Text = '키링에 저장'
+    $form.Text = Get-KsText '키링에 저장'
     $form.StartPosition = 'CenterScreen'
     $form.FormBorderStyle = 'FixedDialog'
     $form.MaximizeBox = $false
@@ -63,18 +63,20 @@ function Show-SaveForm([string]$Title, [string]$User, [string]$Site, [string]$Me
     $setup.Anchor = 'Right'
     $setup.DialogResult = 'Retry'
     $tip = New-Object System.Windows.Forms.ToolTip
-    $tip.SetToolTip($setup, '동기화 설정')
+    $tip.SetToolTip($setup, (Get-KsText '동기화 설정'))
     $header.Controls.Add($hint, 0, 0)
     $header.Controls.Add($setup, 1, 0)
     $layout.Controls.Add($header, 0, 0)
     $layout.SetColumnSpan($header, 2)
 
+    # 칸의 키는 한글 이름 그대로 두고 보이는 이름만 창 언어로
     $fields = [ordered]@{ '제목' = $Title; '사용자 이름' = $User; '암호' = ''; '웹사이트' = $Site; '메모' = $Memo }
+    $names = @{ '제목' = (Get-KsText '제목'); '사용자 이름' = (Get-KsText '사용자 이름'); '암호' = (Get-KsText '암호'); '웹사이트' = (Get-KsText '웹사이트'); '메모' = (Get-KsText '메모') }
     $boxes = @{}
     $row = 1
     foreach ($label in $fields.Keys) {
         $l = New-Object System.Windows.Forms.Label
-        $l.Text = $label
+        $l.Text = $names[$label]
         $l.AutoSize = $true
         $l.Anchor = 'Left'
         $l.Margin = New-Object System.Windows.Forms.Padding(0, 6, 12, 6)
@@ -91,7 +93,7 @@ function Show-SaveForm([string]$Title, [string]$User, [string]$Site, [string]$Me
             $cell.WrapContents = $false
             $cell.Margin = New-Object System.Windows.Forms.Padding(0)
             $cb = New-Object System.Windows.Forms.CheckBox
-            $cb.Text = '보기'
+            $cb.Text = Get-KsText '보기'
             $cb.AutoSize = $true
             $cb.Tag = $t
             $cb.Margin = New-Object System.Windows.Forms.Padding(8, 4, 0, 0)
@@ -120,10 +122,10 @@ function Show-SaveForm([string]$Title, [string]$User, [string]$Site, [string]$Me
     $buttons.AutoSize = $true
     $buttons.Dock = 'Fill'
     $save = New-Object System.Windows.Forms.Button
-    $save.Text = '저장'
+    $save.Text = Get-KsText '저장'
     $save.DialogResult = 'OK'
     $cancel = New-Object System.Windows.Forms.Button
-    $cancel.Text = '취소'
+    $cancel.Text = Get-KsText '취소'
     $cancel.DialogResult = 'Cancel'
     $buttons.Controls.Add($save)
     $buttons.Controls.Add($cancel)
@@ -149,7 +151,7 @@ function Show-SaveForm([string]$Title, [string]$User, [string]$Site, [string]$Me
         if ($h.Warnings.Count) {
             $e.Cancel = $true
             $state.Warned = $true
-            $hint.Text = (@($h.Warnings) + '확인한 뒤 다시 저장을 누름') -join "`n"
+            $hint.Text = (@($h.Warnings) + (Get-KsText '확인한 뒤 다시 저장을 누름')) -join "`n"
             $hint.ForeColor = [System.Drawing.Color]::Firebrick
         }
     })

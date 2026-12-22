@@ -1,0 +1,92 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 548" width="960" height="548" role="img" aria-labelledby="t d" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif">
+  <title id="t">How agent-keyring works</title>
+  <desc id="d">The AI agent picks an item by reading only its name and notes from the OS store. The secret value goes directly from the OS store to the automation command and never appears in the conversation.</desc>
+  <defs>
+    <marker id="a-gray" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 10 5 0 10z" fill="#57606a"/></marker>
+    <marker id="a-blue" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 10 5 0 10z" fill="#0969da"/></marker>
+    <marker id="a-orange" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 10 5 0 10z" fill="#bc4c00"/></marker>
+  </defs>
+
+  <rect x="0.5" y="0.5" width="959" height="547" rx="12" fill="#ffffff" stroke="#d0d7de"/>
+
+  <!-- What stays in the conversation -->
+  <rect x="24" y="24" width="560" height="238" rx="10" fill="#f6f8fa" stroke="#8c959f" stroke-dasharray="6 5"/>
+  <text x="40" y="48" font-size="13" fill="#57606a">Visible in the conversation and logs (no secret values)</text>
+
+  <!-- User -->
+  <rect x="48" y="70" width="210" height="110" rx="8" fill="#ffffff" stroke="#d0d7de"/>
+  <text x="64" y="96" font-size="15" font-weight="700" fill="#1f2328">User</text>
+  <text x="64" y="124" font-size="13" fill="#1f2328">"List my repositories</text>
+  <text x="64" y="144" font-size="13" fill="#1f2328">on GitHub"</text>
+
+  <!-- AI agent -->
+  <rect x="330" y="70" width="230" height="170" rx="8" fill="#ffffff" stroke="#d0d7de"/>
+  <text x="346" y="96" font-size="15" font-weight="700" fill="#1f2328">AI agent</text>
+  <text x="346" y="124" font-size="13" fill="#1f2328">① Pick an item from the list</text>
+  <text x="362" y="144" font-size="12" fill="#57606a">Reads only name, username,</text>
+  <text x="362" y="161" font-size="12" fill="#57606a">website, and notes</text>
+  <text x="346" y="189" font-size="13" fill="#1f2328">② Choose command and fields</text>
+  <text x="362" y="209" font-size="12" fill="#57606a">Never reads the password</text>
+
+  <!-- Automation command -->
+  <rect x="640" y="70" width="296" height="170" rx="8" fill="#fff8f0" stroke="#bc4c00"/>
+  <text x="656" y="96" font-size="15" font-weight="700" fill="#1f2328">One automation command</text>
+  <rect x="656" y="108" width="264" height="30" rx="5" fill="#ffffff" stroke="#e8c9ae"/>
+  <text x="666" y="128" font-size="12" fill="#1f2328" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">with-keyring GITHUB:PW curl …</text>
+  <text x="656" y="164" font-size="13" fill="#1f2328">③ Receives the value in env var GITHUB_PW</text>
+  <text x="656" y="189" font-size="13" fill="#1f2328">④ Env var is gone when the command exits</text>
+
+  <!-- OS store -->
+  <rect x="330" y="340" width="230" height="150" rx="8" fill="#ffffff" stroke="#d0d7de"/>
+  <text x="346" y="366" font-size="15" font-weight="700" fill="#1f2328">OS store</text>
+  <rect x="346" y="378" width="128" height="26" rx="5" fill="#f6f8fa" stroke="#d0d7de"/>
+  <text x="356" y="396" font-size="12" fill="#1f2328" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">keyring/GITHUB</text>
+  <text x="346" y="428" font-size="12" fill="#57606a">macOS Keychain</text>
+  <text x="346" y="446" font-size="12" fill="#57606a">Windows Credential Manager</text>
+  <text x="346" y="464" font-size="12" fill="#57606a">Linux Secret Service</text>
+
+  <!-- Login targets -->
+  <rect x="640" y="340" width="296" height="150" rx="8" fill="#ffffff" stroke="#d0d7de"/>
+  <text x="656" y="366" font-size="15" font-weight="700" fill="#1f2328">Login targets</text>
+  <text x="656" y="396" font-size="13" fill="#1f2328">Terminal: DB access, API calls, git auth</text>
+  <text x="656" y="420" font-size="13" fill="#1f2328">Browser: login form fields</text>
+  <text x="656" y="444" font-size="13" fill="#1f2328">App: login command, login window</text>
+
+  <!-- Bitwarden -->
+  <rect x="48" y="340" width="210" height="150" rx="8" fill="#ffffff" stroke="#8c959f" stroke-dasharray="6 5"/>
+  <text x="64" y="366" font-size="14" font-weight="700" fill="#1f2328">Bitwarden vault (optional)</text>
+  <text x="64" y="396" font-size="13" fill="#1f2328">keyring folder</text>
+  <text x="64" y="420" font-size="12" fill="#57606a">Same items on other PCs</text>
+  <text x="64" y="437" font-size="12" fill="#57606a">and phones</text>
+
+  <!-- Arrow: request -->
+  <line x1="258" y1="125" x2="328" y2="125" stroke="#57606a" stroke-width="1.6" marker-end="url(#a-gray)"/>
+  <text x="293" y="116" font-size="12" fill="#57606a" text-anchor="middle">Request</text>
+
+  <!-- Arrow: run (item name and fields only) -->
+  <line x1="560" y1="110" x2="638" y2="110" stroke="#0969da" stroke-width="1.6" marker-end="url(#a-blue)"/>
+  <text x="599" y="101" font-size="12" fill="#0969da" text-anchor="middle">Run</text>
+
+  <!-- Arrow: list (no passwords) -->
+  <line x1="400" y1="340" x2="400" y2="242" stroke="#0969da" stroke-width="1.6" marker-end="url(#a-blue)"/>
+  <text x="390" y="296" font-size="12" fill="#0969da" text-anchor="end">List (no passwords)</text>
+
+  <!-- Arrow: secret value -->
+  <path d="M560 415 H612 V215 H638" fill="none" stroke="#bc4c00" stroke-width="2.2" marker-end="url(#a-orange)"/>
+  <text x="604" y="300" font-size="12" font-weight="700" fill="#bc4c00" text-anchor="end">Secret value</text>
+  <text x="604" y="317" font-size="12" fill="#bc4c00" text-anchor="end">bypasses the AI</text>
+
+  <!-- Arrow: input -->
+  <line x1="788" y1="240" x2="788" y2="338" stroke="#bc4c00" stroke-width="2.2" marker-end="url(#a-orange)"/>
+  <text x="798" y="294" font-size="12" fill="#bc4c00">Enters or sends the value</text>
+
+  <!-- Arrow: sync -->
+  <line x1="260" y1="415" x2="328" y2="415" stroke="#57606a" stroke-width="1.6" marker-start="url(#a-gray)" marker-end="url(#a-gray)"/>
+  <text x="294" y="406" font-size="12" fill="#57606a" text-anchor="middle">Sync</text>
+
+  <!-- Legend -->
+  <line x1="48" y1="520" x2="78" y2="520" stroke="#0969da" stroke-width="1.6"/>
+  <text x="86" y="524" font-size="12" fill="#57606a">Item information (name, username, website, notes)</text>
+  <line x1="430" y1="520" x2="460" y2="520" stroke="#bc4c00" stroke-width="2.2"/>
+  <text x="468" y="524" font-size="12" fill="#57606a">Secret values (passwords, tokens)</text>
+</svg>

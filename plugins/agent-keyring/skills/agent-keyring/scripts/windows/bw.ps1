@@ -1129,7 +1129,7 @@ function Set-KsBwFolders($Choices, [string[]]$Picked) {
     return "동기화할 폴더: $((@($conf.Folder) + @($Picked)) -join ', ') (항목 ${n}개)$note"
 }
 
-# 폴더 선택 창(Windows Forms CheckedListBox). keyring 폴더는 늘 포함. 결과 한 줄
+# 폴더 선택 창(Windows Forms CheckedListBox). keyring 폴더는 늘 포함. 결과 한 줄(한글 그대로, 창 글만 창 언어)
 function Show-KsBwFolders {
     $ch = Get-KsBwFolderChoices
     if (-not $ch.Names.Count) { return "$($ch.Primary) 폴더 밖의 폴더가 없습니다." }
@@ -1137,29 +1137,33 @@ function Show-KsBwFolders {
     Add-Type -AssemblyName System.Drawing
     [System.Windows.Forms.Application]::EnableVisualStyles()
     $form = New-Object System.Windows.Forms.Form
-    $form.Text = 'agent-keyring - 동기화할 Bitwarden 폴더'
+    $form.Text = Get-KsText 'agent-keyring - 동기화할 Bitwarden 폴더'
     $form.StartPosition = 'CenterScreen'
     $form.FormBorderStyle = 'FixedDialog'
     $form.MaximizeBox = $false
     $form.MinimizeBox = $false
     $form.TopMost = $true
-    $form.ClientSize = New-Object System.Drawing.Size(460, 360)
     $label = New-Object System.Windows.Forms.Label
-    $label.Text = "$($ch.Primary) 폴더는 늘 포함하고 키링으로 저장 · 변경 · 삭제합니다. 다른 폴더는 읽기와 with 에만 쓰고, 이름은 대문자와 _ 로 바꾸며(github.com -> GITHUB_COM) 겹치면 keyring 폴더 · 위쪽 폴더가 우선이고 나머지는 _2, _3 을 붙입니다."
-    $label.SetBounds(12, 10, 436, 64)
+    $label.Text = Get-KsText '{0} 폴더는 늘 포함하고 키링으로 저장 · 변경 · 삭제합니다. 다른 폴더는 읽기와 with 에만 쓰고, 이름은 대문자와 _ 로 바꾸며(github.com -> GITHUB_COM) 겹치면 keyring 폴더 · 위쪽 폴더가 우선이고 나머지는 _2, _3 을 붙입니다.' $ch.Primary
+    # 안내 글 높이는 언어마다 달라 재서 정한다(최소 64)
+    $size = [System.Windows.Forms.TextRenderer]::MeasureText($label.Text, $label.Font, (New-Object System.Drawing.Size(436, 1000)), [System.Windows.Forms.TextFormatFlags]::WordBreak)
+    $lh = [Math]::Max($size.Height + 4, 64)
+    $label.SetBounds(12, 10, 436, $lh)
     $form.Controls.Add($label)
+    $ly = 16 + $lh
+    $form.ClientSize = New-Object System.Drawing.Size(460, ($ly + 280))
     $list = New-Object System.Windows.Forms.CheckedListBox
     $list.CheckOnClick = $true
-    $list.SetBounds(12, 80, 436, 230)
+    $list.SetBounds(12, $ly, 436, 230)
     foreach ($n in $ch.Names) { [void]$list.Items.Add($n, ($ch.Selected -ccontains $n)) }
     $form.Controls.Add($list)
     $ok = New-Object System.Windows.Forms.Button
-    $ok.Text = '저장'
-    $ok.SetBounds(262, 320, 90, 30)
+    $ok.Text = Get-KsText '저장'
+    $ok.SetBounds(262, ($ly + 240), 90, 30)
     $ok.DialogResult = 'OK'
     $cancel = New-Object System.Windows.Forms.Button
-    $cancel.Text = '취소'
-    $cancel.SetBounds(358, 320, 90, 30)
+    $cancel.Text = Get-KsText '취소'
+    $cancel.SetBounds(358, ($ly + 240), 90, 30)
     $cancel.DialogResult = 'Cancel'
     $form.Controls.Add($ok)
     $form.Controls.Add($cancel)
@@ -1178,9 +1182,10 @@ function Show-KsBwFolders {
 # [저장]은 지금 탭만 처리한다(한쪽이 실패했을 때 결과 설명이 복잡해지지 않게 두 탭을 한 번에 저장하지 않음).
 # 값은 이 프로세스 안에서만 쓰고 출력하지 않는다(API 키 · 폴더 키는 자격 증명 관리자, 마스터 암호 · 동기화 암호는 버림)
 
-# 탭별 칸(창의 줄 순서)과 칸 이름
+# 탭별 칸(창의 줄 순서)과 칸 이름(창 언어. 이 파일을 불러올 때 정함)
 $script:KsSetupFields = @{ bitwarden = @('server', 'id', 'secret', 'pw'); folder = @('path', 'name', 'pass', 'confirm') }
-$script:KsSetupLabels = @{ server = '서버 주소'; id = 'client_id'; secret = 'client_secret'; pw = '마스터 암호'; path = '폴더'; name = '기기 이름'; pass = '동기화 암호'; confirm = '암호 확인' }
+$script:KsSetupLabels = @{ server = (Get-KsText '서버 주소'); id = 'client_id'; secret = 'client_secret'; pw = (Get-KsText '마스터 암호')
+    path = (Get-KsText '폴더'); name = (Get-KsText '기기 이름'); pass = (Get-KsText '동기화 암호'); confirm = (Get-KsText '암호 확인') }
 # 가리는 칸(값을 다듬지 않고 '보기' 로 평문 보기 전환)
 $script:KsSetupSecret = @('secret', 'pw', 'pass', 'confirm')
 
@@ -1365,13 +1370,15 @@ function Save-KsSyncBitwarden($State, [scriptblock]$ChooseFolders) {
     return "$res`n$folders"
 }
 
-# 해지 확인 창의 글(창과 시험이 같이 씀). Check = 폴더 탭 체크 상자 제목, CheckDefault = 체크 상자 처음 상태
+# 해지 확인 창의 글(창과 시험이 같이 씀, 창 언어). Check = 폴더 탭 체크 상자 제목, CheckDefault = 체크 상자 처음 상태
 function Get-KsDisconnectPrompt([string]$Tab) {
     if ($Tab -eq 'folder') {
-        return @{ Title = '폴더 동기화 해지'; Text = "폴더 동기화를 해지할까요?`n이 PC 의 폴더 키 · 병합 기준 · 설정의 폴더 경로를 지웁니다. 자격 증명 관리자의 항목과 폴더 안의 다른 기기 파일은 그대로 남습니다."
-            Check = '이 PC 파일도 폴더에서 지우기'; CheckDefault = $false }
+        return @{ Title = (Get-KsText '폴더 동기화 해지')
+            Text = (Get-KsText '폴더 동기화를 해지할까요?') + "`n" + (Get-KsText '이 PC 의 폴더 키 · 병합 기준 · 설정의 폴더 경로를 지웁니다. 자격 증명 관리자의 항목과 폴더 안의 다른 기기 파일은 그대로 남습니다.')
+            Check = (Get-KsText '이 PC 파일도 폴더에서 지우기'); CheckDefault = $false }
     }
-    return @{ Title = 'Bitwarden 연결 해지'; Text = "Bitwarden 연결을 해지할까요?`n이 기기의 API 키 · 사용자 키 · 로컬 사본을 지웁니다. Bitwarden 금고의 항목은 그대로 남습니다.`n해지하면 다시 셋업할 때까지 키링으로 항목을 읽을 수 없습니다." }
+    return @{ Title = (Get-KsText 'Bitwarden 연결 해지')
+        Text = (Get-KsText 'Bitwarden 연결을 해지할까요?') + "`n" + (Get-KsText '이 기기의 API 키 · 사용자 키 · 로컬 사본을 지웁니다. Bitwarden 금고의 항목은 그대로 남습니다.') + "`n" + (Get-KsText '해지하면 다시 셋업할 때까지 키링으로 항목을 읽을 수 없습니다.') }
 }
 
 # 셋업 창의 흐름(macOS bw.js cmdSetup 과 같음). 창 · 확인 창 · 폴더 선택 창은 스크립트 블록으로 받는다(Show-KsSyncSetup 은 Windows Forms, 시험은 가짜).
@@ -1414,22 +1421,23 @@ function Invoke-KsSyncSetup([scriptblock]$Ask, [scriptblock]$ConfirmFolder, [scr
 
 # ── 셋업 창 화면(Windows Forms) ─────────────────────────────
 
-# 칸 한 줄(이름 · 입력 칸, 가리는 칸은 오른쪽 '보기')을 Page 의 Y 위치에 둔다. Ui.Labels · Inputs · Rows 에 넣는다
+# 칸 한 줄(이름 · 입력 칸, 가리는 칸은 오른쪽 '보기')을 Page 의 Y 위치에 둔다. 이름 칸 너비는 Ui.LabelWidth. Ui.Labels · Inputs · Rows 에 넣는다
 function Add-KsSetupRow($Ui, $Page, [string]$Key, [int]$Y, [int]$Width) {
     $l = New-Object System.Windows.Forms.Label
     $l.Text = $script:KsSetupLabels[$Key]
-    $l.SetBounds(8, $Y + 3, 100, 20)
+    $l.SetBounds(8, $Y + 3, $Ui.LabelWidth, 20)
+    $x = 12 + $Ui.LabelWidth
     $t = New-Object System.Windows.Forms.TextBox
-    $t.SetBounds(112, $Y, $Width, 22)
+    $t.SetBounds($x, $Y, $Width, 22)
     $Page.Controls.Add($l)
     $Page.Controls.Add($t)
     $row = @($l, $t)
     if ($script:KsSetupSecret -contains $Key) {
         $t.UseSystemPasswordChar = $true
         $cb = New-Object System.Windows.Forms.CheckBox
-        $cb.Text = '보기'
+        $cb.Text = Get-KsText '보기'
         $cb.Tag = $t
-        $cb.SetBounds(404, $Y, 56, 22)
+        $cb.SetBounds($x + $Width + 6, $Y, 56, 22)
         $cb.Add_CheckedChanged({ param($s, $e) $s.Tag.UseSystemPasswordChar = -not $s.Checked })
         $Page.Controls.Add($cb)
         $row += $cb
@@ -1472,7 +1480,13 @@ function Show-KsSyncSetupForm($State, $Err) {
     [System.Windows.Forms.Application]::EnableVisualStyles()
     $ui = @{ State = $State; Err = $Err; Labels = @{}; Inputs = @{}; Rows = @{}; ConfirmShown = [bool]$State.Folder.Confirm; Tab = $State.Tab }
     $form = New-Object System.Windows.Forms.Form
-    $form.Text = '키링 동기화'
+    $form.Text = Get-KsText '키링 동기화'
+    # 칸 이름 너비: 가장 긴 이름에 맞춘다(최소 100. 영문 "Confirm password" 등이 잘리지 않게, 글꼴은 칸 이름과 같은 창 기본 글꼴).
+    #   늘어난 만큼($wide) 칸 · 버튼을 오른쪽으로 옮기고 창을 넓힌다
+    $lw = 100
+    foreach ($n in @($script:KsSetupLabels.Values)) { $lw = [Math]::Max($lw, [System.Windows.Forms.TextRenderer]::MeasureText([string]$n, $form.Font).Width + 6) }
+    $ui.LabelWidth = $lw
+    $wide = $lw - 100
     $form.StartPosition = 'CenterScreen'
     $form.FormBorderStyle = 'FixedDialog'
     $form.MaximizeBox = $false
@@ -1485,28 +1499,28 @@ function Show-KsSyncSetupForm($State, $Err) {
     $heights = @{}
     foreach ($tab in @('bitwarden', 'folder')) {
         $page = New-Object System.Windows.Forms.TabPage
-        $page.Text = $(if ($tab -eq 'folder') { '폴더' } else { 'Bitwarden' })
+        $page.Text = $(if ($tab -eq 'folder') { Get-KsText '폴더' } else { 'Bitwarden' })
         $page.UseVisualStyleBackColor = $true
         $tabs.TabPages.Add($page)
         $pages[$tab] = $page
         $view = Get-KsSetupView $State $tab $Err $true @{}
         $y = 10
         if ($view.Error) {
-            # 실패 사유: 실패한 탭 위쪽에 빨간 글자
+            # 실패 사유: 실패한 탭 위쪽에 빨간 글자. 다른 코드에서 온 한글 메시지라 보일 때 창 언어로 바꾼다(patterns)
             $note = New-Object System.Windows.Forms.Label
-            $note.Text = $view.Error
+            $note.Text = Get-KsText $view.Error
             $note.ForeColor = [System.Drawing.Color]::Firebrick
             # 긴 사유(경로 · .NET 메시지)는 줄을 바꿔 다 보이게 높이를 잰다(최대 5줄 정도)
-            $size = [System.Windows.Forms.TextRenderer]::MeasureText($view.Error, $note.Font, (New-Object System.Drawing.Size(452, 1000)), [System.Windows.Forms.TextFormatFlags]::WordBreak)
+            $size = [System.Windows.Forms.TextRenderer]::MeasureText($note.Text, $note.Font, (New-Object System.Drawing.Size((452 + $wide), 1000)), [System.Windows.Forms.TextFormatFlags]::WordBreak)
             $h = [Math]::Min([Math]::Max($size.Height + 4, 20), 80)
-            $note.SetBounds(8, $y, 452, $h)
+            $note.SetBounds(8, $y, (452 + $wide), $h)
             $page.Controls.Add($note)
             $y += $h + 6
         }
         if ($tab -eq 'bitwarden') {
             $link = New-Object System.Windows.Forms.LinkLabel
-            $link.Text = 'Bitwarden 웹 금고에서 API 키 보기 (설정 > 보안 > 키)'
-            $link.SetBounds(108, $y, 350, 20)
+            $link.Text = Get-KsText 'Bitwarden 웹 금고에서 API 키 보기 (설정 > 보안 > 키)'
+            $link.SetBounds((8 + $lw), $y, 350, 20)
             $link.Tag = $ui
             $link.Add_LinkClicked({ param($s, $e) try { Start-Process (Get-KsApiKeyPage $s.Tag.Inputs['server'].Text) } catch { } })
             $page.Controls.Add($link)
@@ -1520,8 +1534,8 @@ function Show-KsSyncSetupForm($State, $Err) {
         } else {
             Add-KsSetupRow $ui $page 'path' $y 262
             $pick = New-Object System.Windows.Forms.Button
-            $pick.Text = '선택...'
-            $pick.SetBounds(380, $y - 1, 80, 24)
+            $pick.Text = Get-KsText '선택...'
+            $pick.SetBounds((380 + $wide), ($y - 1), 80, 24)
             $pick.Tag = $ui
             $pick.Add_Click({
                 param($s, $e)
@@ -1535,7 +1549,7 @@ function Show-KsSyncSetupForm($State, $Err) {
                         Set-KsSetupConfirm $u (Test-KsFolderNeedsConfirm $dlg.SelectedPath)
                     }
                 } catch {
-                    [void][System.Windows.Forms.MessageBox]::Show($_.Exception.Message, '키링 동기화')
+                    [void][System.Windows.Forms.MessageBox]::Show((Get-KsText $_.Exception.Message), (Get-KsText '키링 동기화'))
                 } finally {
                     $dlg.Dispose()
                 }
@@ -1549,15 +1563,16 @@ function Show-KsSyncSetupForm($State, $Err) {
                 $y += 30
             }
         }
+        # 상태 줄(Get-KsSyncState 의 한글)도 보일 때 창 언어로(patterns)
         $status = New-Object System.Windows.Forms.Label
-        $status.Text = $view.Status
+        $status.Text = Get-KsText $view.Status
         $status.ForeColor = [System.Drawing.SystemColors]::GrayText
-        $status.SetBounds(8, $y + 6, 452, 20)
+        $status.SetBounds(8, $y + 6, (452 + $wide), 20)
         $page.Controls.Add($status)
         $heights[$tab] = $y + 34
     }
     $pageHeight = [Math]::Max($heights['bitwarden'], $heights['folder'])
-    $tabs.SetBounds(12, 12, 476, $pageHeight + 28)
+    $tabs.SetBounds(12, 12, (476 + $wide), $pageHeight + 28)
     $form.Controls.Add($tabs)
     # 칸 값과 빨간 칸 이름(직전 [저장]이 실패한 칸)
     foreach ($k in @($State.Bitwarden.Values.Keys)) { $ui.Inputs[$k].Text = [string]$State.Bitwarden.Values[$k] }
@@ -1568,15 +1583,15 @@ function Show-KsSyncSetupForm($State, $Err) {
     # 버튼 줄: 해지는 잘못 누르지 않게 저장 버튼과 떨어진 왼쪽
     $by = $tabs.Bottom + 10
     $ok = New-Object System.Windows.Forms.Button
-    $ok.Text = '저장'
-    $ok.SetBounds(398, $by, 90, 30)
+    $ok.Text = Get-KsText '저장'
+    $ok.SetBounds((398 + $wide), $by, 90, 30)
     $ok.DialogResult = 'OK'
     $cancel = New-Object System.Windows.Forms.Button
-    $cancel.Text = '닫기'
-    $cancel.SetBounds(302, $by, 90, 30)
+    $cancel.Text = Get-KsText '닫기'
+    $cancel.SetBounds((302 + $wide), $by, 90, 30)
     $cancel.DialogResult = 'Cancel'
     $off = New-Object System.Windows.Forms.Button
-    $off.Text = '해지'
+    $off.Text = Get-KsText '해지'
     $off.SetBounds(12, $by, 90, 30)
     $off.DialogResult = 'Abort'
     $ui.Off = $off
@@ -1585,7 +1600,7 @@ function Show-KsSyncSetupForm($State, $Err) {
     $form.Controls.Add($off)
     $form.AcceptButton = $ok
     $form.CancelButton = $cancel
-    $form.ClientSize = New-Object System.Drawing.Size(500, ($by + 42))
+    $form.ClientSize = New-Object System.Drawing.Size((500 + $wide), ($by + 42))
     if ($State.Tab -eq 'folder') { $tabs.SelectedIndex = 1 }
     Update-KsSetupTab $ui
     $tabs.Tag = $ui
@@ -1624,11 +1639,11 @@ function Show-KsFolderDisconnectConfirm {
     $by = 52 + $h
     $form.ClientSize = New-Object System.Drawing.Size(420, ($by + 40))
     $ok = New-Object System.Windows.Forms.Button
-    $ok.Text = '해지'
+    $ok.Text = Get-KsText '해지'
     $ok.SetBounds(222, $by, 90, 30)
     $ok.DialogResult = 'OK'
     $cancel = New-Object System.Windows.Forms.Button
-    $cancel.Text = '취소'
+    $cancel.Text = Get-KsText '취소'
     $cancel.SetBounds(318, $by, 90, 30)
     $cancel.DialogResult = 'Cancel'
     $form.Controls.Add($label)

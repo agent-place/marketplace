@@ -16,6 +16,7 @@ const crypto = require('crypto');
 const { confDir, home, readConfig, writeConfig, writeFileAtomic, ensureDir, nowIso, NAME_RE, PREFIX } = require('./common');
 const { openStore, readLocal } = require('./store');
 const { createFolder, FolderError, MIN_PASS } = require('../../folder.js');
+const { tr } = require('./i18n');
 
 const KEY_ITEM = 'KS_FOLDER_KEY';
 const DEFAULT_DIR = '~/agent-keyring';
@@ -514,12 +515,13 @@ function removeOldFile(oldName) {
 
 /**
  * 셋업 화면 폴더 탭의 상태 줄: "MM-DD HH:mm 동기화 / 기기 N대"(마지막 폴더 받기 · 쓰기 시각 = folder/last-in 의 수정 시각, 폴더의 기기 수).
- * 연결되지 않았으면 "연결 안 됨", 폴더 키가 없으면 "연결 안 됨 (폴더 키 없음)", 폴더에 접근할 수 없으면 "... / 폴더에 접근할 수 없음"
+ * 연결되지 않았으면 "연결 안 됨", 폴더 키가 없으면 "연결 안 됨 (폴더 키 없음)", 폴더에 접근할 수 없으면 "... / 폴더에 접근할 수 없음".
+ * 화면에만 보이므로 창 언어(lib/i18n.js tr)로 쓴다
  */
 function statusText(store) {
   const f = readConfig().folder || {};
   if (!f.path) {
-    return '연결 안 됨';
+    return tr('연결 안 됨');
   }
   let st = null;
   try {
@@ -528,16 +530,16 @@ function statusText(store) {
     st = null;
   }
   if (!st) {
-    return '연결 안 됨 (폴더 키 없음)';
+    return tr('연결 안 됨 (폴더 키 없음)');
   }
-  let when = '연결됨';
+  let when = tr('연결됨');
   try {
-    when = `${shortTime(fs.statSync(lastInFile()).mtime)} 동기화`;
+    when = tr('{0} 동기화', shortTime(fs.statSync(lastInFile()).mtime));
   } catch (e) {
     // 아직 동기화하지 않음
   }
   if (!isDir(st.path)) {
-    return `${when} / 폴더에 접근할 수 없음`;
+    return tr('{0} / 폴더에 접근할 수 없음', when);
   }
   const ids = {};
   scan(st.path).forEach((x) => {
@@ -545,7 +547,8 @@ function statusText(store) {
       ids[x.header.device.id] = true;
     }
   });
-  return `${when} / 기기 ${Object.keys(ids).length}대`;
+  const n = Object.keys(ids).length;
+  return n === 1 ? tr('{0} / 기기 1대', when) : tr('{0} / 기기 {1}대', when, n);
 }
 
 // ── 동기화 ─────────────────────────────────────────────────

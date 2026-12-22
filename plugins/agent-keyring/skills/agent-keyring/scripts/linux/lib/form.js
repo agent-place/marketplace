@@ -4,9 +4,11 @@
 // 그리기는 term.js 의 Screen(이중 버퍼)에 맡기고, 키 입력이 여러 개 몰려 와도(붙여 넣기 · 빠른 입력) 한 틱에 한 번만 그린다.
 // 넓은 터미널은 "이름  [값]" 한 줄, 좁은 터미널(휴대폰 Termux 세로 화면 등)은 이름 줄 아래에 값 줄을 둔다.
 // 칸이 화면보다 많으면 지금 칸이 보이게 위아래로 밀어 그린다. 터미널 커서를 입력 위치에 두어 한글 입력기의
-// 조합 중 글자가 그 자리에 보이게 한다
+// 조합 중 글자가 그 자리에 보이게 한다. 이 파일의 문구(기본 도움말 · 작은 창 안내 · 오류 머리말)는 창 언어(lib/i18n.js tr)로.
+// 이름 칸 너비는 지금 언어의 칸 이름 가운데 가장 긴 것으로 잰다(영문 "Confirm password" 등은 한글보다 길다)
 const { graphemes, graphemeWidth, textWidth, fit, wrap } = require('./width');
 const { Terminal, MIN_COLS, MIN_ROWS } = require('./term');
+const { tr } = require('./i18n');
 
 /** 입력 칸. secret 이면 글자마다 * 로 보인다. rows 를 주면 그 줄 수만큼 높이를 두고 글을 줄 바꿔 보인다(값은 한 줄) */
 class Field {
@@ -347,6 +349,24 @@ class Link {
     scr.text(x, y, fit(this.text, w), focused ? 'focus' : 'link', x + w);
     return null;
   }
+
+  /** 글이 값 칸보다 길면(영문 링크 글 · 좁은 터미널) 줄을 바꿔 보인다. 필요한 줄 수(3줄까지) */
+  lines(w) {
+    return Math.max(1, Math.min(3, wrap(this.text, w).length));
+  }
+
+  renderLines(scr, x, y, w, focused) {
+    const n = this.lines(w);
+    if (n === 1) {
+      return this.render(scr, x, y, w, focused);
+    }
+    wrap(this.text, w).slice(0, n).forEach((l, i) => {
+      if (y + i < scr.rows - 1) {
+        scr.text(x, y + i, fit(l, w), focused ? 'focus' : 'link', x + w);
+      }
+    });
+    return null;
+  }
 }
 
 /**
@@ -460,7 +480,7 @@ function runForm(o, term = new Terminal()) {
       const H = scr.rows;
       if (scr.tooSmall) {
         // 너무 작으면 양식 대신 안내만. 키 입력은 그대로 받는다(Esc 취소 등)
-        const lines = wrap(`창이 작음. ${MIN_COLS}x${MIN_ROWS} 이상으로 늘리기 (지금 ${W}x${H}). Esc 취소`, Math.max(1, W - 1));
+        const lines = wrap(tr('창이 작음. {0}x{1} 이상으로 늘리기 (지금 {2}x{3}). Esc 취소', MIN_COLS, MIN_ROWS, W, H), Math.max(1, W - 1));
         lines.slice(0, H).forEach((l, i) => scr.text(0, i, l, i === 0 ? 'warn' : ''));
         scr.setCursor(null);
         scr.flush();
@@ -469,9 +489,9 @@ function runForm(o, term = new Terminal()) {
       // 제목 줄 · 아래 도움말 줄
       scr.fill(0, 0, W, 'title');
       scr.text(1, 0, fit(o.title, W - 2), 'title');
-      let help = o.help || (tabs ? 'Tab 다음 칸  ←/→ 탭  Ctrl+S 저장  Esc 닫기' : 'Tab 다음  Shift+Tab 이전  Enter 확인  Esc 취소');
-      if (tabs && !help.includes('←/→ 탭')) {
-        help += '  ←/→ 탭';
+      let help = o.help || (tabs ? tr('Tab 다음 칸  ←/→ 탭  Ctrl+S 저장  Esc 닫기') : tr('Tab 다음  Shift+Tab 이전  Enter 확인  Esc 취소'));
+      if (tabs && !help.includes(tr('←/→ 탭'))) {
+        help += `  ${tr('←/→ 탭')}`;
       }
       scr.text(1, H - 1, fit(help, W - 3), 'dim');
 
@@ -489,9 +509,11 @@ function runForm(o, term = new Terminal()) {
       form.wide = wide;
       const valX = wide ? 2 + labelW : 4;
       const valW = Math.max(8, W - valX - 2);
+      // 값 칸에 그릴 자리. 링크 글이 값 칸보다 길면(영문 링크 글 등) 넓은 배치에서는 줄 왼쪽부터 한 줄로, 그래도 넘치면 값 칸에서 줄을 바꾼다
+      const span = (it) => (it.type === 'link' && wide && textWidth(it.text) > valW && textWidth(it.text) <= W - 4 ? { x: 2, w: W - 4 } : { x: valX, w: valW });
       const rows = [];
       shown.forEach((it) => {
-        const n = it.lines ? it.lines(valW) : 1;
+        const n = it.lines ? it.lines(span(it).w) : 1;
         if (wide) {
           rows.push({ it, label: true, value: true, n });
           for (let i = 1; i < n; i++) {
@@ -558,7 +580,7 @@ function runForm(o, term = new Terminal()) {
           const cx = r.it.type === 'tabs'
             ? r.it.render(scr, 2, y, W - 4, focused)
             : r.it.renderLines
-              ? r.it.renderLines(scr, valX, y, valW, focused)
+              ? r.it.renderLines(scr, span(r.it).x, y, span(r.it).w, focused)
               : r.it.render(scr, valX, y, valW, focused);
           if (cx !== null) {
             cursor = typeof cx === 'object' ? cx : { x: cx, y };
@@ -633,7 +655,7 @@ function runForm(o, term = new Terminal()) {
           }
         }
       } catch (e) {
-        form.messages[tabKey()] = [{ text: `오류: ${e.message}`, style: 'err' }];
+        form.messages[tabKey()] = [{ text: tr('오류: {0}', tr(e.message)), style: 'err' }];
         form.errors[tabKey()] = '';
       } finally {
         form.busy = false;

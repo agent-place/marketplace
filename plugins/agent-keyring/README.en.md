@@ -1,0 +1,557 @@
+# agent-keyring User Manual
+
+[한국어](README.md) | **English**
+
+agent-keyring is a skill that lets AI agents use the usernames, passwords and tokens needed for login automation without exposing them in the conversation.
+
+agent-keyring supports macOS, Windows and Linux. It applies to:
+
+- Terminal: DB connections, API calls, git authentication
+- Browser: filling the username/password fields on login pages
+- Apps: running an app's login command, filling a login window
+
+## Contents
+
+1. [How It Works](#1-how-it-works)
+2. [Installation](#2-installation)
+3. [Saving Items](#3-saving-items)
+4. [Sync](#4-sync)
+5. [Managing Items](#5-managing-items)
+6. [Using It for Login Automation](#6-using-it-for-login-automation)
+7. [Updates](#7-updates)
+8. [Security and Limitations](#8-security-and-limitations)
+9. [Troubleshooting](#9-troubleshooting)
+10. [Changelog](#10-changelog)
+
+## 1. How It Works
+
+![How agent-keyring works: the AI agent reads only item information, and secret values go directly from the OS store to the automation command](images/how-it-works-en.svg)
+
+The diagram shows how the request "List my repositories on GitHub" is handled. Blue lines are the path of item information (name, username, website, notes); orange lines are the path of secret values.
+
+Secret values go directly from the OS store to the automation command and never pass through the AI agent or the conversation.
+
+- **Storage**: Secret values are stored in `keyring/<NAME>` items in the OS store (macOS Keychain, Windows Credential Manager, Linux Secret Service). Linux systems without Secret Service (headless servers, etc.) use an encrypted file store. Secret values are never written to files or shell configuration
+- **Priority**: The agent's and the tool's default authentication methods (browser password manager autofill, logged-in sessions, SSO, passkeys, `gh auth`, git credentials, SSH keys) are used first. The keyring is used when no default method exists or login fails, or when the user asks to use the keyring
+- **Selection**: The AI picks the item to use by reading only the name, username, website and notes in the list. The AI never reads the password
+- **Lookup**: The AI queries the list once with the target address and words describing the purpose. Items whose host matches are shown first, ranked by address proximity (host, port, path) and word match (BM25). Items with a different host are shown separately as candidates, and the AI does not send their values to the target address without the user's confirmation. Information about items unrelated to the task does not enter the conversation
+- **Delivery**: Secret values are passed as environment variables (`<NAME>_USER`, `<NAME>_PW`, `<NAME>_URL`) to the single command that handles the input only. The environment variables disappear when the command exits
+- **Sync (optional)**: If you connect Bitwarden, the OS store and the Bitwarden vault are kept in sync in both directions, so the same items can be used on several PCs and phones. Internal-network PCs that cannot reach the internet exchange items through encrypted files in a sync folder (section 4)
+
+The AI decides only where to enter a value and which item to use. The AI never types secret values itself or writes them into tool arguments.
+
+Secret values are entered by an automation program (an existing tool or a script written by the AI) that receives them through environment variables. As a result, secret values do not remain in the conversation, logs or screen.
+
+## 2. Installation
+
+Choose the method that matches your agent.
+
+### Claude Code
+
+```
+/plugin marketplace add agent-place/marketplace
+/plugin install agent-keyring@agent-place
+```
+
+### Codex
+
+```
+codex plugin marketplace add agent-place/marketplace
+```
+
+Start Codex and install agent-keyring from the `/plugins` menu.
+
+### Gemini CLI
+
+```
+gemini skills install https://github.com/agent-place/marketplace.git --path plugins/agent-keyring/skills/agent-keyring
+```
+
+### Antigravity
+
+```
+git clone https://github.com/agent-place/marketplace.git
+agy plugin install marketplace/plugins/agent-keyring
+```
+
+### Linux
+
+Install with whichever of the methods above matches your agent. The following tools are also required.
+
+| Tool | Purpose | Install example |
+|---|---|---|
+| node 18 or later | Runs the keyring commands | Debian-based: `apt install nodejs` |
+| secret-tool (optional) | Stores items in Secret Service | `apt install libsecret-tools`. Without it, the encrypted file store is used |
+
+Input windows are shown as terminal screens (TUI). The keyring looks for a place to show them in this order: the terminal running the agent, tmux, a desktop terminal app. If none is available, the agent tells you a command to run in your own terminal.
+
+- If the agent runs inside tmux, input windows appear in the same tmux window
+- Bitwarden sync and folder sync need no additional tools
+- Other features, such as importing from plaintext files and update notices, work the same as on macOS
+
+### Other agents (manual installation)
+
+Copy the repository's `plugins/agent-keyring/skills/agent-keyring` folder into the agent's skill folder (e.g. `~/.claude/skills/`, `~/.agents/skills/`).
+
+For agents that do not support skill folders, add the following sentence to the instruction file (AGENTS.md, etc.).
+
+```
+When login credentials or secret values are needed, read and follow <skill folder>/SKILL.md.
+```
+
+## 3. Saving Items
+
+You do not need to save items in advance. If a task needs a login, the default authentication methods do not log in, and the keyring has no matching item, the agent explains the situation in one line and opens an input window. Once you save in the input window, the agent continues the task.
+
+To save in advance, ask the agent something like "Save my GitHub token to the keyring". In either case the agent does not take the secret value through the conversation; it opens an input window.
+
+| Field | What to enter | Example |
+|---|---|---|
+| Title | `keyring/<NAME>`. `NAME` may contain only uppercase letters, digits and `_` | `keyring/GITHUB` |
+| Username | Login ID or email | `octocat` |
+| Password | Password or token. Input is masked | |
+| Website | The address the value is sent to. The value is sent only to this address | `https://api.github.com` |
+| Notes | What the item is for and any usage restrictions | `GitHub API. Auth: Bearer` |
+
+The Notes field is five lines tall and wraps long text inside the field. The saved value is a single line (line breaks you enter are saved as spaces).
+
+The save window and the setup window are shown in Korean when the system language is Korean, and in English for any other language.
+
+- Language detection: macOS uses the first preferred language in System Settings, Windows uses the display language, and Linux uses the first value set among `LC_ALL`, `LC_MESSAGES` and `LANG`. If the Linux value is empty or `C` or `POSIX`, windows are shown in Korean
+- Language override: Set the environment variable `AGENT_KEYRING_LANG` to `ko` or `en` to use that language instead of the system language
+- Output outside the windows (lists, save results, sync results, error messages, notices such as `[agent-keyring 알림]`) stays in Korean. The agent reads the output and relays it in your language. Where this manual quotes such output, an English gloss follows in parentheses
+
+The input window looks different on each OS but has the same fields. All values in the screenshots below are examples.
+
+**macOS (Windows has the same layout)**
+
+<img src="images/save-macos-en.png" width="452" alt="macOS Save to Keyring window: Title, Username, Password, Website and Notes fields with Cancel and Save buttons">
+
+**Linux (terminal screen)**
+
+<img src="images/save-linux-en.png" width="640" alt="Linux Save to Keyring window: Title, Username, Password, Website and Notes fields shown on a terminal screen">
+
+### 3.1 Importing from plaintext files
+
+Moves secret values stored in plaintext in `.env`, `~/.netrc`, `~/.pgpass`, `~/.aws/credentials` and `~/.git-credentials` into keyring items. Ask the agent something like "Move the .env secrets to the keyring".
+
+- The agent shows a list of values that can be moved (suggested name, username, website, source, value length). Values are not shown
+- You choose which values to move, the item names, whether to delete the originals, and whether to keep a backup
+- A script saves the values from the file directly into the store. Values do not pass through the agent
+- If you delete the originals, the line in `.env` is turned into a comment; in other files only that value is removed
+- The backup file (`<file>.bak-agent-keyring`) keeps the original values. Delete it after checking
+
+## 4. Sync
+
+Sync is optional. Without it, the keyring uses only the PC's OS store.
+
+There are two sync targets. You can connect either one or both.
+
+| Target | For | How items are exchanged |
+|---|---|---|
+| Bitwarden | PCs, phones and browsers with internet access | Kept in sync in both directions with the `keyring` folder of the Bitwarden vault |
+| Sync folder | Internal-network (development network) PCs without internet access | Each device writes an encrypted file (`<device name>.keyring`) to the folder. You carry the files to the other PCs' folders yourself |
+
+An internet-connected PC with both Bitwarden and a sync folder connected bridges the two targets. Values changed on an internal-network PC reach Bitwarden and your phone through that internet-connected PC.
+
+```
+[Phone/browser] -- Bitwarden -- [Internet PC] -- sync folder --(user copies files)-- sync folder -- [Internal-network PC]
+```
+
+Items are always read from and written to the OS store. So you can save, look up and use items offline, and changes are applied at the next sync.
+
+### 4.1 Setup
+
+Ask the agent "Set up the keyring", "Connect Bitwarden" or "Connect folder sync" to open the setup window. You can also open it with the gear button at the top right of the save window.
+
+The setup window has a Bitwarden tab and a Folder tab. On a PC connected only to a sync folder, the Folder tab opens first; otherwise the Bitwarden tab opens first.
+
+- [Save] saves and connects the current tab only
+- [Disconnect] appears only on a connected tab (4.8)
+- Password fields on a connected tab are empty. If you save with them empty, only the other fields are updated
+
+**macOS, Bitwarden tab (Windows has the same layout)**
+
+<img src="images/setup-macos-en.png" width="580" alt="Bitwarden tab of the macOS Keyring Sync window: Bitwarden and Folder tab buttons at the top, the "View API key in the Bitwarden web vault (Settings > Security > Keys)" link, Server URL, client_id, client_secret and Master password fields, last sync time, and Disconnect, Close and Save buttons">
+
+**macOS, Folder tab (Windows has the same layout)**
+
+<img src="images/setup-macos-folder-en.png" width="580" alt="Folder tab of the macOS Keyring Sync window: Bitwarden and Folder tab buttons at the top, Folder field with a Choose... button, Device name, Sync password and Confirm password fields, connection status, and Close and Save buttons">
+
+**Linux, Bitwarden tab (terminal screen)**
+
+<img src="images/setup-linux-en.png" width="640" alt="Bitwarden tab of the Linux Keyring Sync window: Bitwarden and Folder tab header at the top of the terminal screen, the "View API key in the Bitwarden web vault (Settings > Security > Keys)" link, Server URL, client_id, client_secret and Master password fields, and Save, Close and Disconnect buttons">
+
+**Linux, Folder tab (terminal screen)**
+
+<img src="images/setup-linux-folder-en.png" width="640" alt="Folder tab of the Linux Keyring Sync window: Bitwarden and Folder tab header at the top of the terminal screen, Folder, Device name, Sync password and Confirm password fields, connection status, and Save and Close buttons">
+
+On the Linux screen, switch tabs with the left and right arrow keys while the cursor is on the tab header.
+
+Setup works without the official `bw` CLI and without installing Node.js.
+
+When setup is complete, the following values are stored on the PC. The configuration folder is `~/.config/agent-keyring/` on macOS and Linux, and `%APPDATA%\agent-keyring\` on Windows.
+
+| Stored value | Location | Description |
+|---|---|---|
+| Personal API key (client_id, client_secret) | `keyring/KS_BW_API` item in the OS store | Used to log in to Bitwarden |
+| Vault decryption key | `keyring/KS_BW_KEY` item in the OS store | The key unlocked once with the master password. Used to decrypt vault items during sync. The master password itself is not stored |
+| Login token | `keyring/KS_BW_TOKEN` item in the OS store | Reused until it expires |
+| Folder key | `keyring/KS_FOLDER_KEY` item in the OS store | The key that encrypts folder files. The sync password itself is not stored |
+| Server URL, other folders to receive (4.4) | `config.json` in the configuration folder (`bitwarden` section) | |
+| Folder path, device name, device ID | `config.json` in the configuration folder (`folder` section) | The device ID remains after disconnecting (4.8) |
+| Copy of items received from Bitwarden | `bitwarden/vault.json` in the configuration folder | Stored still encrypted. No plaintext values |
+| Last Bitwarden sync record | `bitwarden/base.json` in the configuration folder | Records each item's ID, modification time and value hash. Used at the next sync to tell which side changed. No plaintext values |
+| Original modification time record | `orig.json` in the configuration folder | For each item that sync wrote to the OS store, the OS store modification time and the value's original modification time. Used to resolve conflicts (4.3). No plaintext values |
+| Folder sync records | `folder/` in the configuration folder | `lock.json` (folder key wrapped with the password), `self.keyring` (copy of this PC's file), `base/<device ID>.json` (last merge baseline per device file, value hashes), `last-in` (modification time and size of the folder files last read). No plaintext values |
+
+### 4.2 Running sync
+
+Ask the agent "Sync the keyring". Once sync is connected, later syncs run without being asked.
+
+One sync runs in this order.
+
+1. Folder receive: Applies changes from other devices' files in the sync folder to the OS store
+2. Bitwarden sync: Syncs the OS store and the Bitwarden vault in both directions
+3. Folder write: Writes this PC's file from the state of the OS store
+
+Steps for targets that are not connected are skipped. Because of this order, a change from an internal-network PC reaches Bitwarden in a single sync, and a change from Bitwarden reaches this PC's file.
+
+- **Automatic sync**: After each save, field edit, rename or delete, sync runs to completion and the result is shown
+- **Automatic receive (Bitwarden)**: When the keyring list is queried and the last sync is more than a day old, sync runs first. When the item you are looking for is not found and the last sync is more than an hour old, sync runs and the lookup is repeated
+- **Automatic receive (sync folder)**: When the keyring list is queried and another device's file in the folder is new or changed (modification time, size), sync runs first regardless of the interval. A PC connected only to a sync folder does not sync when there are no new files
+- If the sync triggered by automatic receive does not finish within 15 seconds, the list is shown first and sync finishes in the background
+- **Notices**: If sync fails, the agent tells you at the next list query. Results are recorded in `last-sync.log` in the configuration folder
+- To disable automatic sync and automatic receive, add `"autoSync": false` to `config.json` in the configuration folder (4.1)
+
+On a PC with both Bitwarden and a sync folder connected, the Bitwarden summary line is followed by a `폴더 받기: 받음 N, 지움 N, 충돌 N` line (folder receive: received N, deleted N, conflicts N). On a PC connected only to Bitwarden, the folder line does not appear.
+
+Example output on a PC connected only to a sync folder (actual macOS output):
+
+```
+동기화했습니다: 받음 2, 키체인에서 지움 1, 충돌 1, 실패 0 (항목 2개)
+충돌: DEV_DB 양쪽에서 바뀌어 최근 수정(dev-server-1)을 남겼습니다
+폴더 ~/agent-keyring
+  MacBook-Pro.keyring    12-17 01:06 (이 PC)
+  dev-server-1.keyring   12-17 01:06
+```
+
+In English, the first two lines read "Synced: received 2, deleted from Keychain 1, conflicts 1, failed 0 (2 items)" and "Conflict: DEV_DB changed on both sides; kept the most recent edit (dev-server-1)".
+
+Under the `폴더` (folder) line, the device files in the folder are listed. The time is when each file was written, and the file this PC writes is marked `(이 PC)` (this PC).
+
+To add a new PC, install the skill on it and either set it up with the same Bitwarden account or connect the same sync folder. For a sync folder, follow the connection steps in 4.5. There is no separate PC approval step.
+
+### 4.3 Sync rules
+
+For each sync target (Bitwarden, each device file in the folder), each PC keeps the state at which they were last in sync (the baseline) and reconciles changes made on either side since then. No source has a fixed priority; the side that changed since the baseline wins.
+
+| Situation | Result |
+|---|---|
+| Item added or changed on one side only | Applied to the other side |
+| Item changed differently on both sides | The value with the more recent original modification time is kept (`충돌:` (conflict) line). The losing value remains in Bitwarden's password history and in the folder file's previous-value history (4.7) |
+| Item deleted on one side and unchanged on the other | Deleted on both sides. In Bitwarden it moves to the trash and can be restored within 30 days |
+| Item deleted on one side and changed on the other | The changed value is kept |
+| Several items with the same name in the Bitwarden `keyring` folder | Not synced; you are notified. Keep only one in the Bitwarden app |
+| Item listed in the OS store whose value cannot be read (locked store, access denied, etc.) | Not treated as deleted. It is not received, uploaded or deleted, and is reported on a `실패:` (failed) line. The folder file keeps its previous content |
+| The OS store item list itself cannot be read | The whole sync run is skipped and reported on a `실패:` (failed) line |
+
+- The original modification time is when the value was actually edited. Writing a value to the OS store during sync also changes the OS store's modification time, so values written by sync are compared using the original modification time recorded in `orig.json` in the configuration folder
+- Bitwarden item names use the `keyring/<NAME>` format. Items that do not follow the naming rule are not synced, and their count is reported
+- The keyring handles only the username, password, first URI and notes. TOTP, additional URIs, custom fields and attachments are not synced, and are left intact when the keyring edits an item
+- If verification of the server ciphertext fails, sync stops and the values in the OS store are not changed
+
+### 4.4 Other folders (read-only)
+
+Items in other Bitwarden folders chosen in the folder selection window ("Bitwarden folders to sync") (e.g. a team shared folder `Work`) are only downloaded from Bitwarden to the OS store.
+
+- The item name is made by converting the Bitwarden item name to uppercase and `_` (`github.com` -> `GITHUB_COM`). If it collides with an item in the `keyring` folder, `_2`, `_3` is appended
+- Values edited in the OS store are reverted to the Bitwarden value at the next sync. Make edits in the Bitwarden app
+- If you deselect a folder, its copies are deleted from the OS store
+- Read-only copies are not written to sync folder files. Only items in your personal `keyring` folder are carried to the internal network
+- A name once received as a read-only copy stays excluded from folder files until that item is deleted from the OS store. The exclusion remains even after disconnecting Bitwarden
+- If you rename a copy, the item under the new name becomes a regular item and is sent to the folder file and the Bitwarden `keyring` folder
+- If a received copy stays in the OS store after its folder is deselected or after the sync baseline (`base.json`) is lost, the copy is still not uploaded to your personal `keyring` folder (`읽기 전용 사본이라 Bitwarden keyring 폴더에 올리지 않았습니다:` line, "not uploaded to the Bitwarden keyring folder because it is a read-only copy"). Delete copies you no longer need from the OS store
+
+### 4.5 Connecting folder sync
+
+On the Folder tab of the setup window, fill in the following fields and click [Save].
+
+| Field | What to enter |
+|---|---|
+| Folder | Path of the sync folder. The default is `~/agent-keyring` (Windows: `%USERPROFILE%\agent-keyring`). If the folder does not exist, it is created on save |
+| Device name | Used as this PC's file name (`<device name>.keyring`). Pre-filled with the computer name. Characters other than letters, digits, `.`, `_` and `-` become `_` in the file name |
+| Sync password | At least 12 characters. Used to wrap the folder key |
+| Confirm password | Shown only when the folder has no `.keyring` files. The first PC to connect sets a new sync password |
+
+If the folder contains other devices' files, the sync password is verified against them. If a file with the same name belongs to another device, you are asked to change the device name.
+
+From the second PC on, copy the first PC's file into that PC's sync folder before connecting. If you connect with an empty folder, a new folder key is created even if you enter the same sync password, and the two PCs skip each other's files (`다른 동기화 암호로 만든 파일을 건너뛰었습니다:` line, "skipped a file made with a different sync password"). In that case, disconnect the PC that connected later with "Also delete this PC's file from the folder" selected (4.8), copy the first PC's file, and connect again.
+
+Connecting runs the first sync. The following output is from first connecting an internet-connected PC (`MacBook-Pro`), then connecting an internal-network PC (`dev-server-1`) after copying that file to it (actual macOS output).
+
+```
+폴더 동기화를 연결했습니다: ~/agent-keyring (기기 이름 MacBook-Pro, 새 동기화 암호)
+동기화했습니다: 받음 0, 키체인에서 지움 0, 충돌 0, 실패 0 (항목 2개)
+폴더 ~/agent-keyring
+  MacBook-Pro.keyring   12-17 01:05 (이 PC)
+```
+
+```
+폴더 동기화를 연결했습니다: ~/agent-keyring (기기 이름 dev-server-1, 폴더에 있는 파일의 동기화 암호)
+동기화했습니다: 받음 2, 키체인에서 지움 0, 충돌 0, 실패 0 (항목 2개)
+폴더 ~/agent-keyring
+  MacBook-Pro.keyring    12-17 01:05
+  dev-server-1.keyring   12-17 01:05 (이 PC)
+```
+
+In English: the first line reads "Connected folder sync: ~/agent-keyring (device name MacBook-Pro, new sync password)" and, on the second PC, "(device name dev-server-1, sync password of the files in the folder)". The remaining lines are the sync summary and folder file list described in 4.2.
+
+A connected PC keeps the folder key in the OS store, so everyday syncs do not need the sync password. You enter the sync password only when connecting a new PC.
+
+We recommend keeping the sync password as an item in Bitwarden.
+
+### 4.6 Moving files
+
+The keyring only reads and writes files inside the folder. You carry files between PCs yourself, by USB, a network transfer system, a file sync program and so on.
+
+- Each PC writes only its own file (`<device name>.keyring`). Other devices' files are only read
+- To deliver changes to another PC, copy this PC's file into that PC's sync folder. Overwrite the older file with the same name
+- The receiving PC checks for new or changed files when the keyring list is queried and merges them automatically. You can also merge right away with "Sync the keyring"
+- A file missing from the folder, or a folder that cannot be accessed, is not treated as deletion. Only merging of that file is skipped
+
+Example: using a value saved on an internet-connected PC on an internal-network PC.
+
+1. Save the item on the internet-connected PC. Automatic sync sends it to Bitwarden and updates `MacBook-Pro.keyring`
+2. Copy `MacBook-Pro.keyring` into the internal-network PC's sync folder
+3. When the keyring list is queried on the internal-network PC, it merges first and then shows the list
+
+To bring a value edited on the internal-network PC to your phone, copy `dev-server-1.keyring` into the internet-connected PC's sync folder. The next sync on the internet-connected PC applies the value to both the OS store and Bitwarden.
+
+### 4.7 Folder sync rules
+
+The rules in 4.3 also apply to the sync folder. The following rules apply only to the folder.
+
+| Situation | Result |
+|---|---|
+| Value that lost a conflict | Up to the five most recent are kept in the folder file's per-item previous-value history (password, username). On a PC also connected to Bitwarden, a losing Bitwarden value is also kept in Bitwarden's password history |
+| Deleted item | A deletion record (name, deletion time) is kept in the file. The receiving PC deletes its item if it has not changed since the baseline, and keeps it if it has. Deletion records are removed after 90 days |
+| File older than the last merged file (lower write sequence number) | The whole file is skipped (`오래된 파일을 건너뛰었습니다:` line, "skipped an outdated file") |
+| File whose content is the same as at the last merge | Treated as unchanged |
+| Unreadable file (including a file whose body has the wrong format) | Skipped; the remaining files are merged (`손상된 파일을 건너뛰었습니다:` line, "skipped a corrupted file") |
+| File made with a different sync password | Skipped; the remaining files are merged (`다른 동기화 암호로 만든 파일을 건너뛰었습니다:` line, "skipped a file made with a different sync password"). The device name on this line cannot be verified, so line breaks and control characters are removed and at most 64 characters are shown |
+| Another device's file whose device name differs only in letter case | Treated as the same name, and the connection is refused (so that files do not overwrite each other on case-insensitive USB, macOS and Windows file systems) |
+| File written with this PC's device ID under a different file name | Treated as this PC's file and not merged |
+| Internal items (`KS_`) and items that do not follow the naming rule in another device's file | Not received |
+| Item name in another device's file collides with a read-only copy (4.4) on this PC | The copy is not overwritten (`이름이 겹쳐 받지 않았습니다:` line, "not received because the name collides") |
+
+The following output is from a folder that contains an outdated file, a corrupted file and a file made with a different sync password (actual macOS output).
+
+```
+동기화했습니다: 받음 0, 키체인에서 지움 0, 충돌 0, 실패 0 (항목 3개)
+손상된 파일을 건너뛰었습니다: broken.keyring
+오래된 파일을 건너뛰었습니다: dev-server-1
+다른 동기화 암호로 만든 파일을 건너뛰었습니다: other-pc
+폴더 ~/agent-keyring
+  MacBook-Pro.keyring    12-17 01:05 (이 PC)
+  broken.keyring         12-17 01:05
+  dev-server-1.keyring   12-17 01:05
+  other-pc.keyring       12-17 01:05
+```
+
+Folder files are encrypted with the folder key (AES-256-GCM). The file header keeps, in plaintext, the format version, device ID, device name, write time, sequence number and the folder key wrapped with the sync password. Item names and values are not in the header.
+
+### 4.8 Disconnecting
+
+In the setup window, open the tab of the target to disconnect and click [Disconnect], or ask the agent "Disconnect Bitwarden" or "Disconnect folder sync". Each target is disconnected separately.
+
+**Bitwarden**
+
+- Deletes this PC's internal items (API key, user key, access token), the vault copy, the sync baseline and the Bitwarden section of the configuration
+- Items in the OS store and in the Bitwarden vault are kept
+- To stop the API key from being usable, rotate the API key in the Bitwarden web vault
+
+**Sync folder**
+
+- Deletes this PC's folder key (`keyring/KS_FOLDER_KEY`), the merge baselines and the folder path in the configuration
+- Items in the OS store and files in the folder are kept. If you select "Also delete this PC's file from the folder" in the disconnect confirmation window, only this PC's file is deleted (default: keep)
+- The device ID and device name remain in the configuration. When the same PC reconnects, it uses the same device ID, so an old file left in the folder is recognized as this PC's file
+
+A PC with both targets disconnected uses only the OS store, without sync.
+
+### 4.9 Lost sync password
+
+Changing the sync password is not supported. If you lost the sync password or want to change it, reconnect as follows.
+
+1. Disconnect folder sync on every PC. Items remain in each PC's OS store
+2. Pick an empty folder and connect one PC with a new sync password
+3. Copy that PC's file into the other PCs' sync folders, then connect them with the same sync password. The first merge combines the items of every PC
+
+If files made with the old sync password remain in the folder, the `다른 동기화 암호로 만든 파일을 건너뛰었습니다:` line ("skipped a file made with a different sync password") is shown. Delete those files.
+
+### 4.10 Known limitations and performance
+
+- Bitwarden has no field to carry the original modification time. If there are two or more internet-connected PCs and values received through Bitwarden conflict, their time is taken as the time they were sent to Bitwarden
+- Modification times in macOS Keychain and Windows Credential Manager have one-second resolution. If you edit an item within the same second that sync wrote it, your edit is treated as the value sync wrote
+- Conflicts are resolved by original modification time. If an internal-network PC's clock is far off, a value that was actually edited later can lose. The losing value is kept in the previous-value history
+- Bitwarden accepts only about 3,690 bytes of plaintext in the password field (5,000 characters after encryption). Longer passwords are split: the first 3,000 bytes go into the password field and the rest into hidden custom fields (`keyring-pw-2`, etc.), and this is noted at the end of the Bitwarden notes (up to 60,000 bytes). Other PCs join the parts when receiving. On phones and in the web vault, the full value cannot be copied in one step
+- Usernames are accepted only up to about 690 bytes (1,000 characters after encryption). Items exceeding this, and passwords over 60,000 bytes, are not sent to Bitwarden and stay only in the OS store and the sync folder. The sync output shows a `Bitwarden 한도를 넘어 올리지 않았습니다:` line ("not uploaded because it exceeds Bitwarden's limit"), which is not counted as a failure
+- On Windows, files are written to a temporary file and then swapped in. On some USB and network file systems that do not support the swap, the file is overwritten instead, and in that case the replacement is not atomic
+
+Sync times are as follows (measured on macOS with 24 items against a Vaultwarden test server on the same PC; average of 6 syncs with no changes). Adding a sync folder adds about 0.3 seconds.
+
+Syncing with the official Bitwarden server (`vault.bitwarden.com`) takes longer by the network round-trip time (not measured). The folder step processes only local files, so its added time does not depend on the server.
+
+| Connection | Sync time |
+|---|---|
+| Bitwarden only | about 2.9 s |
+| Bitwarden + sync folder | about 3.2 s |
+| Sync folder only | about 2.8 s |
+
+Sync times on Windows and Linux have not been measured.
+
+### 4.11 Migrating from 2.x sync
+
+Since 3.0.0, the age-encryption-based sync via git, Google Drive and iCloud Drive, PC approval and GitHub login are no longer supported. The sync folder in 3.1.0 uses a different file format from 2.x folder sync and does not read the old file (`secrets.json.age`).
+
+1. Update every PC to 3.0.0 or later. Items in each PC's OS store are kept
+2. On each PC, set up Bitwarden or connect a sync folder, and sync. The first sync combines the PC's items with the items in the sync target
+3. After every PC has synced, delete the old sync repository or folder (`secrets.json.age`, `recipients.txt`). You can also delete the old internal items (`keyring/KS_AGE_KEY`, `KS_GH_TOKEN`, `KS_GIT_TOKEN`)
+
+## 5. Managing Items
+
+All item management is done by asking the agent.
+
+| Example request | Action |
+|---|---|
+| "Show the keyring list" | Shows the name, username, website and notes. Passwords are not shown |
+| "Find github items in the keyring" | Shows, in ranked order, items whose name, username, website or notes contain github or match many of the words |
+| "Rename GITHUB to GITHUB_WORK" | Changes only the name and keeps the other fields |
+| "Edit the GITHUB notes" | Opens the input window again with the same title |
+| "Delete GITHUB" | Shows the item to delete and deletes it after your confirmation. If Bitwarden is connected, the Bitwarden item moves to the trash |
+
+## 6. Using It for Login Automation
+
+Just ask for the task you want done. The agent tries the tool's default authentication method first and switches to the keyring if that does not log in. It tells you in one line when it switches.
+
+When using the keyring, the agent checks the list and the notes to pick an item and passes the item only to the command that needs the value.
+
+| Example request | What the agent does |
+|---|---|
+| "List my repositories on GitHub" | Uses the `gh` login first. If not logged in, passes the `GITHUB` password (token) to a single API call command |
+| "List the tables in the dev DB" | Checks the restriction in the notes (read-only), then passes the item to the DB client command |
+| "Log in to the company portal" | Uses an existing session and autofill from the Bitwarden extension installed in the browser (or the built-in password manager) first. If the automation browser does not sync with your everyday browser, install the Bitwarden extension separately in that profile. If that does not log in, the agent checks that the site matches the address in the Website field, and a browser automation tool or script fills in the username and password fields |
+| "Log in to this app" | Checks that the login window is in front. The app's login command or an input automation script enters the values |
+
+### 6.1 Choosing fields to pass
+
+You can specify which fields are passed to a command. Fields that are not specified (especially the password) are not read from the store.
+
+| Spec | Environment variables passed |
+|---|---|
+| `GITHUB` | `GITHUB_USER`, `GITHUB_PW`, `GITHUB_URL` (default) |
+| `GITHUB:PW` | `GITHUB_PW` |
+| `GITHUB,DB:USER+PW` | `GITHUB_USER`, `GITHUB_PW`, `GITHUB_URL`, `DB_USER`, `DB_PW` |
+
+### 6.2 Running directly in a terminal
+
+Use the same commands when running them yourself in a terminal.
+
+```bash
+# macOS
+<skill folder>/scripts/with-keyring.sh GITHUB:PW sh -c 'curl -s -H "Authorization: Bearer $GITHUB_PW" https://api.github.com/user'
+```
+
+```powershell
+# Windows PowerShell: environment variables exist only inside the block and are restored when the block ends
+. <skill folder>\scripts\windows\kc.ps1
+Invoke-WithKeyring GITHUB:PW { Invoke-RestMethod https://api.github.com/user -Headers @{ Authorization = "Bearer $env:GITHUB_PW" } }
+```
+
+If the item does not exist or the spec is invalid, the script exits with code 44 without running the command.
+
+## 7. Updates
+
+| Installed with | How to update |
+|---|---|
+| Claude Code | When the new-version notice asks whether to update, agree. The agent upgrades with the `claude plugin` command, and the update takes effect after restarting Claude Code. If it cannot upgrade automatically, refresh agent-place under Marketplaces in the `/plugin` menu, then update agent-keyring |
+| Codex | Run `codex plugin marketplace upgrade agent-place`, then update from `/plugins` |
+| Antigravity | Run `git pull` in the cloned repository, then run `agy plugin install` again |
+| Gemini CLI, manual installation | Ask the agent "Update the keyring skill". The previous version is backed up outside the skill folder |
+
+- New versions are checked once a week when the keyring list is queried. If there is something to report, the agent finishes the current task first and then tells you about the changes and any action needed
+- Ask the agent "Check for keyring updates" to check immediately
+- Saved items and settings are kept after updating
+- For the Claude Code plugin, the previous version's folder in the plugin cache is deleted the first time the keyring list is viewed with the new version. If a session using the previous version is still running, that folder is deleted after the session ends
+
+## 8. Security and Limitations
+
+**Security**
+
+- Host restriction (values are sent only to the website's host) and not printing values are instructions in the skill and are not technically enforced. Limiting delivery to a single command and the selected fields reduces the impact
+- The OS store is unlocked when the user logs in. While it is unlocked, programs running with the same user's privileges can read items
+- Values passed to a command can be read by that command and its child processes. Give tokens only the minimum permissions needed
+- Bitwarden sync logs in with a personal API key, so it bypasses Bitwarden's two-step login. The user key that decrypts the vault is kept in the OS store. The OS store of a PC with the keyring installed therefore becomes a means of access to the whole Bitwarden vault
+- If you lose a PC, rotate the API key in the Bitwarden web vault and, if needed, rotate the account encryption key
+- Updates download the latest version from GitHub without signature verification
+- Backup files created when importing from plaintext files keep the original values in plaintext (3.1)
+- Anyone who has both a sync folder file and the sync password can read every item in the file. Use a sync password that you do not use anywhere else, and carry files only through locations that only you can access
+- A PC connected to a sync folder keeps the folder key in the OS store. That PC's OS store therefore becomes a means of access to all folder files
+- The Linux encrypted file store keeps its encryption key file in the same user folder. Programs running with the same user's privileges can read items; only store files copied without the key file are protected
+
+**Limitations**
+
+- Username, Website and Notes cannot contain line breaks
+- Sync works per item. If different fields of the same item are edited on both sides, the whole item from the more recently edited side is kept
+- Conflicts are resolved by original modification time. If a PC's clock is far off, an older value may be kept. Other limits of conflict resolution are described in 4.10
+- Bitwarden sync handles only items in the personal vault. Organization items are not synced
+
+## 9. Troubleshooting
+
+| Symptom | Action |
+|---|---|
+| A command exits with code 44 | The item does not exist, or the name or field spec is wrong. Check the name with "Show the keyring list" |
+| Sync stops with "잠금 해제가 필요합니다" (unlock required) or "사용자 키로 금고를 풀지 못했습니다" (could not unlock the vault with the user key) | Enter the master password again in the setup window. This happens when the account encryption key was rotated |
+| Sync stops with "Bitwarden 로그인에 실패했습니다" (Bitwarden login failed) | The API key changed or was entered incorrectly. Enter the new API key in the setup window |
+| Sync ends with "Bitwarden 서버에 연결하지 못했습니다" (could not connect to the Bitwarden server) (exit code 2) | You are offline. Items can still be used from the OS store, and changes are applied when you sync after reconnecting |
+| Sync output shows "폴더에 접근할 수 없습니다" (cannot access the folder) | The sync folder path does not exist, or the USB drive or similar is not connected. Only folder sync is skipped; Bitwarden sync still runs. Connect the folder and sync again |
+| Sync output shows "다른 동기화 암호로 만든 파일을 건너뛰었습니다" (skipped a file made with a different sync password) | The PC that wrote that file is connected with a different folder key from this PC (it connected with a different sync password, or with the same password but an empty folder). If it is an old file, delete it; otherwise disconnect that PC and reconnect it following the steps in 4.5 |
+| Sync output shows "값을 읽지 못해 동기화하지 않은 항목" (items not synced because their values could not be read) or "항목 목록을 읽지 못해 동기화하지 않았습니다" (not synced because the item list could not be read) | The OS store is locked or items cannot be accessed (locked macOS Keychain, locked Linux Secret Service collection, Windows SSH key logon session where Credential Manager is unavailable, etc.). These items were not treated as deleted. Unlock or allow access, then sync again |
+| Sync output shows "Bitwarden 한도를 넘어 올리지 않았습니다" (not uploaded because it exceeds Bitwarden's limit) | The username exceeds the Bitwarden field limit or the password exceeds 60,000 bytes (4.10). The item exists only in the OS store and the sync folder and does not reach your phone or other internet-connected PCs. Once the value is reduced to within the limit, it is sent at the next sync |
+| Sync output shows "오래된 파일을 건너뛰었습니다" (skipped an outdated file) | A file written before the one already merged was copied. Copy the latest file from that device again |
+| Sync fails with "폴더 키(keyring/KS_FOLDER_KEY)가 없어 폴더와 동기화하지 못했습니다" (could not sync with the folder because the folder key is missing) | The folder key in the OS store was deleted. Reconnect by entering the sync password on the Folder tab of the setup window |
+| Notice "같은 이름이 여럿이라 동기화하지 않은 항목" (items not synced because of duplicate names) | In the `keyring` folder of the Bitwarden app, keep only one item with that name |
+| The list shows "주소가 다른 후보" (candidates with a different address) | No item matches the target address. The agent asks whether to use a candidate item for that address. Save a matching item, or fix the candidate item's website |
+| A keychain permission dialog appears on macOS | Choose "Always Allow" |
+| On Linux, a "직접 실행:" (run directly:) command appears instead of the input window | No terminal was found to show the input window. Run the displayed command in your own terminal, then tell the agent you are done. If the agent runs inside tmux, the input window appears automatically |
+| The keyring input window appears even though the browser password manager has the value | The site address in the password manager differs from the visited address, or autofill failed. Check the address saved in the password manager |
+| The list shows "만료 지남" (expired) or "만료 임박" (expiring soon) | Issue a new value and save it under the same title, or delete the item if you no longer use it |
+| The save window or setup window appears in an unwanted language | The language follows the system language (3). Set the environment variable `AGENT_KEYRING_LANG` to `ko` or `en` and restart the agent |
+| Upgraded from 2.1.x or earlier | Ask the agent "Clean up the keyring shell load lines" (removes old load lines left in shell configuration) and "Migrate old items" (moves items with the old prefix) |
+
+## 10. Changelog
+
+Detailed changes for each version and the actions needed when upgrading are recorded in [CHANGELOG.md](skills/agent-keyring/CHANGELOG.md) (in Korean).
+
+| Version | Main changes |
+|---|---|
+| 3.2.0 | Save window and setup window shown in English depending on the system language (can be set with `AGENT_KEYRING_LANG`). Added the English manual (README.en.md) and updated the manual's screenshots |
+| 3.1.0 | Added the sync folder (for internal-network PCs without internet access; the user carries per-device encrypted files). Setup window changed to Bitwarden and Folder tabs. Conflict resolution now based on original modification time. Long passwords exceeding Bitwarden's field limit are split when stored. Notes field in the save window made five lines tall |
+| 3.0.7 | Removed the guidance text from the Linux setup window and added a link line that opens the API key page. Removed the descriptive text for the save and setup windows from the manual, keeping only the screenshots |
+| 3.0.6 | Removed the guidance text from the Linux save window. Added a how-it-works diagram and screenshots of the save and setup windows to the manual |
+| 3.0.5 | Changed examples in the manual and SKILL.md to generic items (GitHub, a generic API, a dev DB). Behavior unchanged |
+| 3.0.4 | Fixed an issue where editing and saving an existing item did not change the Bitwarden value and the next sync reverted the OS store to the old value (`data` field excluded from edit requests, value verified after upload, unapplied edits uploaded again). Added an eye button to the password field of the macOS save window, unified the save window title as "키링에 저장" (Save to Keyring), removed the title-rule guidance text |
+| 3.0.3 | Browser logins use autofill from the Bitwarden extension installed in the browser first (install it separately in the automation browser's profile). Added usage for script runners that do not inherit environment variables. Removed the guidance on keeping focus with MCP browser and screen-control tools while another program types keys. Turned on the "don't ask again on this browser" option on the two-step login screen |
+| 3.0.2 | Fixed Bitwarden setup and sync on Windows failing with "Cannot send a content-body with this verb-type" (an empty body was attached to GET requests). Added a "보기" (Show) checkbox to the password fields of the Windows setup and save windows |
+| 3.0.1 | Renamed the setup window's confirm button from "잠금 해제" (Unlock) to "저장" (Save). Laid out the macOS setup window's buttons in one row (disconnect on the left, cancel and save on the right), removed the guidance text at the top, and show the reason for a connection failure in red at the top of the window |
+| 3.0.0 | Replaced sync with two-way Bitwarden sync (OS store remains the working store; connecting Bitwarden is optional). Removed age, git and folder sync, PC approval and GitHub login. Added Bitwarden v2 encryption, Argon2id, read-only sync of other folders and disconnecting. Reworked list lookup with address proximity and BM25 ranking (`--query`; items with a different host are separate candidates) |
+| 2.4.0 | Unified sync output to the formal polite style (합니다체) and used device names instead of "this PC". Organized pending approvals and approval requests as notices and questions at the end of the output (numbered choice when there are several requests); public keys show only the first 16 characters |
+| 2.3.3 | New-version notice asks "Update now?"; if you agree, the Claude Code plugin is updated with the `claude plugin` command. Quantum-resistant sync keys generated on all OSes (`age-keygen -pq`); old-format (X25519) sync files discarded and recreated |
+| 2.3.2 | Single-pass list lookup (`--any`, `-Any`); no waiting for automatic receive when the item is found; on Windows, lookup and the save window run in one process (`-Save`) |
+| 2.3.1 | Automatic cleanup of previous version folders in the Claude Code plugin cache |
+| 2.3.0 | Linux support (terminal input window, Secret Service or encrypted file store). Importing from plaintext files and update notices available on Linux. Automatic receive on list queries and when an item is not found |
+| 2.2.1 | List filtering (website, service name). Sync result log and notices for failures and pending approvals. Automatic key generation on sync; sync right after saving setup. Waits for automatic sync to complete and shows the result; a PC waiting for approval checks approval immediately |
+| 2.2.0 | Limited value delivery to a single command and the selected fields (dropped bulk registration at shell startup). Reorganized around login automation (terminal, browser, apps). Default authentication methods first, saving from an input window during a task, token recognition, importing from plaintext files, expiry notices. Installation support for Codex, Gemini CLI and Antigravity. New-PC approval. GitHub login and token-input authentication. Quantum-resistant age keys. Automatic installation of age and gh |
+| 2.1.x | Safe sync merging (cloud not yet updated, concurrent writes, conflict copies). Support for all characters in passwords and split storage of long values |
+| 2.0.0 | Renamed from keychain-secrets to agent-keyring. Introduced the `keyring/` item prefix |
+| 1.x | First version. Storage in macOS Keychain and Windows Credential Manager, input window, setup window, sync between PCs, updates |
