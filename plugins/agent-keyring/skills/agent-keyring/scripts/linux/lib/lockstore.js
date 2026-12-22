@@ -545,7 +545,7 @@ function resetLost(inner) {
   }
   const syncLock = path.join(ensureDir(confDir()), 'sync.lock');
   if (!dirLock(syncLock, 0)) {
-    throw new Error('동기화가 진행 중입니다. 동기화가 끝난 뒤 다시 실행하십시오.');
+    throw new Error(`동기화가 진행 중입니다 (${syncLock}). 동기화가 끝난 뒤 다시 실행하십시오. 진행 중인 동기화가 없으면 이 폴더를 지운 뒤 다시 실행하십시오.`);
   }
   try {
     return resetLocked(base);

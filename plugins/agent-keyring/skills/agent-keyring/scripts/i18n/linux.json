@@ -487,8 +487,24 @@
       "Could not remove the lock settings: $1 (run it again)"
     ],
     [
-      "^동기화가 진행 중입니다\\. 동기화가 끝난 뒤 다시 실행하십시오\\.$",
-      "A sync is in progress. Run it again after the sync ends."
+      "^동기화가 진행 중입니다 \\((.*)\\)\\. 동기화가 끝난 뒤 다시 실행하십시오\\. 진행 중인 동기화가 없으면 이 폴더를 지운 뒤 다시 실행하십시오\\.$",
+      "A sync is in progress ($1). Run it again after the sync ends. If no sync is running, delete this folder and run it again."
+    ],
+    [
+      "^이 PC 의 예전 파일 (.*) 은 다른 동기화 암호로 만들어져 항목을 되찾지 못했습니다\\. 그 파일의 동기화 암호로 다시 연결하거나, 그 파일을 폴더 밖으로 옮긴 뒤 다시 동기화하십시오$",
+      "This PC's previous file $1 was made with a different sync password, so its items were not restored. Reconnect with that file's sync password, or move the file out of the folder and sync again"
+    ],
+    [
+      "^경고: 이 PC 의 예전 파일 (.*) 을 읽지 못해 그 파일의 항목은 되찾지 못했습니다$",
+      "Warning: could not read this PC's previous file $1, so its items were not restored"
+    ],
+    [
+      "^PIN 분실 초기화 뒤 이 PC 의 예전 파일에서 받은 항목을 바탕 저장소에 반영하지 못했습니다: (.*)\\. 저장소를 확인한 뒤 다시 동기화하십시오$",
+      "After the lost-PIN reset, the items received from this PC's previous file could not be applied to the base store: $1. Check the store and sync again"
+    ],
+    [
+      "^바탕 저장소에서 값을 읽지 못한 항목이 있어 PIN 분실 초기화 뒤 첫 쓰기를 하지 않았습니다: (.*)\\. 저장소 잠금을 푼 뒤 다시 동기화하십시오$",
+      "The first write after the lost-PIN reset was not done because some values could not be read from the base store: $1. Unlock the store and sync again"
     ],
     [
       "^PIN 분실 초기화 뒤 이 PC 의 예전 파일에서 아직 받지 못해 쓰지 않았습니다\\. 다시 동기화하십시오$",
