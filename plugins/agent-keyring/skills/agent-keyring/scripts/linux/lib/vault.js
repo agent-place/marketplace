@@ -37,10 +37,13 @@ function newMasterKey() {
 
 /** 값을 ks1:base64(nonce 12 | 암호문 | 태그 16) 로 암호화 */
 function seal(mk, name, user, site, pw) {
+  for (const [k, x] of [['name', name], ['user', user], ['site', site], ['pw', pw]]) {
+    if (typeof x !== 'string') throw new TypeError(`seal: ${k} 는 문자열이어야 함`);
+  }
   const nonce = crypto.randomBytes(12);
   const c = crypto.createCipheriv('aes-256-gcm', mk, nonce);
   c.setAAD(aad(name, user, site));
-  const ct = Buffer.concat([c.update(String(pw), 'utf8'), c.final()]);
+  const ct = Buffer.concat([c.update(pw, 'utf8'), c.final()]);
   return SEAL + Buffer.concat([nonce, ct, c.getAuthTag()]).toString('base64');
 }
 
@@ -65,7 +68,11 @@ function open(mk, name, user, site, s) {
  * bitwarden.js 의 argon2Key 와 같은 방식. m 은 KiB
  */
 function argon2(pin, salt, kdf) {
-  const { t, m, p } = kdf;
+  const { t, m, p } = kdf || {};
+  // 순수 JavaScript 구현은 값을 검사하지 않으므로 여기서 확인한다(RFC 9106: m >= 8p)
+  if (![t, m, p].every(Number.isInteger) || t < 1 || p < 1 || m < 8 * p) {
+    throw new RangeError(`KDF 값이 올바르지 않음: ${JSON.stringify(kdf)}`);
+  }
   if (typeof crypto.argon2Sync === 'function') {
     return crypto.argon2Sync('argon2id', { message: pin, nonce: salt, parallelism: p, tagLength: 32, memory: m, passes: t });
   }
@@ -91,8 +98,10 @@ function wrap(mk, pin, hw, kdf) {
 
 /** 감싼 마스터 키를 푼다. PIN 이나 hw 키가 다르면 badpin */
 function unwrap(w, pin, hw, kdf) {
+  // 키 계산 오류(KDF 값 이상, argon2.js 없음)는 PIN 오류가 아니므로 그대로 던진다
+  const key = kek(pin, Buffer.from(w.salt, 'hex'), hw || null, kdf);
   try {
-    const d = crypto.createDecipheriv('aes-256-gcm', kek(pin, Buffer.from(w.salt, 'hex'), hw || null, kdf), Buffer.from(w.iv, 'hex'));
+    const d = crypto.createDecipheriv('aes-256-gcm', key, Buffer.from(w.iv, 'hex'));
     d.setAuthTag(Buffer.from(w.tag, 'hex'));
     return Buffer.concat([d.update(Buffer.from(w.ct, 'hex')), d.final()]);
   } catch (e) {
