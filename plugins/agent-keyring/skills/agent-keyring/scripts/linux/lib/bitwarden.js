@@ -10,6 +10,7 @@ const path = require('path');
 const crypto = require('crypto');
 const { PREFIX, confDir, readConfig, writeConfig, readLedger, writeLedger, writeFileAtomic, ensureDir, nowIso } = require('./common');
 const { readLocal, unreadableLine } = require('./store');
+const vault = require('./vault');
 
 const NAME_RE = /^[A-Z0-9_]+$/;
 const KEY_ITEM = 'KS_BW_KEY';
@@ -715,6 +716,8 @@ async function putCipher(s, method, pathOnly, body) {
  * @return {Promise<boolean>} 고쳤으면 true
  */
 async function putItem(s, name, item) {
+  // 암호화된 값(ks1:)은 서버로 보내지 않는다(암호화하기 전에 확인)
+  vault.assertPlain(name, item.pw);
   const now = new Date().toISOString();
   const old = s.items[name];
   ensureWritable(old, name);
@@ -1107,4 +1110,4 @@ function syncedCount() {
   }
 }
 
-module.exports = { BwError, urls, apiKeyPage, unlock, sync, syncedCount, saveSetup, folderChoices, applyFolders, disconnect, config, loadVault, vaultFile, baseFile, decrypt, stretch, symKey };
+module.exports = { putItem, BwError, urls, apiKeyPage, unlock, sync, syncedCount, saveSetup, folderChoices, applyFolders, disconnect, config, loadVault, vaultFile, baseFile, decrypt, stretch, symKey };

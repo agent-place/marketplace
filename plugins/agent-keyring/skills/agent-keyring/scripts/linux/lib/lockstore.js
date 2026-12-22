@@ -67,6 +67,18 @@ class LockedStore {
     if (inner.file) {
       this.file = inner.file;
     }
+    this.cache = {};
+  }
+
+  /** 동기화용: 모든 ks1: 값을 한 번의 요청으로 풀어 이 프로세스에 둔다. 이어지는 get(이름, true)는 요청 없이 캐시를 쓴다. 잠김 · 변조는 예외 */
+  prefetch() {
+    this.cache = {};
+    const out = this.all();
+    Object.keys(out).forEach((n) => {
+      if (n !== LOCK_ITEM) {
+        this.cache[n] = { user: out[n].user || '', site: out[n].site || '', pw: out[n].pw };
+      }
+    });
   }
 
   list() {
@@ -78,12 +90,19 @@ class LockedStore {
     if (!it || !withPw || name === LOCK_ITEM || !vault.isSealed(it.pw)) {
       return it;
     }
+    const c = this.cache[name];
+    if (c && c.user === (it.user || '') && c.site === (it.site || '')) {
+      // 캐시는 같은 사용자 · 사이트일 때만 쓴다(다른 프로세스가 바꿨다면 다시 묻는다)
+      it.pw = c.pw;
+      return it;
+    }
     it.pw = openValues([Object.assign({}, it, { name })])[0];
     return it;
   }
 
   /** KS_LOCK 이 아니면 값을 항상 암호화한다(ks1: 로 시작하는 실제 암호도 다시 암호화해 읽을 때 원래 값이 나오게) */
   save(name, item) {
+    delete this.cache[name];
     if (name === LOCK_ITEM) {
       return this.inner.save(name, item);
     }
@@ -92,6 +111,7 @@ class LockedStore {
   }
 
   remove(name) {
+    delete this.cache[name];
     return this.inner.remove(name);
   }
 

@@ -17,6 +17,7 @@ const { confDir, home, readConfig, writeConfig, writeFileAtomic, ensureDir, nowI
 const { openStore, readLocal } = require('./store');
 const { createFolder, FolderError, MIN_PASS } = require('../../folder.js');
 const { tr } = require('./i18n');
+const vault = require('./vault');
 
 const KEY_ITEM = 'KS_FOLDER_KEY';
 const DEFAULT_DIR = '~/agent-keyring';
@@ -706,6 +707,11 @@ function syncOut(store, ledger) {
     local, readOnly: readOnlyNames(ledger), origOf: (n) => F.effectiveOrig(local[n], ledger[n]), prev: own.body, hist: HIST, now, unreadable,
   });
   HIST = {};
+  // 쓸 내용(현재 값, 이전 값 기록)에 암호화된 값(ks1:)이 있으면 파일을 쓰지 않는다
+  Object.keys(body.items).forEach((n) => {
+    vault.assertPlain(n, body.items[n].pw);
+    (body.items[n].hist || []).forEach((e) => vault.assertPlain(n, e.pw));
+  });
   Object.keys(ledger).forEach((n) => {
     if (!local[n] && unreadable.indexOf(n) < 0) {
       delete ledger[n];

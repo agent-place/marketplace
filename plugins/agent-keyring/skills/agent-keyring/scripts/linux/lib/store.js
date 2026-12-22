@@ -279,6 +279,10 @@ function readLocal(store) {
   const fake = String(process.env.KS_TEST_UNREADABLE || '').split(',');
   const items = {};
   const unreadable = [];
+  // 잠금 저장소는 ks1: 값을 한 번의 요청으로 모두 푼다(항목마다 상주 프로그램에 묻지 않음). 잠김 · 변조는 그대로 예외
+  if (typeof store.prefetch === 'function') {
+    store.prefetch();
+  }
   store.list().filter((r) => NAME_RE.test(r.name) && !r.name.startsWith('KS_')).forEach((r) => {
     const it = fake.indexOf(r.name) >= 0 ? null : store.get(r.name, true);
     if (it && typeof it.pw === 'string') {
