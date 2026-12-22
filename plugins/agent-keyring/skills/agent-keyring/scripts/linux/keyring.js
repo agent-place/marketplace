@@ -525,7 +525,11 @@ async function autoPull(mode, noWait) {
   // 잠겨 있으면 받지 않는다(받으려면 값을 열어야 함). 잠금을 쓰지 않으면 KS_LOCK 확인만 하고 지나간다
   const L = require('./lib/lockstore');
   if (L.lockState(openStore()) === 'locked') {
-    err('잠겨 있어 동기화를 건너뜀');
+    // 거른 목록은 autoPull 을 두 번 부르므로 한 프로세스에서 한 번만 알린다
+    if (!autoPull.skipNoted) {
+      autoPull.skipNoted = true;
+      err('잠겨 있어 동기화를 건너뜀');
+    }
     return 0;
   }
   const dir = C.ensureDir(C.confDir());
