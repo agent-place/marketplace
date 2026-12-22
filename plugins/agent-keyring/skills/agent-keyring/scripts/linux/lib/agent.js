@@ -2,6 +2,7 @@
 // PIN 잠금 상주 프로그램. 마스터 키(mk)를 메모리에만 두고 유닉스 소켓으로 값 열기 · 봉인을 처리한다.
 // 구성: 서버(`node agent.js --serve`, 표준 입력으로 mk 수신) + start · sockPath · request(호출 쪽 API).
 // 프로토콜: 연결마다 JSON 요청 한 줄 -> JSON 응답 한 줄. 평문은 소켓과 spawnSync 파이프로만 오가며 로그 · 인자에 넣지 않는다
+const crypto = require('crypto');
 const fs = require('fs');
 const net = require('net');
 const path = require('path');
@@ -11,6 +12,8 @@ const vault = require('./vault');
 
 const MAX_REQ = 4 * 1024 * 1024; // 요청 한 줄 상한(바이트)
 const RECENT_MAX = 20;
+const LOCK_STALE_SEC = 10; // 시작 구간 잠금이 이보다 오래되면 죽은 잠금으로 본다
+const LOCK_WAIT_MS = 5000;
 
 function sockPath() {
   return path.join(common.confDir(), 'agent.sock');
@@ -50,21 +53,24 @@ function start(mk, settings) {
     for (let i = 0; i < 40 && request({ op: 'status' }); i++) common.sleep(50);
   }
   common.ensureDir(common.confDir());
+  const nonce = crypto.randomBytes(16).toString('hex');
   const child = spawn(process.execPath, [__filename, '--serve'], {
+    cwd: '/',
     detached: true,
     stdio: ['pipe', 'ignore', 'ignore'],
     env: process.env,
   });
   child.on('error', () => {});
   child.unref();
-  const line = JSON.stringify({ mk: Buffer.from(mk).toString('hex'), idleSec: s.idleSec || 0, maxSec: s.maxSec || 0 }) + '\n';
+  const line = JSON.stringify({ mk: Buffer.from(mk).toString('hex'), idleSec: s.idleSec || 0, maxSec: s.maxSec || 0, nonce }) + '\n';
   child.stdin.on('error', () => {});
   child.stdin.write(line);
   child.stdin.end();
   const until = Date.now() + 3000;
   for (;;) {
     const r = request({ op: 'status' });
-    if (r && r.ok) return;
+    // 방금 띄운 프로그램인지 nonce 로 확인한다(다른 프로그램이 답하면 계속 기다리다 실패)
+    if (r && r.ok && r.nonce === nonce) return;
     if (Date.now() >= until) break;
     common.sleep(50);
   }
@@ -82,14 +88,39 @@ function serve() {
   let lastUsed = 0;
   let server = null;
   let timer = null;
+  let nonce = '';
+  let owned = 0; // listen 에 성공한 소켓 파일의 inode(0 이면 소유 안 함)
+  let holdLock = false;
+  const lockDir = path.join(common.confDir(), 'agent.lock');
   const recent = [];
 
-  function cleanup() {
+  // 모든 종료 경로: mk 를 0 으로 덮고, 시작 잠금을 놓고, 내가 만든 소켓 파일만 지운다
+  function exitClean(code) {
     if (mk) mk.fill(0);
     mk = null;
-    try { fs.unlinkSync(sock); } catch (e) { /* 없음 */ }
+    if (owned) {
+      try { if (fs.statSync(sock).ino === owned) fs.unlinkSync(sock); } catch (e) { /* 없음 */ }
+    }
+    if (holdLock) { common.unlock(lockDir); holdLock = false; }
     try { if (server) server.close(); } catch (e) { /* 무시 */ }
-    process.exit(0);
+    process.exit(code);
+  }
+  function cleanup() { exitClean(0); }
+
+  // 시작 구간(소켓 확인 -> 지움 -> listen)을 프로세스 사이에서 직렬화하는 폴더 잠금. 오래된 잠금은 빼앗는다
+  function takeLock(next, t0 = Date.now()) {
+    try {
+      fs.mkdirSync(lockDir);
+      holdLock = true;
+    } catch (e) {
+      if (e.code !== 'EEXIST') return exitClean(1);
+    }
+    if (holdLock) return next();
+    try {
+      if (Date.now() - fs.statSync(lockDir).mtimeMs > LOCK_STALE_SEC * 1000) common.unlock(lockDir);
+    } catch (e) { /* 그 사이 풀림 */ }
+    if (Date.now() - t0 > LOCK_WAIT_MS) return exitClean(1);
+    setTimeout(() => takeLock(next, t0), 20);
   }
 
   function limit() {
@@ -114,7 +145,7 @@ function serve() {
   function status() {
     return {
       ok: true, unlockedAt, lastUsed, idleSec, maxSec: limit(), expiresAt: deadline(),
-      recent: recent.map((e) => ({ op: e.op, name: e.name, at: e.at })),
+      nonce, recent: recent.map((e) => ({ op: e.op, name: e.name, at: e.at })),
     };
   }
   function note(op, items) {
@@ -165,15 +196,19 @@ function serve() {
 
   function onConn(c) {
     let buf = '';
+    const chunks = [];
+    let size = 0;
     let done = false;
     c.setTimeout(10000, () => c.destroy());
     c.on('error', () => {});
     c.on('data', (d) => {
       if (done) return;
-      buf += d.toString('utf8');
-      if (buf.length > MAX_REQ) { c.destroy(); return; }
+      chunks.push(d);
+      size += d.length;
+      if (size > MAX_REQ) { c.destroy(); return; }
+      if (d.indexOf(10) < 0) return;
+      buf = Buffer.concat(chunks).toString('utf8'); // 청크 경계에서 다바이트 문자가 깨지지 않게 한 번에 해석
       const i = buf.indexOf('\n');
-      if (i < 0) return;
       done = true;
       // 만료됐으면 답하지 않고 정리한다(클라이언트는 연결 끊김으로 잠김 판정)
       if (expired()) { c.destroy(); cleanup(); return; }
@@ -187,10 +222,13 @@ function serve() {
   function listen() {
     common.ensureDir(common.confDir());
     server = net.createServer(onConn);
-    server.on('error', () => cleanup());
+    server.on('error', () => exitClean(1)); // 소유 전이므로 남의 소켓 파일은 지우지 않는다
     process.umask(0o177);
     server.listen(sock, () => {
       try { fs.chmodSync(sock, 0o600); } catch (e) { /* 무시 */ }
+      try { owned = fs.statSync(sock).ino; } catch (e) { return exitClean(1); }
+      common.unlock(lockDir);
+      holdLock = false;
       schedule();
     });
   }
@@ -199,7 +237,7 @@ function serve() {
   function claimSocket(next) {
     if (!fs.existsSync(sock)) return next();
     const probe = net.connect(sock);
-    probe.on('connect', () => { probe.destroy(); process.exit(1); });
+    probe.on('connect', () => { probe.destroy(); exitClean(1); });
     probe.on('error', () => {
       try { fs.unlinkSync(sock); } catch (e) { /* 무시 */ }
       next();
@@ -217,12 +255,13 @@ function serve() {
     let o = null;
     try { o = JSON.parse(inp.split('\n')[0]); } catch (e) { /* 아래 */ }
     inp = '';
-    if (!o || typeof o.mk !== 'string' || !/^[0-9a-f]{64}$/.test(o.mk)) process.exit(2);
+    if (!o || typeof o.mk !== 'string' || !/^[0-9a-f]{64}$/.test(o.mk)) exitClean(2);
     mk = Buffer.from(o.mk, 'hex');
     idleSec = Number(o.idleSec) > 0 ? Number(o.idleSec) : 0;
     maxSec = Number(o.maxSec) > 0 ? Number(o.maxSec) : 0;
     unlockedAt = lastUsed = nowSec();
-    claimSocket(listen);
+    nonce = typeof o.nonce === 'string' ? o.nonce : '';
+    takeLock(() => claimSocket(listen));
   }
   process.stdin.setEncoding('utf8');
   process.stdin.on('data', (d) => {
@@ -230,7 +269,7 @@ function serve() {
     if (inp.includes('\n')) gotInput();
   });
   process.stdin.on('end', gotInput);
-  process.stdin.on('error', () => process.exit(2));
+  process.stdin.on('error', () => exitClean(2));
 }
 
 if (require.main === module && process.argv[2] === '--serve') serve();
