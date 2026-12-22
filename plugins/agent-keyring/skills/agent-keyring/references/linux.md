@@ -58,26 +58,59 @@ When on, item passwords are encrypted (`ks1:`) with a master key created per dev
   - The PIN and times are taken only in that window. Never take them from the conversation, command arguments or environment variables
   - When the lock is not in use: `PIN`, `PIN 확인` (Confirm PIN). When in use: `현재 PIN` (Current PIN, required), `새 PIN` (New PIN), `새 PIN 확인` (Confirm new PIN) (only when changing)
   - Time fields: `마지막 사용 후` (After last use; days, hours, minutes; if all empty, no idle-time lock), `최대 유지` (Unlocked at most; days, hours, minutes; if all empty, 30 days). Each total is 30 days or less. When turning it on, fill at least one time field
-  - `[끄기]` (Turn off): returns all values to plaintext and turns the lock off. Works only while unlocked
+  - `[끄기]` (Turn off): returns all values to plaintext and turns the lock off. Works only while unlocked (while locked, the window shows the locked message and changes nothing)
+  - `[PIN 분실]` (Forgot PIN): shown while the lock is in use (open or locked). Runs the reset in "Lost PIN" below after a confirmation screen
+  - At the bottom of the Lock tab is the line `PIN 을 잃으면 동기화하지 않은 항목은 복구할 수 없습니다.` (if you lose the PIN, items never synced cannot be recovered). On Termux, a line recommending `termux-wake-lock` and battery-optimization exclusion is shown too
 - Commands
 
   | Command | Action |
   |---|---|
-  | `$K unlock` | Opens the PIN screen (same order as the input windows, timeout 300000). If the PIN is correct, it starts the background process and prints `잠금을 해제했습니다` (unlocked). If the lock is not in use, `잠금을 쓰지 않습니다` (lock not in use); if already open, `이미 잠금을 해제했습니다` (already unlocked) (all exit code 0). Cancel 1, no terminal to open 3 (`직접 실행:` command). The PIN is never taken from arguments, environment variables or standard input |
+  | `$K unlock` | Opens the PIN screen (same order as the input windows, timeout 300000). If the PIN is correct, it starts the background process and prints `잠금을 해제했습니다` (unlocked). If sync is connected, one pull starts in the background ("Pull after unlocking" below). If the lock is not in use, `잠금을 쓰지 않습니다` (lock not in use); if already open, `이미 잠금을 해제했습니다` (already unlocked) (all exit code 0). Cancel 1, no terminal to open 3 (`직접 실행:` command). The PIN is never taken from arguments, environment variables or standard input |
   | `$K lock` | Locks now (ends the background process). `잠갔습니다` (locked) or `이미 잠겨 있습니다` (already locked) |
-  | `$K status` | `잠금: 사용 안 함` (lock: not in use), `잠금: 잠김 (keyring.js unlock)` (lock: locked), `잠금: 열림, ... 최대 YYYY-MM-DD HH:MM까지` (lock: open, ... until YYYY-MM-DD HH:MM at most). When open, the 5 most recent requests, and `N시간 뒤 잠김` (locks in N hours) if it locks within 1 day. Whether Android Keystore is used. A warning line if `kernel.yama.ptrace_scope` is 0 |
+  | `$K status` | `잠금: 사용 안 함` (lock: not in use), `잠금: 잠김 (keyring.js unlock)` (lock: locked), `잠금: 열림, ... 최대 YYYY-MM-DD HH:MM까지` (lock: open, ... until YYYY-MM-DD HH:MM at most). When locked, the last exit reason `마지막 잠김: <원인> (YYYY-MM-DD HH:MM)` (last locked: reason (time)). When open, the 5 most recent requests, and `N시간 뒤 잠김` (locks in N hours) if it locks within 1 day. Whether Android Keystore is used. A warning line if `kernel.yama.ptrace_scope` is 0 |
+
+- Reasons on `마지막 잠김:` (last locked)
+
+  | Reason | Meaning |
+  |---|---|
+  | `미사용 시간 초과` (inactivity timeout) | The time after last use passed |
+  | `최대 유지 시간 도달` (maximum unlock time reached) | The maximum unlock time (30 days at most) passed |
+  | `잠금 요청 (lock · 설정 변경)` (lock request (lock, settings change)) | Ended by `$K lock`, a settings change or `[끄기]` on the Lock tab |
+  | `종료 신호 (시스템 종료 · 로그아웃 등)` (termination signal (shutdown, logout, etc.)) | Ended by SIGTERM, SIGHUP or SIGINT |
+  | `상주 프로그램이 강제 종료됨 (...)` (the background process was killed (...)) | Ended without recording a reason (Android cleaning up background processes, device restart, etc.). The time in parentheses is the start time |
+
+  - The record is `agent-exit.json` in the config folder (reason and time, permission 600). It holds no secrets
 
 - While locked
   - `list` and `get NAME user|site|memo` work as usual
-  - Commands that must read or encrypt a value (`with`, `edit`, `rename`, etc.) end with exit code 6 and standard error `키링이 잠겨 있습니다. keyring.js unlock 으로 PIN 을 입력하십시오.` (the keyring is locked; enter the PIN with keyring.js unlock). The save window opens, but shows the same message inside the window on `[저장]` (Save)
-  - `sync` ends with the line `실패: 바탕 저장소 항목 목록을 읽지 못해 동기화하지 않았습니다 (키링이 잠겨 있습니다. ...)` (failed: could not read the backing store item list, not synced) and exit code 1. `delete` deletes, and only the automatic sync that follows leaves the same `실패:` line
+  - Commands that must read or encrypt a value (`with`, `save`, `edit`, `rename`, `sync`, `import apply`) end, when not run in a terminal (AI, cron), with exit code 6 and standard error `키링이 잠겨 있습니다. keyring.js unlock 으로 PIN 을 입력하십시오.` (the keyring is locked; enter the PIN with keyring.js unlock), without a screen
+    - `save` stops before opening the save window, `import apply` before reading the source files (no item is moved)
+  - When the user runs the same command directly in a terminal (standard input and output both terminals), it opens the unlock screen. If the PIN is correct, it runs the same command once more; cancelling the screen ends with exit code 6. The PIN is taken only on this screen
+  - `sync` ends with the line `실패: 키링이 잠겨 있습니다. keyring.js unlock 으로 PIN 을 입력하십시오.` (failed: the keyring is locked; ...) and exit code 6 (with a folder only, Bitwarden only, or both connected). `delete` deletes, and only the automatic sync that follows leaves the same `실패:` line
   - The automatic pull started by a list or by a lookup that found nothing does not run. If sync (Bitwarden, sync folder) is connected and automatic sync is not turned off, one line `잠겨 있어 동기화를 건너뜀` (skipped sync because locked) is left on standard error. Without a sync connection, this line does not appear
-  - Unlocking does not pull again automatically. If there is something to pull, run `$K sync`
+- Pull after unlocking: when the keyring is unlocked with `$K unlock` or the unlock screen above, and sync is connected and automatic sync is not turned off, one pull runs in the background
+  - It runs regardless of the pull interval, does not make the command wait, and opens no window. Standard error gets `== 자동 받기 ==` (automatic pull) and `뒤에서 받고 있습니다 (결과는 다음 목록 때 알립니다).` (pulling in the background; the result is reported on the next list)
+  - An unlock screen opened by `sync` does not start a separate pull, because that `sync` syncs right away
 - Handle exit code 6 by the rule in the "Use" section of SKILL.md (tell the user, open the PIN screen with `$K unlock`, then run the same command once more). The same applies when a `sync` the user asked for ends with the `실패:` line above. For the `실패:` line from automatic sync, reconcile with `$K sync` after unlocking
 - If `N시간 뒤 잠김` appears on the list's standard error, tell the user after finishing the current task (the maximum unlock time is running out and the PIN must be entered again)
   - `list` adds this line when it lists normally while unlocked and less than 1 day of the maximum unlock time remains. It does not appear while locked. `status` also shows this line only while unlocked
 - PIN rules: digits only. 4 or more digits with Android Keystore, otherwise 8 or more. After 10 wrong attempts in a row, a 60-second wait is required, and each further wrong attempt doubles the wait up to 3600 seconds. Wrong current PINs on the Lock tab count too
 - Termux: if the Termux:API app and `pkg install termux-api` are present, the Android Keystore signature is used together with the PIN to protect the master key (PIN of 4 or more digits). If not, the Lock tab shows a line recommending installation, and the PIN must be 8 or more digits. Regular Linux uses only the PIN
 - Jobs without a terminal, such as cron, do not ask for the PIN and end with exit code 6. The background process survives closing the SSH connection. Restarting the device locks the keyring
-- If Android kills background processes (battery optimization, etc.), the background process ends too and the keyring locks. If automation jobs run in Termux, recommend `termux-wake-lock` and excluding Termux from battery optimization (not verified on a real Termux device)
-- If the PIN is forgotten, values saved on this device cannot be decrypted. Items synced through Bitwarden or a sync folder remain in Bitwarden and on other devices
+- If Android kills background processes (battery optimization, etc.), the background process ends too and the keyring locks. If automation jobs run in Termux, recommend `termux-wake-lock` and excluding Termux from battery optimization (not verified on a real Termux device). The Lock tab shows the same advice, and when the keyring locked this way, `마지막 잠김:` in `status` says `상주 프로그램이 강제 종료됨` (the background process was killed)
+- A lock turned on with Android Keystore calls `termux-keystore` directly to unlock, also from a shell reached over SSH (which may lack `TERMUX_VERSION`). Unlocking waits up to 10 seconds for Keystore (the Keystore check on the Lock tab waits 3 seconds)
+- If a real password starts with `ks1:`, saving and using it work, but Bitwarden upload and folder writes treat it as ciphertext and refuse it (`암호화된 값은 보내지 않음: NAME` (encrypted values are not sent)). That item is not synced
+
+### Lost PIN
+If the PIN is forgotten, the encrypted values saved on this device cannot be decrypted. Items synced through Bitwarden or a sync folder remain in Bitwarden and on other devices.
+When the user says they forgot the PIN, open `$K setup` and tell them to choose `[PIN 분실]` (Forgot PIN) on the Lock tab. The user chooses the reset in the window. It cannot be run as a command (the AI does not run it).
+
+- Confirmation screen: states that every encrypted item on this device is deleted, Bitwarden and the folder are disconnected and the lock is turned off, and that items never synced cannot be recovered. The cursor starts on `[취소]` (Cancel)
+- Works without the PIN or Android Keystore (including while locked and when the Keystore key is lost)
+- Order
+  1. Disconnect Bitwarden and the folder (internal items, sync baseline, original modification time record, settings). This PC's file in the folder is not deleted
+  2. Delete encrypted (`ks1:`) items, `KS_BW_*` and `KS_FOLDER_KEY`; once all are deleted, delete `KS_LOCK` and `lock-fails.json`. Unencrypted items remain
+  3. Stop the background process
+- Result lines: `PIN 분실 초기화: 암호화된 항목 N개를 지우고 잠금을 껐습니다 (이름, ...)` (lost-PIN reset: deleted N encrypted items and turned the lock off (names)), `연결 해지: ...` (disconnected: ...), and a reconnect hint. Report them as they are
+- When Bitwarden or the sync folder is then reconnected in setup, the first sync (merge) brings the items back. Because the baseline was removed, items deleted on this device are not deleted on other devices. Turn the lock on again if needed
+

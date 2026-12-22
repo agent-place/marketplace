@@ -12,15 +12,17 @@ The core of this skill is letting the AI fetch usernames and passwords safely du
 Safely means the value goes straight from the store to where it is entered (command, input field) and never stays in the AI's conversation, tool arguments, output or logs.
 
 ## Response language
-Reply to the user in the language of the OS locale. Decide the language once per session, with the same rule as the save window and setup window.
+If the user asks for a reply language in the conversation (e.g. "reply in English"), reply in that language. Otherwise reply in the language of the OS locale.
+Decide the locale-based language once per session, with the same rule as the save window and setup window.
 - Locale value
   - macOS: the first preferred language (first value of `defaults read -g AppleLanguages`)
   - Windows: the display language (PowerShell `(Get-UICulture).Name`)
   - Linux and Termux: the first non-empty value of `LC_ALL`, `LC_MESSAGES`, `LANG`
 - If the environment variable `AGENT_KEYRING_LANG` is `ko` or `en`, use that language (Korean or English) instead of the locale value
 - If the locale value is `ko` (`ko-KR`, `ko_KR.UTF-8`, etc.), empty, `C` or `POSIX`, or starts with `C.` (e.g. `C.UTF-8`), reply in Korean. Otherwise reply in the language of the locale value (e.g. English for `en-US`)
-- By the same rule, the save window and setup window are shown in Korean when the result is Korean, and in English otherwise
+- By the same rule, the save window and setup window are shown in Korean when the result is Korean, and in English otherwise. A reply language asked for in the conversation does not change the window language
 - Script output lines are Korean regardless of locale. Relay them to the user in the reply language. Do not translate or change values, item names or commands
+- "As they are" (and "as is" for output) in this document means keeping the content (item names, usernames, websites, counts, paths, times) without changing or dropping any of it. Word the sentences in the reply language
 - Never print, write to files, log or put in the conversation the value (password), whatever language you reply in
 
 ## Priority (other authentication methods first)
@@ -78,7 +80,7 @@ For the requests and situations below, read the matching document in the skill f
 |---|---|
 | "셋업해줘" (set up), "Bitwarden 연결해줘" (connect Bitwarden), "폴더 동기화 연결해줘" (connect folder sync), "내부망 PC 연결" (connect internal-network PC), "동기화 설정" (sync settings), "동기화할 폴더 바꿔줘" (change folders to sync), sync stopped with `잠금 해제가 필요합니다` (unlock required) or `로그인에 실패했습니다` (login failed) | `references/setup.md` |
 | "동기화해줘" (sync), "Bitwarden 연결 해지해줘" (disconnect Bitwarden), "폴더 동기화 해지해줘" (disconnect folder sync), "동기화 폴더 상태" (sync folder status), lost sync password, output of sync, automatic sync or automatic pull (including folder lines and the device file list), list notice `Bitwarden 과 동기화하지 못했습니다` / `폴더와 동기화하지 못했습니다` (could not sync with Bitwarden / with the folder), migrating from 2.x (age, git) sync | `references/sync.md` |
-| "키링 잠금 켜줘" (turn on keyring lock), "키링 잠가줘" (lock the keyring), "키링 잠금 해제" (unlock the keyring), "잠금 상태" (lock status), a Linux command ended with exit code 6, `잠겨 있어 동기화를 건너뜀` (skipped sync because locked) or `N시간 뒤 잠김` (locks in N hours) on list standard error | "PIN lock" in `references/linux.md` |
+| "키링 잠금 켜줘" (turn on keyring lock), "키링 잠가줘" (lock the keyring), "키링 잠금 해제" (unlock the keyring), "잠금 상태" (lock status), "PIN 을 잊었어" (I forgot the PIN), a Linux command ended with exit code 6, `잠겨 있어 동기화를 건너뜀` (skipped sync because locked) or `N시간 뒤 잠김` (locks in N hours) on list standard error | "PIN lock" in `references/linux.md` |
 | "업데이트 확인해줘" (check for updates), "스킬 업데이트해줘" (update the skill), cleaning up shell load lines, migrating items with old names or prefixes (`aisecrets/`, `env/`) | `references/maintenance.md` |
 | ".env 비밀 값 옮겨줘" (move .env secrets), "평문 비밀 정리해줘" (clean up plaintext secrets), noticing during a task that `.env`, `.netrc`, `.pgpass`, `~/.aws/credentials` or `~/.git-credentials` holds a secret in plaintext | `references/import.md` |
 
@@ -129,9 +131,13 @@ The memo is the field that says how to use the item. Fill it in when saving and 
 - If you stopped because of a constraint in the memo, quote that sentence in your report
 
 **When saving**
-- Build a suggested memo from what the request and conversation tell you. Format: `<용도>. 인증: <방식>. 범위: <권한>. 주의: <제약>. 만료: <YYYY-MM-DD>` (purpose, auth: method, scope: permissions, caution: constraints, expires: date)
-  - Example: `GitHub API. 인증: Bearer. 범위: 저장소 읽기/쓰기. 만료: 2027-11-26` (scope: repository read/write)
-  - Example: `개발 DB (MySQL). 인증: 사용자/암호. 주의: 읽기 전용, SELECT 만` (dev DB; auth: user/password; caution: read-only, SELECT only)
+- Build a suggested memo from what the request and conversation tell you. The format follows the reply language
+  - Korean: `<용도>. 인증: <방식>. 범위: <권한>. 주의: <제약>. 만료: <YYYY-MM-DD>` (purpose, auth: method, scope: permissions, caution: constraints, expires: date)
+    - Example: `GitHub API. 인증: Bearer. 범위: 저장소 읽기/쓰기. 만료: 2027-11-26` (scope: repository read/write)
+    - Example: `개발 DB (MySQL). 인증: 사용자/암호. 주의: 읽기 전용, SELECT 만` (dev DB; auth: user/password; caution: read-only, SELECT only)
+  - Other languages: the same format as the memo field hint of the English save window, `<Purpose>. Auth: <method>. Scope: <permissions>. Expires: <YYYY-MM-DD>`
+    - Example: `GitHub API. Auth: Bearer. Scope: repo read/write. Expires: 2027-11-26`
+  - The expiry notice reads both `만료:` and `Expires:`
 - Leave out what you do not know, and do not put in guessed values. Windows limits the memo to 256 characters
 - If the user says to use the keyring first for that site, add `우선 사용` (use first) at the end of the memo
 
@@ -213,9 +219,11 @@ When the command ends, the variables disappear. If the next command needs them, 
    - Do not include items or fields that are not needed. There is no way to include all items
 3. Run one command in the OS- and tool-specific format below. For a missing item, a name that breaks the rules or an unknown field, the command is not run and it ends with exit code 44.
    If it was because the item is missing, follow "Save on demand" above.
-   Exit code 6 means the keyring is locked with a PIN (Linux, standard error `키링이 잠겨 있습니다. keyring.js unlock 으로 PIN 을 입력하십시오.` (the keyring is locked; enter the PIN with keyring.js unlock). Sync gives a `실패:` line containing the same message and exit code 1).
+   Exit code 6 means the keyring is locked with a PIN (Linux, standard error `키링이 잠겨 있습니다. keyring.js unlock 으로 PIN 을 입력하십시오.` (the keyring is locked; enter the PIN with keyring.js unlock). Sync gives a `실패:` line containing the same message and exit code 6).
+   A command the AI runs is not in a terminal, so it ends with 6 without an unlock screen. `save` and `import apply` also end with 6 before opening the save window or reading the source.
    Tell the user in one line and open the PIN screen with `node $D/linux/keyring.js unlock` (timeout 300000). Once unlocked (exit code 0), run the same command once more.
    If the user cancelled or it gives 6 again, stop and tell the user. If an unlock screen appears that the user did not ask for, tell them to cancel it
+   If the user says they forgot the PIN, open the setup screen (`keyring.js setup`) and point them to [Forgot PIN] on the Lock tab ("PIN lock" in `references/linux.md`). The AI does not reset it
 
 **Format by OS and tool**
 - macOS (Bash tool): wrap with `with-keyring.sh`. Wrap `sh -c '...'` in single quotes so the outer shell does not expand it first

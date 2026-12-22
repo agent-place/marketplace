@@ -104,6 +104,8 @@ Ask the agent "Turn on the keyring lock", or run `keyring.js setup` to open the 
 - Lock not in use: enter PIN and Confirm PIN
 - Lock in use: Current PIN is required. Fill in New PIN and Confirm new PIN only when changing the PIN
 - [Turn off]: stores every value unencrypted again and stops using the lock. It works only while the keyring is unlocked
+- [Forgot PIN]: resets the lock without the PIN when you have forgotten it. Shown while the lock is in use (see "Lost PIN" below)
+- The Lock tab shows "If you lose the PIN, items that were never synced cannot be recovered."
 
 Times are entered in days, hours and minutes fields.
 
@@ -119,7 +121,7 @@ Times are entered in days, hours and minutes fields.
 - 4 or more digits when Android Keystore is available (Termux with Termux:API), otherwise 8 or more
 - After 10 wrong entries in a row, you must wait 60 seconds before trying again. Each further wrong entry doubles the wait, up to 1 hour
 - A wrong Current PIN on the Lock tab of the setup window counts toward the same total
-- If you forget the PIN, values stored on this device cannot be recovered. Items synced through Bitwarden or a sync folder remain in Bitwarden and on other devices
+- If you forget the PIN, values stored on this device cannot be recovered. Items synced through Bitwarden or a sync folder remain in Bitwarden and on other devices. The reset is described in "Lost PIN" below
 
 **Usage**
 
@@ -127,12 +129,14 @@ Times are entered in days, hours and minutes fields.
 |---|---|
 | `keyring.js unlock` | Shows the PIN screen. The PIN is accepted only on this screen, never from command arguments or environment variables |
 | `keyring.js lock` | Locks immediately |
-| `keyring.js status` | Shows the lock state, when it will lock, recent requests, and whether Android Keystore is used |
+| `keyring.js status` | Shows the lock state, when it will lock, recent requests, and whether Android Keystore is used. While locked, it shows why and when the keyring last locked (e.g. "마지막 잠김: 미사용 시간 초과 (2026-12-22 09:30)" (last locked: inactivity timeout)) |
 
 - While locked, commands that need a value print "키링이 잠겨 있습니다. keyring.js unlock 으로 PIN 을 입력하십시오." (the keyring is locked; enter the PIN with keyring.js unlock) and exit with code 6. The agent tells you, shows the PIN screen, and runs the same command once more after the keyring is unlocked
-- Sync while locked prints a "실패:" (failed) line containing the same message and exits with code 1
+- Saving (`save`) exits with code 6 before the save window opens, and importing from plaintext files (`import apply`) before it reads the source files
+- A command you run yourself in a terminal shows the PIN screen when it meets the lock, and runs once more after the keyring is unlocked. Cancelling the screen exits with code 6. Runs without a terminal, such as the agent or cron, never show the screen
+- Sync while locked prints a "실패:" (failed) line containing the same message and exits with code 6 (with Bitwarden, a sync folder, or both connected)
 - While locked, listing does not start the automatic pull. If sync (Bitwarden or a sync folder) is connected and automatic sync is not turned off, it prints "잠겨 있어 동기화를 건너뜀" (skipped sync because locked). Without a sync connection, this message does not appear
-- Unlocking does not pull automatically afterwards; ask for a sync if needed
+- After unlocking (`keyring.js unlock` or the PIN screen above), one pull starts in the background when sync is connected. It runs regardless of the pull interval and the command does not wait for it. The result is reported on the next list
 - While unlocked, when less than 1 day remains until the maximum unlock time, the list output and `status` show "N시간 뒤 잠김" (locks in N hours). It is not shown while locked
 - The unlocked state survives closing the SSH connection. Restarting the device locks the keyring
 - Jobs without a terminal, such as cron jobs, do not ask for the PIN while locked and fail with exit code 6
@@ -142,7 +146,9 @@ Times are entered in days, hours and minutes fields.
 
 - Install the Termux:API app (F-Droid) and run `pkg install termux-api` in Termux to use Android Keystore together with the PIN. Without them, the Lock tab shows an install recommendation and the PIN must have 8 or more digits
 - Android may end background processes, for example through battery optimization. When the resident process ends, the keyring is locked
-- On a device that runs automated jobs, running `termux-wake-lock` and excluding Termux from battery optimization is recommended
+- On a device that runs automated jobs, running `termux-wake-lock` and excluding Termux from battery optimization is recommended. The Lock tab on Termux shows this advice as well
+- When the resident process ends without recording a reason (Android cleaning up background processes, a device restart, etc.), `status` shows "마지막 잠김: 상주 프로그램이 강제 종료됨" (last locked: the resident process was killed)
+- A lock set up with Android Keystore can also be unlocked from a shell reached over SSH. Unlocking waits up to 10 seconds for Keystore to respond
 - Behavior on Termux (Keystore detection, background termination, cron jobs) has not been checked on a real device
 
 **Protection and limits**
@@ -155,7 +161,21 @@ Times are entered in days, hours and minutes fields.
 - If an unlock screen appears that you did not ask for, cancel it without entering the PIN. Other programs can show a screen that looks the same
 - If `kernel.yama.ptrace_scope` is 0, other programs of the same user can read the resident process's memory. `status` shows a warning in that case
 - Encrypted values (`ks1:`) are never sent to Bitwarden or written to the sync folder. Sync exchanges the original values while the keyring is unlocked
+- An item whose real password starts with `ks1:` cannot be told apart from an encrypted value, so it is not sent to Bitwarden or the sync folder ("암호화된 값은 보내지 않음: NAME" (encrypted values are not sent)). Such an item is used on this device only
 - Locks for macOS (Touch ID) and Windows (Windows Hello) are planned for later stages and are not part of this version
+
+**Lost PIN**
+
+If you forget the PIN, reset it with [Forgot PIN] on the Lock tab of the setup window, then get the items back through sync. The reset runs only from the setup window. No command is provided, so the agent cannot run it.
+
+- It runs only after you choose [Reset] on the confirmation screen. The button selected first is [Cancel]
+- It works without the PIN or Android Keystore. It also runs while locked or after the Keystore key is lost
+- Steps
+  1. Disconnects Bitwarden and the sync folder (internal items, sync baseline, original modification time record, settings). This device's file in the folder is not deleted
+  2. Deletes the encrypted items, the Bitwarden and folder sync internal items (`KS_BW_*`, `KS_FOLDER_KEY`), the lock settings (`KS_LOCK`) and the PIN failure record. Unencrypted items remain
+  3. Stops the resident process
+- When you reconnect Bitwarden or the sync folder in the setup window afterwards, the first sync brings the items back. Because the baseline was removed, the items deleted on this device are not deleted on other devices
+- Items never synced through Bitwarden or a sync folder cannot be recovered
 
 ### Other agents (manual installation)
 
@@ -187,7 +207,8 @@ The save window and the setup window are shown in Korean when the system languag
 
 - Language detection: macOS uses the first preferred language in System Settings, Windows uses the display language, and Linux uses the first value set among `LC_ALL`, `LC_MESSAGES` and `LANG`. If the Linux value is empty or `C` or `POSIX`, windows are shown in Korean
 - Language override: Set the environment variable `AGENT_KEYRING_LANG` to `ko` or `en` to use that language instead of the system language
-- Output outside the windows (lists, save results, sync results, error messages, notices such as `[agent-keyring 알림]`) stays in Korean. The agent reads the output and relays it in your language. Where this manual quotes such output, an English gloss follows in parentheses
+- Output outside the windows (lists, save results, sync results, error messages, notices such as `[agent-keyring 알림]`) stays in Korean. The agent reads the output and relays it in the reply language. Where this manual quotes such output, an English gloss follows in parentheses
+- The agent's reply language: a language you ask for in the conversation comes first. Otherwise the agent uses the system language by the same rule as above, or the language set in `AGENT_KEYRING_LANG`. A language asked for in the conversation does not change the window language
 
 The input window looks different on each OS but has the same fields. All values in the screenshots below are examples.
 
@@ -593,6 +614,8 @@ If the item does not exist or the spec is invalid, the script exits with code 44
 | The list shows "주소가 다른 후보" (candidates with a different address) | No item matches the target address. The agent asks whether to use a candidate item for that address. Save a matching item, or fix the candidate item's website |
 | A Linux command exits with code 6 and shows "키링이 잠겨 있습니다" (the keyring is locked) | The keyring is locked by the PIN lock. Enter the PIN with `keyring.js unlock`, then run the command again. For a cron job, connect over SSH or similar and unlock |
 | The unlock screen shows "PIN 을 여러 번 틀려 N초 뒤에 다시 시도할 수 있습니다" (wrong PIN too many times, try again in N seconds) | The PIN was wrong 10 times in a row. Enter it again after the shown time |
+| Forgot the Linux PIN | Reset with [Forgot PIN] on the Lock tab of the setup window, then reconnect Bitwarden or the sync folder ("Lost PIN" under "Linux" in section 2). Items never synced cannot be recovered |
+| The Linux keyring locked earlier than expected | Check the reason on the "마지막 잠김:" (last locked) line of `keyring.js status`. If it says "상주 프로그램이 강제 종료됨" (the resident process was killed), run `termux-wake-lock` on Termux and exclude Termux from battery optimization |
 | A keychain permission dialog appears on macOS | Choose "Always Allow" |
 | On Linux, a "직접 실행:" (run directly:) command appears instead of the input window | No terminal was found to show the input window. Run the displayed command in your own terminal, then tell the agent you are done. If the agent runs inside tmux, the input window appears automatically |
 | The keyring input window appears even though the browser password manager has the value | The site address in the password manager differs from the visited address, or autofill failed. Check the address saved in the password manager |
@@ -606,7 +629,7 @@ Detailed changes for each version and the actions needed when upgrading are reco
 
 | Version | Main changes |
 |---|---|
-| 3.3.0 | Added the Linux PIN lock (optional, off by default): Lock tab in the setup window, `keyring.js unlock`, `lock`, `status`, exit code 6 while locked. On Termux, Android Keystore is used when Termux:API is installed. Skill docs (SKILL.md, references) rewritten in English with the Korean sources (`*.ko.md`) kept alongside; the agent replies in the language of the OS locale |
+| 3.3.0 | Added the Linux PIN lock (optional, off by default): Lock tab in the setup window, `keyring.js unlock`, `lock`, `status`, exit code 6 while locked (sync included), PIN screen and rerun for commands run directly in a terminal, one pull after unlocking, [Forgot PIN] reset on the Lock tab, last lock reason in `status`. On Termux, Android Keystore is used when Termux:API is installed. Skill docs (SKILL.md, references) rewritten in English with the Korean sources (`*.ko.md`) kept alongside; the agent replies in the language asked for in the conversation or the language of the OS locale |
 | 3.2.0 | Save window and setup window shown in English depending on the system language (can be set with `AGENT_KEYRING_LANG`). Added the English manual (README.en.md) and updated the manual's screenshots |
 | 3.1.0 | Added the sync folder (for internal-network PCs without internet access; the user carries per-device encrypted files). Setup window changed to Bitwarden and Folder tabs. Conflict resolution now based on original modification time. Long passwords exceeding Bitwarden's field limit are split when stored. Notes field in the save window made five lines tall |
 | 3.0.7 | Removed the guidance text from the Linux setup window and added a link line that opens the API key page. Removed the descriptive text for the save and setup windows from the manual, keeping only the screenshots |
