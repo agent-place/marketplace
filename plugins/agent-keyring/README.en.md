@@ -89,6 +89,73 @@ Input windows are shown as terminal screens (TUI). The keyring looks for a place
 - Bitwarden sync and folder sync need no additional tools
 - Other features, such as importing from plaintext files and update notices, work the same as on macOS
 
+#### PIN lock (optional)
+
+On Linux (including Termux), stored passwords can be locked with a numeric PIN. The lock is off by default. If you do not set it up, every command works as before.
+
+With the lock on, each item's password is encrypted with a per-device master key. The master key is held in the memory of a resident process only after you enter the PIN. When the configured time has passed, the resident process ends and the keyring is locked again.
+
+Username, Website and Notes are not encrypted, so the list can still be read while the keyring is locked.
+
+**Setup**
+
+Ask the agent "Turn on the keyring lock", or run `keyring.js setup` to open the setup window, then move to the Lock tab (←/→ on the tab row).
+
+- Lock not in use: enter PIN and Confirm PIN
+- Lock in use: Current PIN is required. Fill in New PIN and Confirm new PIN only when changing the PIN
+- [Turn off]: stores every value unencrypted again and stops using the lock. It works only while the keyring is unlocked
+
+Times are entered in days, hours and minutes fields.
+
+| Field | Rule |
+|---|---|
+| After last use | The keyring locks when this much time has passed since the last request. If all fields are empty, it does not lock on inactivity |
+| Unlocked at most | The keyring locks when this much time has passed since unlocking. If all fields are empty, it is 30 days |
+| Limit | Each group totals 30 days at most. When first turning on the lock, at least one time field must be filled in |
+
+**PIN rules**
+
+- The PIN contains digits only
+- 4 or more digits when Android Keystore is available (Termux with Termux:API), otherwise 8 or more
+- After 10 wrong entries in a row, you must wait 60 seconds before trying again. Each further wrong entry doubles the wait, up to 1 hour
+- A wrong Current PIN on the Lock tab of the setup window counts toward the same total
+- If you forget the PIN, values stored on this device cannot be recovered. Items synced through Bitwarden or a sync folder remain in Bitwarden and on other devices
+
+**Usage**
+
+| Command | Action |
+|---|---|
+| `keyring.js unlock` | Shows the PIN screen. The PIN is accepted only on this screen, never from command arguments or environment variables |
+| `keyring.js lock` | Locks immediately |
+| `keyring.js status` | Shows the lock state, when it will lock, recent requests, and whether Android Keystore is used |
+
+- While locked, commands that need a value print "키링이 잠겨 있습니다. keyring.js unlock 으로 PIN 을 입력하십시오." (the keyring is locked; enter the PIN with keyring.js unlock) and exit with code 6. The agent tells you, shows the PIN screen, and runs the same command once more after the keyring is unlocked
+- Sync while locked prints a "실패:" (failed) line containing the same message and exits with code 1
+- While locked, listing does not start the automatic pull and prints "잠겨 있어 동기화를 건너뜀" (skipped sync because locked). Unlocking does not pull automatically afterwards; ask for a sync if needed
+- When less than 1 day remains until the maximum unlock time, the list and `status` show "N시간 뒤 잠김" (locks in N hours)
+- The unlocked state survives closing the SSH connection. Restarting the device locks the keyring
+- Jobs without a terminal, such as cron jobs, do not ask for the PIN while locked and fail with exit code 6
+- If node has no built-in Argon2 (`crypto.argon2Sync`), checking the PIN takes a few seconds (about 3.1 seconds measured with node v24.4 on macOS; not measured on Termux)
+
+**Termux**
+
+- Install the Termux:API app (F-Droid) and run `pkg install termux-api` in Termux to use Android Keystore together with the PIN. Without them, the Lock tab shows an install recommendation and the PIN must have 8 or more digits
+- Android may end background processes, for example through battery optimization. When the resident process ends, the keyring is locked
+- On a device that runs automated jobs, running `termux-wake-lock` and excluding Termux from battery optimization is recommended
+- Behavior on Termux (Keystore detection, background termination, cron jobs) has not been checked on a real device
+
+**Protection and limits**
+
+- While locked, copying the store files, configuration files or backups yields only encrypted values
+- With Android Keystore, a Keystore signature is part of the key material. Files copied off the device are not enough to try PINs (assuming the Keystore key cannot leave the device; not checked on a real device)
+- A program running on the device with the same user's privileges can request the Keystore signature itself and then try PINs. A 4-digit PIN can be exhausted in a short time (estimate). The retry wait applies only to entries made through the keyring
+- Without Keystore, a PIN of 8 or more digits and Argon2id (64 MiB) raise the cost of guessing. The time needed to guess has not been measured
+- While unlocked, programs running with the same user's privileges can request values from the resident process. The lock does not prevent this. Check recent requests with `status`
+- If an unlock screen appears that you did not ask for, cancel it without entering the PIN. Other programs can show a screen that looks the same
+- If `kernel.yama.ptrace_scope` is 0, other programs of the same user can read the resident process's memory. `status` shows a warning in that case
+- Encrypted values (`ks1:`) are never sent to Bitwarden or written to the sync folder. Sync exchanges the original values while the keyring is unlocked
+- Locks for macOS (Touch ID) and Windows (Windows Hello) are planned for later stages and are not part of this version
+
 ### Other agents (manual installation)
 
 Copy the repository's `plugins/agent-keyring/skills/agent-keyring` folder into the agent's skill folder (e.g. `~/.claude/skills/`, `~/.agents/skills/`).
@@ -498,6 +565,7 @@ If the item does not exist or the spec is invalid, the script exits with code 44
 - Anyone who has both a sync folder file and the sync password can read every item in the file. Use a sync password that you do not use anywhere else, and carry files only through locations that only you can access
 - A PC connected to a sync folder keeps the folder key in the OS store. That PC's OS store therefore becomes a means of access to all folder files
 - The Linux encrypted file store keeps its encryption key file in the same user folder. Programs running with the same user's privileges can read items; only store files copied without the key file are protected
+- On Linux, with the PIN lock set up, copying the store together with the key file while locked yields only encrypted values. Its effect and limits are described under the PIN lock in section 2 "Linux"
 
 **Limitations**
 
@@ -522,6 +590,8 @@ If the item does not exist or the spec is invalid, the script exits with code 44
 | Sync fails with "폴더 키(keyring/KS_FOLDER_KEY)가 없어 폴더와 동기화하지 못했습니다" (could not sync with the folder because the folder key is missing) | The folder key in the OS store was deleted. Reconnect by entering the sync password on the Folder tab of the setup window |
 | Notice "같은 이름이 여럿이라 동기화하지 않은 항목" (items not synced because of duplicate names) | In the `keyring` folder of the Bitwarden app, keep only one item with that name |
 | The list shows "주소가 다른 후보" (candidates with a different address) | No item matches the target address. The agent asks whether to use a candidate item for that address. Save a matching item, or fix the candidate item's website |
+| A Linux command exits with code 6 and shows "키링이 잠겨 있습니다" (the keyring is locked) | The keyring is locked by the PIN lock. Enter the PIN with `keyring.js unlock`, then run the command again. For a cron job, connect over SSH or similar and unlock |
+| The unlock screen shows "PIN 을 여러 번 틀려 N초 뒤에 다시 시도할 수 있습니다" (wrong PIN too many times, try again in N seconds) | The PIN was wrong 10 times in a row. Enter it again after the shown time |
 | A keychain permission dialog appears on macOS | Choose "Always Allow" |
 | On Linux, a "직접 실행:" (run directly:) command appears instead of the input window | No terminal was found to show the input window. Run the displayed command in your own terminal, then tell the agent you are done. If the agent runs inside tmux, the input window appears automatically |
 | The keyring input window appears even though the browser password manager has the value | The site address in the password manager differs from the visited address, or autofill failed. Check the address saved in the password manager |
@@ -535,6 +605,7 @@ Detailed changes for each version and the actions needed when upgrading are reco
 
 | Version | Main changes |
 |---|---|
+| 3.3.0 | Added the Linux PIN lock (optional, off by default): Lock tab in the setup window, `keyring.js unlock`, `lock`, `status`, exit code 6 while locked. On Termux, Android Keystore is used when Termux:API is installed |
 | 3.2.0 | Save window and setup window shown in English depending on the system language (can be set with `AGENT_KEYRING_LANG`). Added the English manual (README.en.md) and updated the manual's screenshots |
 | 3.1.0 | Added the sync folder (for internal-network PCs without internet access; the user carries per-device encrypted files). Setup window changed to Bitwarden and Folder tabs. Conflict resolution now based on original modification time. Long passwords exceeding Bitwarden's field limit are split when stored. Notes field in the save window made five lines tall |
 | 3.0.7 | Removed the guidance text from the Linux setup window and added a link line that opens the API key page. Removed the descriptive text for the save and setup windows from the manual, keeping only the screenshots |
