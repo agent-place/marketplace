@@ -495,6 +495,14 @@
       "This PC's previous file $1 was made with a different sync password, so its items were not restored. Reconnect with that file's sync password, or move the file out of the folder and sync again"
     ],
     [
+      "^경고: 합치지 못한 이 PC 의 예전 파일 (.*) 을 덮어쓰기 전에 (.*) 로 복사했습니다$",
+      "Warning: copied this PC's previous file $1, which could not be merged, to $2 before overwriting it"
+    ],
+    [
+      "^이 PC 의 예전 파일 (.*) 을 복사해 두지 못해 덮어쓰지 않았습니다 \\((.*)\\)\\. 그 파일을 확인하거나 폴더 밖으로 옮긴 뒤 다시 동기화하십시오$",
+      "Did not overwrite this PC's previous file $1 because it could not be copied first ($2). Check the file, or move it out of the folder, and sync again"
+    ],
+    [
       "^경고: 이 PC 의 예전 파일 (.*) 을 읽지 못해 그 파일의 항목은 되찾지 못했습니다$",
       "Warning: could not read this PC's previous file $1, so its items were not restored"
     ],

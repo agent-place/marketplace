@@ -8,7 +8,9 @@
 //   PIN 분실 초기화(lockstore.resetLost)는 folder.resetAt 을 남기고 self.keyring 을 지운다(markReset). 표시가 있는 동안 syncIn 은 폴더의
 //   이 PC 예전 파일을 다른 기기 파일처럼(기준 없이) 합쳐 항목을 되찾고, syncOut 은 그 파일을 이전 기록으로 쓰지 않는다(삭제 기록을 만들지 않음).
 //   그 동기화의 syncIn 이 끝났을 때만 syncOut 이 쓰고 표시를 지운다. 예전 파일이 손상돼 풀 수 없으면 되찾을 것이 없으므로 경고 줄을 내고 쓴다.
-//   다른 동기화 암호로 만든 예전 파일 · 값을 읽지 못한 항목 · 저장소에 쓰지 못한 항목이 있으면 원인을 밝혀 쓰지 않는다. 폴더 해지는 표시를 지운다
+//   다른 동기화 암호로 만든 예전 파일 · 값을 읽지 못한 항목 · 저장소에 쓰지 못한 항목이 있으면 원인을 밝혀 쓰지 않는다.
+//   이 실행에서 합치지 못한 이 PC 파일(손상 · 읽기 오류 · 크기 초과)을 덮어쓸 때는 먼저 folder/reset-prev-<시각>.keyring 으로 복사한다(복사하지 못하면 쓰지 않음).
+//   연결된 폴더를 해지하면 표시를 지운다(초기화가 이미 해지한 뒤의 해지는 표시를 남김)
 //   설정 폴더의 folder/: lock.json(감싼 폴더 키 · salt, 값 없음), self.keyring(이 PC 파일의 사본. 폴더에서 파일이 사라져도 삭제 기록 · 순번을 이음),
 //     base/<기기 ID>.json(기기 파일별 병합 기준: 순번 · 항목별 값 해시), last-in(마지막으로 읽은 폴더 파일들의 수정 시각 · 크기. 자동 받기 판정용)
 // 동기화 한 번은 syncIn(다른 기기 파일 -> 바탕 저장소) -> Bitwarden 동기화(연결돼 있으면) -> syncOut(바탕 저장소 -> 이 PC 파일) 순서다(keyring.js cmdSync).
@@ -436,9 +438,12 @@ function disconnect(o, store) {
     }
   }
   if (c.folder) {
-    // PIN 분실 초기화 표시도 지운다(예전 파일을 되찾지 못해 쓰기가 막혔을 때 빠져나가는 길. resetLost 는 해지 뒤 표시를 다시 남김)
+    // 연결된 폴더를 해지하면 PIN 분실 초기화 표시도 지운다(resetLost 는 해지 뒤 표시를 남김).
+    // 연결돼 있지 않으면(초기화가 이미 해지함) 지우지 않는다: 지우면 다시 연결할 때 예전 파일을 이전 기록으로 써 초기화로 지운 항목을 삭제로 기록한다
+    if (c.folder.path) {
+      delete c.folder.resetAt;
+    }
     delete c.folder.path;
-    delete c.folder.resetAt;
     writeConfig(c);
   }
   lines.push(`바탕 저장소의 항목과 폴더 안의 ${removed ? '다른 기기 ' : ''}파일은 그대로입니다.`);
@@ -562,7 +567,8 @@ function statusText(store) {
 
 // syncIn 이 모은 밀린 값(이름 -> [{user, pw, at}]). 같은 실행의 syncOut 이 이 PC 파일의 이전 값 기록에 넣는다
 let HIST = {};
-// PIN 분실 초기화 표시가 있을 때 이 실행의 syncIn 결과. null 이면 syncIn 을 하지 않음, { block: [쓰지 않는 이유] } 이면 끝남(이유가 없으면 쓸 수 있음)
+// PIN 분실 초기화 표시가 있을 때 이 실행의 syncIn 결과. null 이면 syncIn 을 하지 않음, { block: [쓰지 않는 이유], merged: [합친 이 PC 파일 이름] } 이면 끝남
+// (이유가 없으면 쓸 수 있음)
 let RESET_IN = null;
 
 /**
@@ -596,6 +602,7 @@ function syncIn(store, ledger) {
   // PIN 분실 초기화 뒤 첫 동기화: 이 PC 의 예전 파일도 기준 없이 합친다(그 파일에만 있던 항목을 되찾음)
   const reset = isReset();
   const block = [];
+  const merged = [];
   const origOf = (n) => F.effectiveOrig(local[n], ledger[n]);
   const seen = {};
   const byDev = {};
@@ -688,6 +695,7 @@ function syncIn(store, ledger) {
       }
     }
     if (mine) {
+      merged.push(x.file);
       // 이 PC 파일의 기준은 남기지 않는다(다음 동기화부터 이 PC 파일은 다시 받지 않음)
       Object.keys(r.hist).forEach((n) => {
         HIST[n] = (HIST[n] || []).concat(r.hist[n]);
@@ -705,7 +713,7 @@ function syncIn(store, ledger) {
     // 이전 기록 없이 쓰면 읽지 못한 항목이 이 PC 파일에서 빠진다
     block.push(`바탕 저장소에서 값을 읽지 못한 항목이 있어 PIN 분실 초기화 뒤 첫 쓰기를 하지 않았습니다: ${unreadable.join(', ')}. 저장소 잠금을 푼 뒤 다시 동기화하십시오`);
   }
-  RESET_IN = reset ? { block } : null;
+  RESET_IN = reset ? { block, merged } : null;
   return res;
 }
 
@@ -791,6 +799,11 @@ function syncOut(store, ledger) {
       same = false;
     }
   }
+  const warn = [];
+  if (reset && !same && fs.existsSync(target) && RESET_IN.merged.indexOf(path.basename(target)) < 0) {
+    // 이 실행에서 합치지 못한 파일(손상 · 읽기 오류 · 크기 초과)은 덮어쓰기 전에 복사한다. self.keyring 은 초기화가 지웠으므로 폴더 파일이 유일한 사본이다
+    warn.push(backupPrev(target));
+  }
   if (!same) {
     const text = F.encode({ key: st.key, lock: lockFor(st), device: st.device, written: now, seq: own.seq + 1, body });
     writeFileAtomic(target, text, 0o600);
@@ -814,7 +827,36 @@ function syncOut(store, ledger) {
   } catch (e) {
     // 다음 받기 때 다시 기록
   }
-  return [`폴더 ${shown(st.path)}`].concat(fileLines(st));
+  return warn.concat([`폴더 ${shown(st.path)}`], fileLines(st));
+}
+
+/**
+ * PIN 분실 초기화 뒤 첫 쓰기 전에, 합치지 못한 이 PC 파일을 설정 폴더의 folder/reset-prev-<YYYYMMDD-HHMMSS>.keyring 으로 복사한다(권한 600).
+ * 복사하지 못하면 예외(쓰지 않음, 초기화 표시 유지)
+ * @return {string} 경고 줄
+ */
+function backupPrev(target) {
+  const file = path.basename(target);
+  const d = new Date();
+  const p2 = (n) => String(n).padStart(2, '0');
+  const stamp = `${d.getFullYear()}${p2(d.getMonth() + 1)}${p2(d.getDate())}-${p2(d.getHours())}${p2(d.getMinutes())}${p2(d.getSeconds())}`;
+  let dst = '';
+  try {
+    ensureDir(folderDir());
+    for (let i = 1; ; i++) {
+      dst = path.join(folderDir(), `reset-prev-${stamp}${i > 1 ? `-${i}` : ''}.keyring`);
+      if (!fs.existsSync(dst)) {
+        break;
+      }
+    }
+    fs.copyFileSync(target, dst, fs.constants.COPYFILE_EXCL);
+    fs.chmodSync(dst, 0o600);
+  } catch (e) {
+    HIST = {};
+    RESET_IN = null;
+    throw new Error(`이 PC 의 예전 파일 ${file} 을 복사해 두지 못해 덮어쓰지 않았습니다 (${e.code || e.message}). 그 파일을 확인하거나 폴더 밖으로 옮긴 뒤 다시 동기화하십시오`);
+  }
+  return `경고: 합치지 못한 이 PC 의 예전 파일 ${file} 을 덮어쓰기 전에 ${dst} 로 복사했습니다`;
 }
 
 /**

@@ -176,7 +176,8 @@ If you forget the PIN, reset it with [Forgot PIN] on the Lock tab of the setup w
   2. Deletes the encrypted items, the Bitwarden and folder sync internal items (`KS_BW_*`, `KS_FOLDER_KEY`), the lock settings (`KS_LOCK`) and the PIN failure record. Unencrypted items remain. However, an item whose real password starts with `ks1:` cannot be told apart from an encrypted value, so it is deleted too
   3. Stops the resident process
 - When you reconnect Bitwarden or the sync folder in the setup window afterwards, the first sync brings the items back. Because the baseline was removed, the items deleted on this device are not deleted on other devices
-- Reconnecting the sync folder also brings back the items in this device's previous file in the folder. The same holds when you reconnect under a different device name. If the previous file is damaged, a warning is shown and the sync goes on. If it was made with a different sync password, reconnect with that password or move the file out of the folder, then sync again
+- Reconnecting the sync folder also brings back the items in this device's previous file in the folder. The same holds when you reconnect under a different device name. If the previous file is damaged, a warning is shown and the sync goes on. It is copied to `folder/reset-prev-<time>.keyring` in the config folder before being overwritten. If it was made with a different sync password, enter that password on the Folder tab of the setup window and choose [Save] without [Disconnect], or move the file out of the folder, then sync again
+- Do not use [Disconnect] on the Folder tab until the first sync after reconnecting has finished. Disconnecting and then reconnecting deletes the items left in the previous file on other devices as well
 - Items never synced through Bitwarden or a sync folder cannot be recovered
 
 ### Other agents (manual installation)
