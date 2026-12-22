@@ -25,7 +25,7 @@
 //   with NAME[:칸+칸][,NAME...] 명령 [인자...]  고른 칸만 환경 변수(<NAME>_USER · _PW · _URL · _MEMO)로 넣고 명령 하나 실행
 //   sync | sync --notice                        폴더 받기 -> Bitwarden 양방향 동기화 -> 폴더 쓰기 · 마지막 동기화 실패 알림
 //   setup                                       셋업 화면(키링 동기화): Bitwarden 탭(서버 주소 · API 키 · 마스터 암호) · 폴더 탭(폴더 · 기기 이름 · 동기화 암호) ·
-//                                               잠금 탭(PIN · 마지막 사용 후 시간 · 최대 유지 시간, [해지]는 잠금 끄기).
+//                                               잠금 탭(PIN · 마지막 사용 후 시간 · 최대 유지 시간, [끄기]는 잠금 끄기).
 //                                               [저장]은 지금 탭만 처리한다. 폴더 탭은 연결 줄 다음에 첫 동기화 결과 줄을, Bitwarden 탭은 잠금 해제 줄 다음에 폴더 선택 결과를,
 //                                               잠금 탭은 켜기 · 설정 변경 · 끄기 결과 줄을 출력한다
 //   unlock                                      PIN 잠금 해제 화면(PIN 은 이 화면에서만 받음). 잠금을 쓰지 않으면 "잠금을 쓰지 않습니다", 이미 열려 있으면 그 줄(종료 코드 0).
@@ -869,7 +869,7 @@ async function cmdFolder(args) {
  *   Bitwarden 탭 [저장]: 잠금 해제 줄 -> 동기화할 폴더 선택 화면. 해지: 해지 줄
  *   잠금 탭 [저장]: 잠금 켜기 · 설정 변경 줄. 해지: 잠금 끄기 줄(동기화하지 않음)
  *   닫으면 "취소했습니다"(종료 코드 1), 띄울 터미널이 없으면 종료 코드 3 과 사용자가 직접 실행할 명령
- * @param {string} [tab] 처음 열 탭(bitwarden | folder). 없으면 폴더만 연결된 PC 는 폴더, 그 밖에는 Bitwarden
+ * @param {string} [tab] 처음 열 탭(bitwarden | folder | lock). 없으면 폴더만 연결된 PC 는 폴더, 그 밖에는 Bitwarden
  */
 async function cmdSetup(args, tab) {
   const r = await showScreen('sync', tab ? { tab } : {}, tab === 'bitwarden' ? ['bitwarden', 'setup'] : ['setup']);

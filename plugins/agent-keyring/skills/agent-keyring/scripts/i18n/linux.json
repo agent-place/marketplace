@@ -96,7 +96,9 @@
     "직접 요청하지 않은 잠금 해제 창이면 취소하십시오.": "If you did not ask for this unlock window, cancel it.",
     "Enter 잠금 해제  Esc 취소": "Enter unlock  Esc cancel",
     "잠금 해제": "Unlock",
-    "PIN 을 입력하십시오": "Enter the PIN."
+    "PIN 을 입력하십시오": "Enter the PIN.",
+    "처리 중…": "Working…",
+    "끄기": "Turn off"
   },
   "patterns": [
     [
@@ -404,6 +406,18 @@
       "Cannot unlock without the Android Keystore: Android Keystore signing failed: no key"
     ],
     [
+      "^Android Keystore 를 쓸 수 없어 잠금을 해제할 수 없습니다: Android Keystore 서명 실패: 키 생성 오류 (.*)$",
+      "Cannot unlock without the Android Keystore: Android Keystore signing failed: key generation error $1"
+    ],
+    [
+      "^Android Keystore 를 쓸 수 없어 잠금을 해제할 수 없습니다: Android Keystore 서명 실패: 종료 코드 (\\d+)$",
+      "Cannot unlock without the Android Keystore: Android Keystore signing failed: exit code $1"
+    ],
+    [
+      "^Android Keystore 를 쓸 수 없어 잠금을 해제할 수 없습니다: Android Keystore 서명 실패: (.*)$",
+      "Cannot unlock without the Android Keystore: Android Keystore signing failed: $1"
+    ],
+    [
       "^Android Keystore 를 쓸 수 없어 잠금을 해제할 수 없습니다: (.*)$",
       "Cannot unlock without the Android Keystore: $1"
     ],
@@ -450,6 +464,10 @@
     [
       "^최대 시간 값이 올바르지 않음 \\(0~(\\d+)초\\)$",
       "Invalid maximum time (0 to $1 seconds)"
+    ],
+    [
+      "^잠금 상주 프로그램을 시작하지 못했습니다$",
+      "Could not start the lock agent."
     ]
   ]
 }

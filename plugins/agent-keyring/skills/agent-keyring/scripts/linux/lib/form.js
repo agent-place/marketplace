@@ -461,7 +461,9 @@ class Tabs {
  *   status: 칸과 버튼 사이에 그릴 상태 줄을 돌려주는 함수(선택)
  *   버튼의 show 가 false 를 돌려주면 그 버튼은 그리지 않는다(예: 연결된 탭에서만 보이는 해지)
  *   action(form) 은 {done: 값} (양식을 닫고 그 값을 돌려줌) · {message: [{text, style}], error: 칸 key, focus: 칸 key} (안내를 바꾸고 계속.
- *   error 칸의 이름은 빨갛게 그린다) 를 돌려준다(Promise 가능)
+ *   error 칸의 이름은 빨갛게 그린다) 를 돌려준다(Promise 가능). 버튼 label 은 getter 로 탭마다 바꿀 수 있다(그릴 때마다 읽음).
+ *   오래 걸리는 계산 전에는 form.notice([{text, style}]) 로 안내 줄을 바로 그린다
+ *   칸이 화면보다 많아 안내 줄이 칸 영역 밖으로 밀리면 안내 줄을 도움말 줄 위에 고정하고 칸은 줄어든 칸 영역 안에만 그린다
  * @return {Promise<any>} 취소(Esc · Ctrl+C)면 null
  */
 function runForm(o, term = new Terminal()) {
@@ -613,11 +615,26 @@ function runForm(o, term = new Terminal()) {
       } else if (focusRow >= form.top + viewH) {
         form.top = focusRow - viewH + 2;
       }
+      if (pinned) {
+        // 안내 줄을 고정하면 칸 영역이 줄어든다. 여러 줄 칸(메모)은 마지막 줄까지 보이게 밀고, 다 들어가지 않으면 첫 줄부터
+        // (칸 안에서는 renderLines 가 커서 줄이 보이게 민다)
+        let focusEnd = focusRow;
+        rows.forEach((r, i) => {
+          if (r.it && r.it === current) {
+            focusEnd = i;
+          }
+        });
+        if (focusRow >= 0 && focusEnd >= form.top + viewH) {
+          form.top = Math.min(focusRow, focusEnd - viewH + 1);
+        }
+      }
       form.top = Math.max(0, Math.min(form.top, Math.max(0, rows.length - viewH)));
       form.focusOffset = Math.max(0, focusRow - form.top);
       // 버튼 줄에 포커스가 없으면 안내 줄이 보이게 가능한 한 아래까지
       let cursor = null;
       const errKey = form.errors[tabKey()] || '';
+      // 안내 줄을 고정하면 칸은 칸 영역 안에만 그린다(여러 줄 칸 · 안내 줄 · 링크가 화면 행 수(rows)로 아래 끝을 정하므로 행 수를 줄인 화면을 넘김)
+      const area = pinned ? Object.assign(Object.create(scr), { rows: viewTop + viewH + 1 }) : scr;
       for (let i = 0; i < viewH && form.top + i < rows.length; i++) {
         const r = rows[form.top + i];
         const y = viewTop + i;
@@ -630,10 +647,10 @@ function runForm(o, term = new Terminal()) {
           // 탭 머리줄은 이름 칸 없이 줄 왼쪽부터
           // 여러 줄 칸(선택 · 메모)은 커서 위치를 {x, y} 로 돌려준다
           const cx = r.it.type === 'tabs'
-            ? r.it.render(scr, 2, y, W - 4, focused)
+            ? r.it.render(area, 2, y, W - 4, focused)
             : r.it.renderLines
-              ? r.it.renderLines(scr, span(r.it).x, y, span(r.it).w, focused)
-              : r.it.render(scr, valX, y, valW, focused);
+              ? r.it.renderLines(area, span(r.it).x, y, span(r.it).w, focused)
+              : r.it.render(area, valX, y, valW, focused);
           if (cx !== null) {
             cursor = typeof cx === 'object' ? cx : { x: cx, y };
           }
@@ -660,10 +677,7 @@ function runForm(o, term = new Terminal()) {
         scr.text(W - 3, 1, '^', 'dim');
       }
       if (pinned) {
-        // 칸 영역 아래 한 줄을 비우고 안내 줄. 여러 줄 칸이 넘쳐 그린 자리는 지운다
-        for (let y = viewTop + viewH; y < H - 1; y++) {
-          scr.fill(0, y, W, '');
-        }
+        // 칸 영역 아래 한 줄을 비우고 안내 줄
         msgLines.forEach((m, i) => scr.text(2, viewTop + viewH + 1 + i, fit(m.text, W - 4), m.style));
       }
       if (form.top + viewH < rows.length) {
@@ -672,6 +686,13 @@ function runForm(o, term = new Terminal()) {
       scr.setCursor(cursor ? cursor.x : null, cursor ? cursor.y : null);
       scr.flush();
     }
+
+    // 오래 걸리는 action(PIN 확인의 Argon2 등)이 계산 전에 안내 줄을 바로 그릴 때. 오류 칸 표시는 지운다
+    form.notice = (message) => {
+      form.messages[tabKey()] = message;
+      form.errors[tabKey()] = '';
+      draw();
+    };
 
     // 여러 키가 한꺼번에 와도 한 번만 그림
     const invalidate = () => {

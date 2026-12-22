@@ -418,7 +418,8 @@ function disable(inner) {
 
 /**
  * 잠금 설정 변경. 현재 PIN 이 필요하다(실패는 unlock 과 같이 센다). newPin 이 있으면 같은 mk 를 새 PIN 으로 다시 감싼다.
- * 빠진 idleSec · maxSec 는 지금 값을 쓴다. 저장 뒤 상주 프로그램을 새 설정으로 다시 시작한다
+ * 빠진 idleSec · maxSec 는 지금 값을 쓴다. 상주 프로그램을 새 설정으로 먼저 시작하고, 시작하면 KS_LOCK 을 저장한다
+ * (시작에 실패하면 저장하지 않으므로 예전 설정 · 예전 PIN 이 그대로 유효하다. 이때 키링은 잠길 수 있다)
  * @param {Object} opts {pin, newPin?, idleSec?, maxSec?}
  * @return {string[]}
  */
@@ -446,8 +447,8 @@ function changeSettings(inner, opts) {
       settings,
       mac: vault.settingsMac(mk, { idleSec: settings.idleSec, maxSec: settings.maxSec, hw: !!cfg.hw }),
     });
-    saveConfig(base, next);
     agent.start(mk, settings);
+    saveConfig(base, next);
   });
   sealPlain(base);
   return [`잠금 설정을 바꿨습니다: ${settingsText(settings)}${newPin !== null ? ', PIN 변경' : ''}`];

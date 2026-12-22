@@ -74,7 +74,7 @@ function start(mk, settings) {
     if (Date.now() >= until) break;
     common.sleep(50);
   }
-  throw new Error('agent did not start');
+  throw new Error('잠금 상주 프로그램을 시작하지 못했습니다');
 }
 
 // ---------- 서버 ----------

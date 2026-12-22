@@ -89,6 +89,17 @@ const BW_DEFAULT = 'https://vault.bitwarden.com';
 // 탭 번호 순서(Tabs 의 labels 와 같은 순서)
 const TABS = ['bitwarden', 'folder', 'lock'];
 
+/**
+ * PIN 확인(Argon2, 순수 JavaScript 면 몇 초)처럼 오래 걸리는 계산 전에 "처리 중…" 줄을 그리고 한 번 양보한다(그 사이 화면이 멈춰 보이지 않게)
+ * @param {Object} form runForm 이 action 에 넘기는 양식 상태(notice 가 없으면 아무것도 하지 않음)
+ */
+async function showBusy(form) {
+  if (form && typeof form.notice === 'function') {
+    form.notice([{ text: tr('처리 중…'), style: 'dim' }]);
+    await new Promise((r) => setImmediate(r));
+  }
+}
+
 /** 칸이 정해진 실패(셋업 화면이 그 칸 이름을 빨갛게 표시). message 는 한글(화면에 보일 때 tr 로 옮김) */
 function setupError(message, field) {
   const e = new Error(message);
@@ -273,9 +284,10 @@ async function saveBitwarden(v, store) {
  * @param {Object} state syncState().lock
  * @param {{pin, newPin, confirm, idleD, idleH, idleM, maxD, maxH, maxM}} v 칸 값
  * @param {boolean} hw 잠금을 켤 때 Keystore 를 쓸 수 있는지(PIN 자릿수)
- * @return {string[]} 결과 줄
+ * @param {Function} [busy] 입력 확인을 마치고 PIN 계산(enable · changeSettings) 직전에 부를 함수(Promise 가능. "처리 중…" 표시)
+ * @return {Promise<string[]>} 결과 줄
  */
-function saveLock(state, v, store, hw) {
+async function saveLock(state, v, store, hw, busy) {
   const L = require('./lockstore');
   const vault = require('./vault');
   const times = [v.idleD, v.idleH, v.idleM, v.maxD, v.maxH, v.maxM].map((x) => String(x || '').trim());
@@ -309,6 +321,9 @@ function saveLock(state, v, store, hw) {
     if (v.confirm !== v.pin) {
       throw setupError('PIN 확인이 PIN 과 다릅니다', 'pinConfirm');
     }
+    if (busy) {
+      await busy();
+    }
     try {
       return L.enable(store, { pin: v.pin, idleSec, maxSec });
     } catch (e) {
@@ -326,6 +341,9 @@ function saveLock(state, v, store, hw) {
   }
   if ((v.newPin || v.confirm) && v.confirm !== v.newPin) {
     throw setupError('새 PIN 확인이 새 PIN 과 다릅니다', 'pinConfirm');
+  }
+  if (busy) {
+    await busy();
   }
   try {
     return L.changeSettings(store, { pin: v.pin, newPin: v.newPin || undefined, idleSec, maxSec });
@@ -351,7 +369,7 @@ async function confirmDisconnect(tab, term) {
     start: 'cancel',
     help: folderTab ? tr('Space 선택  Tab 다음  Enter 확인  Esc 취소') : tr('←/→ 버튼  Enter 확인  Esc 취소'),
     buttons: [
-      { key: 'ok', label: tr('해지'), action: () => ({ done: { removeFile: folderTab && items[0].value } }) },
+      { key: 'ok', label: tab === 'lock' ? tr('끄기') : tr('해지'), action: () => ({ done: { removeFile: folderTab && items[0].value } }) },
       { key: 'cancel', label: tr('취소'), action: () => ({ done: null }) },
     ],
   }, term);
@@ -359,8 +377,8 @@ async function confirmDisconnect(tab, term) {
 
 /**
  * 셋업 화면(키링 동기화): Bitwarden 탭(서버 주소 · API 키 · 마스터 암호로 잠금 해제), 폴더 탭(폴더 · 기기 이름 · 동기화 암호로 연결),
- * 잠금 탭(PIN · 마지막 사용 후 시간 · 최대 유지 시간으로 PIN 잠금 켜기 · 설정 변경, [해지]는 잠금 끄기).
- * 탭 머리줄에서 ←/→ 로 탭을 바꾼다. [저장]은 지금 탭만 처리한다(두 탭을 한 번에 저장하지 않음). [해지]는 연결된 탭에만 있고 확인 화면을 거친다.
+ * 잠금 탭(PIN · 마지막 사용 후 시간 · 최대 유지 시간으로 PIN 잠금 켜기 · 설정 변경, [끄기]는 잠금 끄기).
+ * 탭 머리줄에서 ←/→ 로 탭을 바꾼다. [저장]은 지금 탭만 처리한다(두 탭을 한 번에 저장하지 않음). [해지](잠금 탭은 [끄기])는 연결된 탭에만 있고 확인 화면을 거친다.
  * 실패하면 이유를 화면에 보여 주고(칸이 정해진 실패는 그 칸 이름을 빨갛게) 다시 받는다. 다시 받을 암호 칸은 비운다
  * (마스터 암호는 늘, 동기화 암호 · 암호 확인은 그 칸이 틀렸을 때). 값은 이 프로세스 안에서만 쓰고 결과에 넣지 않는다.
  * 폴더 경로는 직접 입력한다(~ 는 홈 폴더). 암호 확인 칸은 폴더에 키링 파일이 없을 때만 보인다(화면을 열 때 · 폴더 칸을 고친 뒤 떠날 때 · [저장] 때 판정)
@@ -449,7 +467,7 @@ async function syncScreen(req, store, term) {
     total: new Note({ key: 'lockTotal', lines: [{ text: tr('합계 최대 30일'), style: 'dim' }] }),
   };
 
-  const save = async () => {
+  const save = async (form) => {
     const tab = tabName();
     try {
       if (tab === 'lock') {
@@ -457,7 +475,7 @@ async function syncScreen(req, store, term) {
         ['pin', 'newPin', 'confirm', 'idleD', 'idleH', 'idleM', 'maxD', 'maxH', 'maxM'].forEach((k) => {
           v[k] = lf[k].value;
         });
-        const lines = saveLock(lk, v, store, Boolean(hwNow().available));
+        const lines = await saveLock(lk, v, store, Boolean(hwNow().available), () => showBusy(form));
         return { done: { status: 'saved', tab, message: lines.join('\n') } };
       }
       if (tab === 'folder') {
@@ -511,8 +529,15 @@ async function syncScreen(req, store, term) {
       buttons: [
         { key: 'save', label: tr('저장'), action: save },
         { key: 'close', label: tr('닫기'), action: () => ({ done: { status: 'cancel' } }) },
-        // 지금 탭의 연결을 끊는다(확인 화면을 한 번 더 띄움). 연결된 탭에만
-        { key: 'off', label: tr('해지'), show: () => state[tabName()].connected, action: () => ({ done: { status: 'disconnect', tab: tabName() } }) },
+        // 지금 탭의 연결을 끊는다(확인 화면을 한 번 더 띄움). 연결된 탭에만. 잠금 탭은 잠금 끄기라 이름이 "끄기"
+        {
+          key: 'off',
+          get label() {
+            return tabName() === 'lock' ? tr('끄기') : tr('해지');
+          },
+          show: () => state[tabName()].connected,
+          action: () => ({ done: { status: 'disconnect', tab: tabName() } }),
+        },
       ],
     }, term);
     if (!r || r.status === 'cancel') {
@@ -583,10 +608,11 @@ async function unlockScreen(req, store, term) {
     buttons: [
       {
         label: tr('잠금 해제'),
-        action: () => {
+        action: async (form) => {
           if (!pin.value) {
             return { message: [{ text: tr('PIN 을 입력하십시오'), style: 'err' }], error: 'pin', focus: 'pin' };
           }
+          await showBusy(form);
           try {
             return { done: { status: 'saved', message: L.unlock(store, pin.value) } };
           } catch (e) {
