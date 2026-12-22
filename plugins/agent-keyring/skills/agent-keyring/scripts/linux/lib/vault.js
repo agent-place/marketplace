@@ -139,10 +139,10 @@ function checkPin(pin, hw) {
   return null;
 }
 
-/** 연속 실패 횟수에 따른 대기 초. 10회까지 0, 11회째 60초부터 두 배씩, 최대 3600 */
+/** 기록된 연속 실패 횟수에 따른 대기 초. 9회까지 0, 10회째 기록부터 60초, 두 배씩 늘어 최대 3600 */
 function backoffSec(fails) {
-  if (!(fails > 10)) return 0;
-  return Math.min(60 * Math.pow(2, fails - 11), 3600);
+  if (!(fails >= 10)) return 0;
+  return Math.min(60 * Math.pow(2, fails - 10), 3600);
 }
 
 /** 이미 암호화된 값(ks1:)은 Bitwarden · 폴더로 보내지 않는다 */
