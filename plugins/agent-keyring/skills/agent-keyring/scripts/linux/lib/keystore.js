@@ -27,43 +27,50 @@ function listAliases() {
   }
 }
 
+/** 상태와 list 결과를 한 번의 list 실행으로 구한다 */
+function probe() {
+  if (!isTermux()) {
+    return { status: { termux: false, available: false, reason: 'not-termux' }, list: null };
+  }
+  if (!which('termux-keystore')) {
+    return { status: { termux: true, available: false, reason: 'no-package' }, list: null };
+  }
+  const list = listAliases();
+  if (!list) {
+    return { status: { termux: true, available: false, reason: 'no-app' }, list: null };
+  }
+  return { status: { termux: true, available: true, reason: 'ok' }, list };
+}
+
 /**
  * Keystore 사용 가능 여부. 환경 변수와 PATH 는 호출 시점에 읽는다.
  * @return {{termux: boolean, available: boolean, reason: string}} reason: not-termux | no-package | no-app | ok
  */
 function hwStatus() {
-  if (!isTermux()) {
-    return { termux: false, available: false, reason: 'not-termux' };
-  }
-  if (!which('termux-keystore')) {
-    return { termux: true, available: false, reason: 'no-package' };
-  }
-  if (!listAliases()) {
-    return { termux: true, available: false, reason: 'no-app' };
-  }
-  return { termux: true, available: true, reason: 'ok' };
+  return probe().status;
 }
 
 /**
  * Keystore 서명으로 만든 32바이트 비밀. 챌린지는 표준 입력으로 넘기고 인자에 두지 않는다.
+ * list 는 한 번만 실행한다(실패한 list 를 빈 목록으로 보고 기존 키를 다시 만들면 비밀이 바뀐다).
  * @param {boolean} create 별칭이 없으면 RSA 2048 키를 만들지 여부
  * @return {Buffer|null} 사용할 수 없으면 null
  */
 function hwSecret(create) {
-  if (!hwStatus().available) {
+  const { list } = probe();
+  if (!list) {
     return null;
   }
-  const list = listAliases() || [];
   if (!hasAlias(list)) {
     if (!create) {
       throw new Error('Android Keystore 서명 실패: 키가 없습니다');
     }
-    const g = run('termux-keystore', ['generate', ALIAS, '-a', 'RSA', '-s', '2048'], '', { timeout: 30000 });
+    const g = run('termux-keystore', ['generate', ALIAS, '-a', 'RSA', '-s', '2048'], '', { timeout: 30000, killSignal: 'SIGKILL' });
     if (g.code !== 0) {
       throw new Error('Android Keystore 서명 실패: 키 생성 오류 ' + g.err.trim());
     }
   }
-  const s = run('termux-keystore', ['sign', ALIAS, 'SHA256withRSA'], CHALLENGE, { timeout: 30000 });
+  const s = run('termux-keystore', ['sign', ALIAS, 'SHA256withRSA'], CHALLENGE, { timeout: 30000, killSignal: 'SIGKILL' });
   const sig = s.out.trim();
   if (s.code !== 0 || !sig) {
     throw new Error('Android Keystore 서명 실패: ' + (s.err.trim() || '종료 코드 ' + s.code));
