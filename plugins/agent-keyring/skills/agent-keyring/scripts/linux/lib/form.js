@@ -1,5 +1,5 @@
 'use strict';
-// 입력 양식(TUI). 칸 · 선택 · 체크 · 링크 · 버튼을 세로로 두고 Tab 으로 옮겨 다닌다.
+// 입력 양식(TUI). 칸 · 선택 · 체크 · 링크 · 안내 줄 · 버튼을 세로로 두고 Tab 으로 옮겨 다닌다(안내 줄에는 커서가 가지 않음).
 // 탭 머리줄(Tabs)이 있으면 칸 묶음(o.groups) 가운데 고른 탭의 묶음만 그린다. 탭은 커서가 머리줄에 있을 때 ←/→ 로 바꾼다(입력 칸 안의 커서 이동과 겹치지 않게).
 // 그리기는 term.js 의 Screen(이중 버퍼)에 맡기고, 키 입력이 여러 개 몰려 와도(붙여 넣기 · 빠른 입력) 한 틱에 한 번만 그린다.
 // 넓은 터미널은 "이름  [값]" 한 줄, 좁은 터미널(휴대폰 Termux 세로 화면 등)은 이름 줄 아래에 값 줄을 둔다.
@@ -10,7 +10,10 @@ const { graphemes, graphemeWidth, textWidth, fit, wrap } = require('./width');
 const { Terminal, MIN_COLS, MIN_ROWS } = require('./term');
 const { tr } = require('./i18n');
 
-/** 입력 칸. secret 이면 글자마다 * 로 보인다. rows 를 주면 그 줄 수만큼 높이를 두고 글을 줄 바꿔 보인다(값은 한 줄) */
+/**
+ * 입력 칸. secret 이면 글자마다 * 로 보인다. rows 를 주면 그 줄 수만큼 높이를 두고 글을 줄 바꿔 보인다(값은 한 줄).
+ * digits 면 숫자(0-9)만 받는다(다른 글자는 입력 · 붙여 넣기에서 버림)
+ */
 class Field {
   constructor(o) {
     this.type = 'field';
@@ -20,6 +23,7 @@ class Field {
     this.top = 0;
     this.secret = !!o.secret;
     this.multiline = !!o.secret;
+    this.digits = !!o.digits;
     this.placeholder = o.placeholder || '';
     this.show = o.show || (() => true);
     // 커서가 이 칸을 떠날 때 부를 함수(값을 보고 다른 칸을 보이거나 숨길 때)
@@ -47,6 +51,9 @@ class Field {
       t = t.replace(/[\r\n\t]+/g, ' ');
     }
     t = t.replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g, '');
+    if (this.digits) {
+      t = t.replace(/[^0-9]/g, '');
+    }
     const add = graphemes(t);
     this.g.splice(this.cur, 0, ...add);
     this.cur += add.length;
@@ -370,6 +377,44 @@ class Link {
 }
 
 /**
+ * 안내 줄(칸이 아님). 커서가 가지 않고 키를 받지 않는다. 이름 칸 없이 줄 왼쪽부터 그리고, 길면 줄을 바꾼다.
+ * lines: [{text, style}] 또는 그것을 돌려주는 함수(그릴 때마다 부름)
+ */
+class Note {
+  constructor(o) {
+    this.type = 'note';
+    this.key = o.key;
+    this.label = '';
+    this.source = o.lines;
+    this.show = o.show || (() => true);
+  }
+
+  list() {
+    return (typeof this.source === 'function' ? this.source() : this.source) || [];
+  }
+
+  handle() {
+    return false;
+  }
+
+  /** 필요한 줄 수(너비 w 에서 줄을 바꾼 수) */
+  lines(w) {
+    return Math.max(1, this.list().reduce((n, m) => n + wrap(m.text, w).length, 0));
+  }
+
+  renderLines(scr, x, y, w) {
+    let i = 0;
+    this.list().forEach((m) => wrap(m.text, w).forEach((l) => {
+      if (y + i < scr.rows - 1) {
+        scr.text(x, y + i, l, m.style || '', x + w);
+      }
+      i++;
+    }));
+    return null;
+  }
+}
+
+/**
  * 탭 머리줄. value 는 고른 탭의 번호(labels 의 위치). 커서가 이 줄에 있을 때 ←/→ 로 바꾼다(끝에서 처음으로 돈다).
  * runForm 은 o.groups[value] 의 칸만 그린다. 이름 칸 없이 줄 왼쪽부터 "Bitwarden │ [폴더]" 처럼 그린다
  */
@@ -411,7 +456,7 @@ class Tabs {
 
 /**
  * 양식 하나를 띄우고 끝날 때까지 기다린다
- * @param {object} o title · items(Field · Choice · Check · Link · Tabs) · buttons([{label, action, show, key}]) · info(처음 안내 줄) · help · start(처음 커서 칸 · 버튼 key)
+ * @param {object} o title · items(Field · Choice · Check · Link · Note · Tabs) · buttons([{label, action, show, key}]) · info(처음 안내 줄) · help · start(처음 커서 칸 · 버튼 key)
  *   groups: 탭별 칸 묶음(items 에 Tabs 가 있을 때). items 다음에 groups[탭 번호] 의 칸을 그린다. 안내 줄 · 오류 칸은 탭마다 따로 둔다
  *   status: 칸과 버튼 사이에 그릴 상태 줄을 돌려주는 함수(선택)
  *   버튼의 show 가 false 를 돌려주면 그 버튼은 그리지 않는다(예: 연결된 탭에서만 보이는 해지)
@@ -439,7 +484,8 @@ function runForm(o, term = new Terminal()) {
       wide: null,
       busy: false,
     };
-    const focusables = () => itemsNow().filter((it) => it.show()).concat(buttonsNow());
+    // 안내 줄(Note)에는 커서가 가지 않는다
+    const focusables = () => itemsNow().filter((it) => it.show() && it.type !== 'note').concat(buttonsNow());
     const focusIndexOf = (it) => focusables().indexOf(it);
     let current = focusables()[0];
     // 처음 커서: o.start 칸, 없으면 탭 머리줄, 없으면 비어 있는 첫 칸, 모두 채워져 있으면 첫 칸
@@ -509,8 +555,9 @@ function runForm(o, term = new Terminal()) {
       form.wide = wide;
       const valX = wide ? 2 + labelW : 4;
       const valW = Math.max(8, W - valX - 2);
-      // 값 칸에 그릴 자리. 링크 글이 값 칸보다 길면(영문 링크 글 등) 넓은 배치에서는 줄 왼쪽부터 한 줄로, 그래도 넘치면 값 칸에서 줄을 바꾼다
-      const span = (it) => (it.type === 'link' && wide && textWidth(it.text) > valW && textWidth(it.text) <= W - 4 ? { x: 2, w: W - 4 } : { x: valX, w: valW });
+      // 값 칸에 그릴 자리. 안내 줄은 줄 왼쪽부터 줄 끝까지.
+      // 링크 글이 값 칸보다 길면(영문 링크 글 등) 넓은 배치에서는 줄 왼쪽부터 한 줄로, 그래도 넘치면 값 칸에서 줄을 바꾼다
+      const span = (it) => (it.type === 'note' ? { x: 2, w: W - 4 } : it.type === 'link' && wide && textWidth(it.text) > valW && textWidth(it.text) <= W - 4 ? { x: 2, w: W - 4 } : { x: valX, w: valW });
       const rows = [];
       shown.forEach((it) => {
         const n = it.lines ? it.lines(span(it).w) : 1;
@@ -545,11 +592,16 @@ function runForm(o, term = new Terminal()) {
       rows.push({ gap: true });
       const msgLines = [];
       (form.messages[tabKey()] || []).forEach((m) => wrap(m.text, W - 4).forEach((l) => msgLines.push({ text: l, style: m.style || '' })));
-      msgLines.forEach((m) => rows.push({ msg: m }));
+      // 칸이 화면보다 많아 안내 줄이 밀려 보이지 않을 수 있으면(잠금 탭 · 작은 터미널) 안내 줄을 도움말 줄 위에 고정한다.
+      // 모두 들어가면 지금처럼 버튼 아래에 이어 그린다
+      const pinned = msgLines.length > 0 && rows.length + msgLines.length > H - 3 && msgLines.length + 1 < (H - 3) / 2;
+      if (!pinned) {
+        msgLines.forEach((m) => rows.push({ msg: m }));
+      }
 
       // 세로 밀기: 지금 칸이 보이게
       const viewTop = 2;
-      const viewH = H - 3;
+      const viewH = pinned ? H - 3 - msgLines.length - 1 : H - 3;
       const focusRow = rows.findIndex((r) => (r.it === current && (r.value || (wide && r.label))) || (r.buttons && buttons.includes(current)));
       if (form.resized) {
         // 크기가 바뀌면 지금 칸이 화면에서 있던 자리(위에서 몇째 줄)를 되도록 유지
@@ -607,8 +659,15 @@ function runForm(o, term = new Terminal()) {
       if (form.top > 0) {
         scr.text(W - 3, 1, '^', 'dim');
       }
+      if (pinned) {
+        // 칸 영역 아래 한 줄을 비우고 안내 줄. 여러 줄 칸이 넘쳐 그린 자리는 지운다
+        for (let y = viewTop + viewH; y < H - 1; y++) {
+          scr.fill(0, y, W, '');
+        }
+        msgLines.forEach((m, i) => scr.text(2, viewTop + viewH + 1 + i, fit(m.text, W - 4), m.style));
+      }
       if (form.top + viewH < rows.length) {
-        scr.text(W - 3, H - 2, 'v', 'dim');
+        scr.text(W - 3, viewTop + viewH - 1, 'v', 'dim');
       }
       scr.setCursor(cursor ? cursor.x : null, cursor ? cursor.y : null);
       scr.flush();
@@ -741,4 +800,4 @@ function runForm(o, term = new Terminal()) {
   });
 }
 
-module.exports = { Field, Choice, Check, Link, Tabs, runForm };
+module.exports = { Field, Choice, Check, Link, Note, Tabs, runForm };

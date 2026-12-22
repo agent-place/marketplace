@@ -1,11 +1,11 @@
 'use strict';
-// 입력창 화면: 저장(제목 · 사용자 이름 · 암호 · 웹사이트 · 메모) · 셋업(키링 동기화: Bitwarden 탭 · 폴더 탭) · Bitwarden 폴더 선택.
+// 입력창 화면: 저장(제목 · 사용자 이름 · 암호 · 웹사이트 · 메모) · 셋업(키링 동기화: Bitwarden 탭 · 폴더 탭 · 잠금 탭) · Bitwarden 폴더 선택 · 잠금 해제(PIN).
 // 화면 문구는 창 언어(lib/i18n.js tr)로, 화면에 보이는 오류는 다른 코드의 한글 문장을 그대로 tr 에 넣어 옮긴다(번역 목록의 patterns).
-// 값(암호 · 토큰)은 이 프로세스 안에서 바로 저장소에 넣고, 밖으로는 저장한 칸과 암호 길이만 돌려준다
+// 값(암호 · 토큰 · PIN)은 이 프로세스 안에서 바로 저장소에 넣고, 밖으로는 저장한 칸과 암호 길이만 돌려준다
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { Field, Check, Link, Tabs, runForm } = require('./form');
+const { Field, Check, Link, Note, Tabs, runForm } = require('./form');
 const { checkItem, inspectSecret, readConfig, writeConfig, home, openUrl } = require('./common');
 const { describeStore } = require('./store');
 const { tr } = require('./i18n');
@@ -83,9 +83,11 @@ async function saveScreen(req, store, term) {
   return result || { status: 'cancel' };
 }
 
-// ── 셋업 화면(키링 동기화: Bitwarden 탭 · 폴더 탭) ─────────────
+// ── 셋업 화면(키링 동기화: Bitwarden 탭 · 폴더 탭 · 잠금 탭) ─────────────
 
 const BW_DEFAULT = 'https://vault.bitwarden.com';
+// 탭 번호 순서(Tabs 의 labels 와 같은 순서)
+const TABS = ['bitwarden', 'folder', 'lock'];
 
 /** 칸이 정해진 실패(셋업 화면이 그 칸 이름을 빨갛게 표시). message 는 한글(화면에 보일 때 tr 로 옮김) */
 function setupError(message, field) {
@@ -110,15 +112,55 @@ function bwStatusText(on) {
 }
 
 /**
- * 셋업 화면의 처음 상태. 처음 열 탭은 want(bitwarden | folder)가 있으면 그 탭, 없으면 폴더만 연결된 PC 는 폴더, 그 밖에는 Bitwarden(서버 접속은 확인하지 않음)
- * @return {{tab: string, bitwarden: Object, folder: Object}} 탭마다 connected(해지 버튼) · status(상태 줄) · values(칸 값),
- *   Bitwarden 은 hasSecret(저장된 client_secret), 폴더는 confirm(암호 확인 칸 표시) · keyed(폴더 키가 있는 연결)
+ * 잠금 탭의 처음 상태. 잠금을 쓰면 KS_LOCK 의 설정(평문)으로 시간 칸을 채운다(잠겨 있어도 읽을 수 있음).
+ * 설정을 읽을 수 없으면(손상) 시간 칸을 비운다. Keystore 확인(termux-keystore 실행)은 잠금 탭을 그릴 때 한다(syncScreen)
+ * @return {{connected: boolean, state: string, hw: boolean, status: string, values: Object}}
+ *   state: off | open | locked, hw: 잠금을 켤 때 Keystore 를 썼는지(사용 안 함이면 false)
+ */
+function lockTabState(store) {
+  const L = require('./lockstore');
+  const vault = require('./vault');
+  const st = L.lockState(store);
+  let cfg = null;
+  if (st !== 'off') {
+    try {
+      cfg = L.lockConfig(store);
+    } catch (e) {
+      cfg = null;
+    }
+  }
+  const idle = vault.fromSeconds(cfg ? cfg.settings.idleSec : 0);
+  const max = vault.fromSeconds(cfg ? cfg.settings.maxSec : 0);
+  return {
+    connected: st !== 'off',
+    state: st,
+    hw: Boolean(cfg && cfg.hw),
+    status: st === 'off' ? tr('잠금 사용 안 함') : st === 'open' ? tr('잠금 사용 중 (열림)') : tr('잠금 사용 중 (잠김)'),
+    values: { pin: '', newPin: '', confirm: '', idleD: idle.d, idleH: idle.h, idleM: idle.m, maxD: max.d, maxH: max.h, maxM: max.m },
+  };
+}
+
+/**
+ * 셋업 화면의 처음 상태. 처음 열 탭은 want(bitwarden | folder | lock)가 있으면 그 탭, 없으면 폴더만 연결된 PC 는 폴더, 그 밖에는 Bitwarden(서버 접속은 확인하지 않음)
+ * 잠긴 저장소(PIN 잠금)에서는 API 키 값을 열 수 없으므로 이름 · 사용자(client_id)만 읽는다
+ * @return {{tab: string, bitwarden: Object, folder: Object, lock: Object}} 탭마다 connected(해지 버튼) · status(상태 줄) · values(칸 값),
+ *   Bitwarden 은 hasSecret(저장된 client_secret), 폴더는 confirm(암호 확인 칸 표시) · keyed(폴더 키가 있는 연결), 잠금은 lockTabState
  */
 function syncState(store, want) {
   const bw = require('./bitwarden');
   const folder = require('./folder');
   const c = readConfig();
-  const api = store.get('KS_BW_API', true);
+  let api = null;
+  let apiSealed = false;
+  try {
+    api = store.get('KS_BW_API', true);
+  } catch (e) {
+    if (e.ksCode !== 6) {
+      throw e;
+    }
+    api = store.get('KS_BW_API', false);
+    apiSealed = Boolean(api);
+  }
   const bwOn = Boolean(api || store.get('KS_BW_KEY', false) || fs.existsSync(bw.vaultFile()));
   const f = c.folder || {};
   let st = null;
@@ -130,10 +172,10 @@ function syncState(store, want) {
   const folderOn = Boolean(f.path);
   const dir = folder.shown(f.path || expandHome(folder.DEFAULT_DIR));
   return {
-    tab: want === 'bitwarden' || want === 'folder' ? want : folderOn && !bwOn ? 'folder' : 'bitwarden',
+    tab: TABS.includes(want) ? want : folderOn && !bwOn ? 'folder' : 'bitwarden',
     bitwarden: {
       connected: bwOn,
-      hasSecret: Boolean(api && api.pw),
+      hasSecret: Boolean(api && (api.pw || apiSealed)),
       status: bwStatusText(bwOn),
       values: { server: (c.bitwarden && c.bitwarden.server) || BW_DEFAULT, id: api ? api.user : '', secret: '', pw: '' },
     },
@@ -144,6 +186,7 @@ function syncState(store, want) {
       confirm: !st && folder.needsConfirm(dir),
       values: { path: dir, name: (f.device && f.device.name) || os.hostname(), pass: '', confirm: '' },
     },
+    lock: lockTabState(store),
   };
 }
 
@@ -222,15 +265,87 @@ async function saveBitwarden(v, store) {
   }
 }
 
-/** 해지 확인 화면. 폴더는 체크(기본 해제)로 폴더의 이 PC 파일도 지울지 고른다. 취소하면 null, 해지하면 {removeFile} */
+/**
+ * 잠금 탭 [저장]. 시간 칸은 일 · 시 · 분(숫자, 비우면 0)이고 묶음마다 합계 30일까지다. 최대 유지를 비우면 30일.
+ * 사용 안 함: 여섯 시간 칸이 모두 비었으면 idleD 칸 오류. PIN 규칙(hw 면 4자리, 아니면 8자리)과 PIN 확인을 본 뒤 잠금을 켠다(lockstore.enable).
+ * 사용 중: 현재 PIN 이 필요하다(틀리면 unlock 과 같이 실패를 센다). 새 PIN 을 채우면 새 PIN 확인과 같아야 하고 PIN 도 바꾼다(lockstore.changeSettings).
+ * 칸이 정해진 실패는 e.field(pin · newPin · pinConfirm · idleD · maxD)
+ * @param {Object} state syncState().lock
+ * @param {{pin, newPin, confirm, idleD, idleH, idleM, maxD, maxH, maxM}} v 칸 값
+ * @param {boolean} hw 잠금을 켤 때 Keystore 를 쓸 수 있는지(PIN 자릿수)
+ * @return {string[]} 결과 줄
+ */
+function saveLock(state, v, store, hw) {
+  const L = require('./lockstore');
+  const vault = require('./vault');
+  const times = [v.idleD, v.idleH, v.idleM, v.maxD, v.maxH, v.maxM].map((x) => String(x || '').trim());
+  if (!state.connected && times.every((x) => !x)) {
+    throw setupError('PIN 과 시간을 입력하십시오', 'idleD');
+  }
+  const seconds = (d, h, m, field) => {
+    try {
+      return vault.toSeconds(d, h, m);
+    } catch (e) {
+      throw setupError(e.code === 'duration-max' ? '최대 30일입니다' : '숫자만 입력하십시오', field);
+    }
+  };
+  const idleSec = seconds(times[0], times[1], times[2], 'idleD');
+  const maxSec = seconds(times[3], times[4], times[5], 'maxD');
+  // lockstore 의 PIN 오류(틀림 · 대기 · 규칙)는 PIN 칸
+  const pinField = (e) => {
+    if (!e.field && /^PIN /.test(e.message)) {
+      e.field = 'pin';
+    }
+    return e;
+  };
+  if (!state.connected) {
+    if (!v.pin) {
+      throw setupError('PIN 을 입력하십시오', 'pin');
+    }
+    const bad = vault.checkPin(v.pin, hw);
+    if (bad) {
+      throw setupError(bad, 'pin');
+    }
+    if (v.confirm !== v.pin) {
+      throw setupError('PIN 확인이 PIN 과 다릅니다', 'pinConfirm');
+    }
+    try {
+      return L.enable(store, { pin: v.pin, idleSec, maxSec });
+    } catch (e) {
+      throw pinField(e);
+    }
+  }
+  if (!v.pin) {
+    throw setupError('현재 PIN 을 입력하십시오', 'pin');
+  }
+  if (v.newPin) {
+    const bad = vault.checkPin(v.newPin, state.hw);
+    if (bad) {
+      throw setupError(bad, 'newPin');
+    }
+  }
+  if ((v.newPin || v.confirm) && v.confirm !== v.newPin) {
+    throw setupError('새 PIN 확인이 새 PIN 과 다릅니다', 'pinConfirm');
+  }
+  try {
+    return L.changeSettings(store, { pin: v.pin, newPin: v.newPin || undefined, idleSec, maxSec });
+  } catch (e) {
+    throw pinField(e);
+  }
+}
+
+/** 해지 확인 화면. 폴더는 체크(기본 해제)로 폴더의 이 PC 파일도 지울지 고른다. 잠금 탭은 잠금 끄기. 취소하면 null, 해지하면 {removeFile} */
 async function confirmDisconnect(tab, term) {
   const folderTab = tab === 'folder';
   const items = folderTab ? [new Check({ key: 'removeFile', label: '', text: tr('이 PC 파일도 폴더에서 지우기'), value: false })] : [];
   const text = folderTab
     ? tr('이 PC 의 폴더 키 · 병합 기준 · 설정의 폴더 경로를 지웁니다. 바탕 저장소의 항목과 폴더 안의 다른 기기 파일은 그대로 남습니다.')
-    : tr('이 기기의 API 키 · 사용자 키 · 로컬 사본을 지웁니다. 바탕 저장소의 항목과 Bitwarden 금고의 항목은 그대로 남습니다.');
+    : tab === 'lock'
+      ? tr('모든 항목을 평문으로 되돌리고 잠금을 끕니다.')
+      : tr('이 기기의 API 키 · 사용자 키 · 로컬 사본을 지웁니다. 바탕 저장소의 항목과 Bitwarden 금고의 항목은 그대로 남습니다.');
+  const title = folderTab ? tr('폴더 동기화를 해지할까요?') : tab === 'lock' ? tr('잠금을 끌까요?') : tr('Bitwarden 연결을 해지할까요?');
   return runForm({
-    title: `agent-keyring  ${folderTab ? tr('폴더 동기화를 해지할까요?') : tr('Bitwarden 연결을 해지할까요?')}`,
+    title: `agent-keyring  ${title}`,
     items,
     info: [{ text, style: 'warn' }],
     start: 'cancel',
@@ -243,20 +358,22 @@ async function confirmDisconnect(tab, term) {
 }
 
 /**
- * 셋업 화면(키링 동기화): Bitwarden 탭(서버 주소 · API 키 · 마스터 암호로 잠금 해제)과 폴더 탭(폴더 · 기기 이름 · 동기화 암호로 연결).
+ * 셋업 화면(키링 동기화): Bitwarden 탭(서버 주소 · API 키 · 마스터 암호로 잠금 해제), 폴더 탭(폴더 · 기기 이름 · 동기화 암호로 연결),
+ * 잠금 탭(PIN · 마지막 사용 후 시간 · 최대 유지 시간으로 PIN 잠금 켜기 · 설정 변경, [해지]는 잠금 끄기).
  * 탭 머리줄에서 ←/→ 로 탭을 바꾼다. [저장]은 지금 탭만 처리한다(두 탭을 한 번에 저장하지 않음). [해지]는 연결된 탭에만 있고 확인 화면을 거친다.
  * 실패하면 이유를 화면에 보여 주고(칸이 정해진 실패는 그 칸 이름을 빨갛게) 다시 받는다. 다시 받을 암호 칸은 비운다
  * (마스터 암호는 늘, 동기화 암호 · 암호 확인은 그 칸이 틀렸을 때). 값은 이 프로세스 안에서만 쓰고 결과에 넣지 않는다.
  * 폴더 경로는 직접 입력한다(~ 는 홈 폴더). 암호 확인 칸은 폴더에 키링 파일이 없을 때만 보인다(화면을 열 때 · 폴더 칸을 고친 뒤 떠날 때 · [저장] 때 판정)
- * @param {{tab: (string|undefined)}} req tab: 처음 열 탭(bitwarden | folder). 없으면 syncState 규칙
+ * 잠금 탭의 PIN 칸은 잠금을 쓰지 않으면 PIN · PIN 확인, 쓰면 현재 PIN · 새 PIN · 새 PIN 확인이다. PIN · 시간 칸은 숫자만 받는다
+ * @param {{tab: (string|undefined)}} req tab: 처음 열 탭(bitwarden | folder | lock). 없으면 syncState 규칙
  * @return {Promise<Object>} {status: 'saved', tab, message, next: 'sync' | 'folders' | undefined, renamedFrom, disconnected} · {status: 'cancel'}
  */
 async function syncScreen(req, store, term) {
   const bw = require('./bitwarden');
   const folder = require('./folder');
   const state = syncState(store, req && req.tab);
-  const tabs = new Tabs({ key: 'tab', labels: ['Bitwarden', tr('폴더')], value: state.tab === 'folder' ? 1 : 0 });
-  const tabName = () => (tabs.value === 1 ? 'folder' : 'bitwarden');
+  const tabs = new Tabs({ key: 'tab', labels: ['Bitwarden', tr('폴더'), tr('잠금')], value: TABS.indexOf(state.tab) });
+  const tabName = () => TABS[tabs.value];
   const b = state.bitwarden.values;
   const bf = {
     server: new Field({ key: 'server', label: tr('서버 주소'), value: b.server }),
@@ -296,10 +413,53 @@ async function syncScreen(req, store, term) {
     pass: new Field({ key: 'pass', label: tr('동기화 암호'), secret: true, placeholder: state.folder.keyed ? tr('비워 두면 저장된 값 사용') : '' }),
     confirm: new Field({ key: 'confirm', label: tr('암호 확인'), secret: true, show: () => state.folder.confirm }),
   };
+  // 잠금 탭. 칸 key 는 다른 탭과 겹치지 않게(오류 칸 · 커서 이동이 key 로 칸을 찾음)
+  const lk = state.lock;
+  const lv = lk.values;
+  const on = lk.connected;
+  // Keystore 확인(termux-keystore 실행)은 잠금 탭을 처음 그릴 때 한 번. 잠금을 쓰면 켤 때의 값(KS_LOCK hw)
+  let hwInfo = null;
+  const hwNow = () => {
+    if (!hwInfo) {
+      hwInfo = on ? { termux: false, available: lk.hw, reason: lk.hw ? 'ok' : 'not-termux' } : require('./keystore').hwStatus();
+    }
+    return hwInfo;
+  };
+  const lockHint = () => {
+    const h = hwNow();
+    if (h.available) {
+      return [{ text: tr('Android Keystore 사용: PIN 4자리 이상'), style: 'dim' }];
+    }
+    if (h.termux && (h.reason === 'no-package' || h.reason === 'no-app')) {
+      return require('./keystore').installHint().map((t) => ({ text: tr(t), style: 'warn' }));
+    }
+    return [{ text: tr('PIN 8자리 이상 (숫자)'), style: 'dim' }];
+  };
+  const lf = {
+    hint: new Note({ key: 'lockHint', lines: lockHint }),
+    pin: new Field({ key: 'pin', label: on ? tr('현재 PIN') : tr('PIN'), secret: true, digits: true }),
+    newPin: new Field({ key: 'newPin', label: tr('새 PIN'), secret: true, digits: true, placeholder: tr('비워 두면 바꾸지 않음'), show: () => on }),
+    confirm: new Field({ key: 'pinConfirm', label: on ? tr('새 PIN 확인') : tr('PIN 확인'), secret: true, digits: true }),
+    idleD: new Field({ key: 'idleD', label: tr('마지막 사용 후 - 일'), value: lv.idleD, digits: true }),
+    idleH: new Field({ key: 'idleH', label: tr('- 시간'), value: lv.idleH, digits: true }),
+    idleM: new Field({ key: 'idleM', label: tr('- 분'), value: lv.idleM, digits: true }),
+    maxD: new Field({ key: 'maxD', label: tr('최대 유지 - 일'), value: lv.maxD, digits: true }),
+    maxH: new Field({ key: 'maxH', label: tr('- 시간'), value: lv.maxH, digits: true }),
+    maxM: new Field({ key: 'maxM', label: tr('- 분'), value: lv.maxM, digits: true }),
+    total: new Note({ key: 'lockTotal', lines: [{ text: tr('합계 최대 30일'), style: 'dim' }] }),
+  };
 
   const save = async () => {
     const tab = tabName();
     try {
+      if (tab === 'lock') {
+        const v = {};
+        ['pin', 'newPin', 'confirm', 'idleD', 'idleH', 'idleM', 'maxD', 'maxH', 'maxM'].forEach((k) => {
+          v[k] = lf[k].value;
+        });
+        const lines = saveLock(lk, v, store, Boolean(hwNow().available));
+        return { done: { status: 'saved', tab, message: lines.join('\n') } };
+      }
       if (tab === 'folder') {
         judged = ff.path.value;
         const r = saveFolder(state, { path: expandHome(ff.path.value), name: ff.name.value, pass: ff.pass.value, confirm: ff.confirm.value }, store);
@@ -309,7 +469,18 @@ async function syncScreen(req, store, term) {
       return { done: { status: 'saved', tab, message: r.message, next: r.next } };
     } catch (e) {
       const field = e.field || '';
-      if (tab === 'bitwarden') {
+      if (tab === 'lock') {
+        // 다시 받을 PIN 칸은 비운다(시간 칸 오류면 PIN 은 그대로)
+        if (field === 'pin') {
+          lf.pin.value = '';
+        } else if (field === 'newPin' || field === 'pinConfirm') {
+          lf.newPin.value = '';
+          lf.confirm.value = '';
+          if (!on) {
+            lf.pin.value = '';
+          }
+        }
+      } else if (tab === 'bitwarden') {
         bf.pw.value = '';
       } else if (field === 'pass') {
         ff.pass.value = '';
@@ -322,12 +493,19 @@ async function syncScreen(req, store, term) {
   };
 
   let start = 'tab';
+  // 해지 실패(잠금 끄기 등)를 셋업 화면으로 돌아와 보일 안내 줄
+  let info;
   for (;;) {
     const r = await runForm({
       title: `agent-keyring  ${tr('키링 동기화')}`,
       items: [tabs],
-      groups: [[apiKeyLink, bf.server, bf.id, bf.secret, bf.pw], [ff.path, ff.name, ff.pass, ff.confirm]],
+      groups: [
+        [apiKeyLink, bf.server, bf.id, bf.secret, bf.pw],
+        [ff.path, ff.name, ff.pass, ff.confirm],
+        [lf.hint, lf.pin, lf.newPin, lf.confirm, lf.idleD, lf.idleH, lf.idleM, lf.maxD, lf.maxH, lf.maxM, lf.total],
+      ],
       start,
+      info,
       status: () => state[tabName()].status,
       help: tr('Tab 다음 칸  ←/→ 탭  Ctrl+S 저장  Esc 닫기'),
       buttons: [
@@ -344,7 +522,19 @@ async function syncScreen(req, store, term) {
       return r;
     }
     const c = await confirmDisconnect(r.tab, term);
+    info = undefined;
     if (c) {
+      if (r.tab === 'lock') {
+        // 잠금 끄기는 열린 상태가 필요하다. 실패하면(잠김 등) 셋업 화면으로 돌아와 이유를 보인다
+        try {
+          const lines = require('./lockstore').disable(store);
+          return { status: 'saved', tab: r.tab, message: lines.join('\n'), disconnected: true };
+        } catch (e) {
+          info = [{ text: tr(e.message), style: 'err' }];
+          start = 'off';
+          continue;
+        }
+      }
       const lines = r.tab === 'folder' ? folder.disconnect({ removeFile: c.removeFile }, store) : bw.disconnect(store);
       return { status: 'saved', tab: r.tab, message: lines.join('\n'), disconnected: true };
     }
@@ -377,10 +567,44 @@ async function foldersScreen(req, store, term) {
   return result || { status: 'cancel' };
 }
 
+/**
+ * 잠금 해제 화면: PIN 칸 하나. 맞으면 상주 프로그램을 시작하고 {status: 'saved', message}, 취소하면 {status: 'cancel'}.
+ * 틀리거나 대기 중이면(lockstore 오류 문장에 연속 실패 횟수 · 남은 초) 화면에 보이고 PIN 칸을 비워 다시 받는다.
+ * PIN 은 이 화면에서만 받는다(인자 · 환경 변수 · 표준 입력으로 받지 않음)
+ */
+async function unlockScreen(req, store, term) {
+  const L = require('./lockstore');
+  const pin = new Field({ key: 'pin', label: tr('PIN'), secret: true, digits: true });
+  const result = await runForm({
+    title: `agent-keyring  ${tr('키링 잠금 해제')}`,
+    items: [pin],
+    info: [{ text: tr('직접 요청하지 않은 잠금 해제 창이면 취소하십시오.'), style: 'dim' }],
+    help: tr('Enter 잠금 해제  Esc 취소'),
+    buttons: [
+      {
+        label: tr('잠금 해제'),
+        action: () => {
+          if (!pin.value) {
+            return { message: [{ text: tr('PIN 을 입력하십시오'), style: 'err' }], error: 'pin', focus: 'pin' };
+          }
+          try {
+            return { done: { status: 'saved', message: L.unlock(store, pin.value) } };
+          } catch (e) {
+            pin.value = '';
+            return { message: [{ text: tr(e.message), style: 'err' }], error: 'pin', focus: 'pin' };
+          }
+        },
+      },
+      { label: tr('취소'), action: () => ({ done: { status: 'cancel' } }) },
+    ],
+  }, term);
+  return result || { status: 'cancel' };
+}
+
 /** ~ 로 시작하는 폴더 경로를 홈 폴더로 */
 function expandHome(p) {
   const s = String(p || '').trim();
   return s === '~' ? home() : s.startsWith('~/') ? path.join(home(), s.slice(2)) : s;
 }
 
-module.exports = { saveScreen, syncScreen, syncState, saveFolder, saveBitwarden, foldersScreen, expandHome };
+module.exports = { saveScreen, syncScreen, syncState, saveFolder, saveBitwarden, saveLock, foldersScreen, unlockScreen, expandHome };

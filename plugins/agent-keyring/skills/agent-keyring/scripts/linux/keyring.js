@@ -24,8 +24,13 @@
 //                                               save · edit · rename · delete · import 뒤에는 자동 동기화(Bitwarden 또는 폴더 연결 · autoSync 가 false 가 아닐 때)
 //   with NAME[:칸+칸][,NAME...] 명령 [인자...]  고른 칸만 환경 변수(<NAME>_USER · _PW · _URL · _MEMO)로 넣고 명령 하나 실행
 //   sync | sync --notice                        폴더 받기 -> Bitwarden 양방향 동기화 -> 폴더 쓰기 · 마지막 동기화 실패 알림
-//   setup                                       셋업 화면(키링 동기화): Bitwarden 탭(서버 주소 · API 키 · 마스터 암호) · 폴더 탭(폴더 · 기기 이름 · 동기화 암호).
-//                                               [저장]은 지금 탭만 처리한다. 폴더 탭은 연결 줄 다음에 첫 동기화 결과 줄을, Bitwarden 탭은 잠금 해제 줄 다음에 폴더 선택 결과를 출력한다
+//   setup                                       셋업 화면(키링 동기화): Bitwarden 탭(서버 주소 · API 키 · 마스터 암호) · 폴더 탭(폴더 · 기기 이름 · 동기화 암호) ·
+//                                               잠금 탭(PIN · 마지막 사용 후 시간 · 최대 유지 시간, [해지]는 잠금 끄기).
+//                                               [저장]은 지금 탭만 처리한다. 폴더 탭은 연결 줄 다음에 첫 동기화 결과 줄을, Bitwarden 탭은 잠금 해제 줄 다음에 폴더 선택 결과를,
+//                                               잠금 탭은 켜기 · 설정 변경 · 끄기 결과 줄을 출력한다
+//   unlock                                      PIN 잠금 해제 화면(PIN 은 이 화면에서만 받음). 잠금을 쓰지 않으면 "잠금을 쓰지 않습니다", 이미 열려 있으면 그 줄(종료 코드 0).
+//                                               띄울 터미널이 없으면 종료 코드 3 과 사용자가 직접 실행할 명령
+//   lock · status                               지금 잠금 · 잠금 상태 줄
 //   bitwarden setup | folders | disconnect | unlock | sync | status
 //                                               setup: 셋업 화면을 Bitwarden 탭으로 연다
 //                                               disconnect: Bitwarden 연결 해지(내부 항목 · 로컬 사본 · 기준 상태 · 설정을 지움, 바탕 저장소 항목과 금고는 그대로)
@@ -40,7 +45,7 @@
 //                                               평문 파일(.env · ~/.netrc · ~/.pgpass · ~/.aws/credentials · ~/.git-credentials)의 값을 옮김 (lib/importer.js)
 //   migrate [--dry-run]                         예전 접두어(aisecrets/ · env/) 항목 옮기기. 리눅스판은 처음부터 keyring/ 만 써서 대상이 없다
 //   update [--check | --notice | --refresh]     업데이트 확인 · 적용 · 알림 (lib/update.js). 목록이 --notice 를 부른다
-// 종료 코드: 0 성공, 1 실패, 2 오프라인 · 사용법 오류, 4 잠금 해제 필요, 5 마스터 암호 틀림, 44 항목 없음
+// 종료 코드: 0 성공, 1 실패, 2 오프라인 · 사용법 오류, 3 입력창을 띄울 터미널 없음, 4 잠금 해제 필요, 5 마스터 암호 틀림, 6 PIN 잠금 해제 필요, 44 항목 없음
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
@@ -169,6 +174,37 @@ function cmdLock() {
   return 0;
 }
 
+/**
+ * unlock: 잠금 해제 화면(lib/screens.js unlockScreen)으로 PIN 을 받는다. PIN 은 화면에서만 받고 인자 · 환경 변수 · 표준 입력으로 받지 않는다
+ * (인자가 있으면 사용법 오류). 잠금을 쓰지 않거나 이미 열려 있으면 화면을 띄우지 않는다
+ */
+async function cmdUnlock(args) {
+  if (args.length) {
+    out('사용: keyring.js unlock (PIN 은 잠금 해제 화면에서 입력)');
+    return 2;
+  }
+  const st = require('./lib/lockstore').lockState(openStore());
+  if (st === 'off') {
+    out('잠금을 쓰지 않습니다');
+    return 0;
+  }
+  if (st === 'open') {
+    out('이미 잠금을 해제했습니다');
+    return 0;
+  }
+  const r = await showScreen('unlock', {}, ['unlock']);
+  if (r.status === 'cancel') {
+    out('취소했습니다');
+    return 1;
+  }
+  if (r.status !== 'saved') {
+    out(r.message || '잠금을 해제하지 못했습니다');
+    return r.status === 'no-terminal' ? 3 : 1;
+  }
+  out(r.message);
+  return 0;
+}
+
 /** status: 잠금 상태 줄들 */
 function cmdStatus() {
   require('./lib/lockstore').status(openStore()).forEach(out);
@@ -208,10 +244,13 @@ function screenEnv() {
   return env;
 }
 
-/** 입력창 종류(save · sync · folders)에 맞는 화면 함수. 예전 종류 bitwarden 은 셋업 화면(sync) */
+/** 입력창 종류(save · sync · folders · unlock)에 맞는 화면 함수. 예전 종류 bitwarden 은 셋업 화면(sync) */
 function screenFor(screens, kind) {
   if (kind === 'save') {
     return screens.saveScreen;
+  }
+  if (kind === 'unlock') {
+    return screens.unlockScreen;
   }
   return kind === 'folders' ? screens.foldersScreen : screens.syncScreen;
 }
@@ -226,7 +265,8 @@ async function showScreen(kind, req, manualArgs) {
   const job = makeJob(Object.assign({ kind, env: screenEnv() }, req));
   try {
     // 팝업 제목(tmux display-popup -T)은 창 문구
-    const r = runVisible(job, [NODE, SELF, 'tui', job.req], kind === 'save' ? tr('키링 저장') : kind === 'folders' ? tr('키링 Bitwarden 폴더') : tr('키링 동기화'));
+    const title = kind === 'save' ? tr('키링 저장') : kind === 'folders' ? tr('키링 Bitwarden 폴더') : kind === 'unlock' ? tr('키링 잠금 해제') : tr('키링 동기화');
+    const r = runVisible(job, [NODE, SELF, 'tui', job.req], title);
     if (r.result) {
       return r.result;
     }
@@ -827,6 +867,7 @@ async function cmdFolder(args) {
  * 셋업: 셋업 화면(lib/screens.js syncScreen)을 띄우고 결과 줄을 출력한다. 값(암호 · API 키)은 화면 안에서만 쓴다.
  *   폴더 탭 [저장]: 연결(또는 경로 · 기기 이름 변경) 줄 -> 첫 동기화 결과 줄(실패하면 "첫 동기화 종료 코드: N" 도) -> 기기 이름을 바꿨으면 예전 이름 파일 정리 줄
  *   Bitwarden 탭 [저장]: 잠금 해제 줄 -> 동기화할 폴더 선택 화면. 해지: 해지 줄
+ *   잠금 탭 [저장]: 잠금 켜기 · 설정 변경 줄. 해지: 잠금 끄기 줄(동기화하지 않음)
  *   닫으면 "취소했습니다"(종료 코드 1), 띄울 터미널이 없으면 종료 코드 3 과 사용자가 직접 실행할 명령
  * @param {string} [tab] 처음 열 탭(bitwarden | folder). 없으면 폴더만 연결된 PC 는 폴더, 그 밖에는 Bitwarden
  */
@@ -924,6 +965,7 @@ async function main(argv) {
     case 'with': return cmdWith(args);
     case 'sync': return cmdSync(args);
     case 'lock': return cmdLock();
+    case 'unlock': return cmdUnlock(args);
     case 'status': return cmdStatus();
     case 'setup': return cmdSetup(args);
     case 'tui': return cmdTui(args);
@@ -934,7 +976,7 @@ async function main(argv) {
     case 'bitwarden': return cmdBitwarden(args);
     case 'folder': return cmdFolder(args);
     default:
-      out('사용: keyring.js list | get | save | edit | rename | delete | with | sync | lock | status | setup | store | import | migrate | update | bitwarden | folder');
+      out('사용: keyring.js list | get | save | edit | rename | delete | with | sync | lock | unlock | status | setup | store | import | migrate | update | bitwarden | folder');
       return 2;
   }
 }
