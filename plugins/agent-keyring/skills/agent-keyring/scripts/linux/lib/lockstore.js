@@ -12,7 +12,7 @@ const path = require('path');
 const vault = require('./vault');
 const keystore = require('./keystore');
 const agent = require('./agent');
-const { confDir, ensureDir, writeFileAtomic, sleep, readConfig } = require('./common');
+const { confDir, ensureDir, writeFileAtomic, sleep, readConfig, lock: dirLock, unlock: dirUnlock } = require('./common');
 
 const LOCK_ITEM = 'KS_LOCK';
 const LOCK_MSG = '키링이 잠겨 있습니다. keyring.js unlock 으로 PIN 을 입력하십시오.';
@@ -530,8 +530,10 @@ function status(inner) {
 /**
  * PIN 분실 초기화. 셋업 화면 잠금 탭의 [PIN 분실](확인 화면을 거침)에서만 부른다(명령으로는 열지 않음: 에이전트가 실행할 수 없게).
  * PIN · Keystore 없이 동작한다(잠긴 상태 · Keystore 키를 잃은 경우 · 잠금 설정이 손상된 경우 포함). 순서:
+ *   0. 동기화 잠금(sync.lock)을 잡는다. 진행 중인 동기화가 있으면 거부한다(해지 뒤 기준 상태를 다시 쓰지 못하게). 모든 경로에서 놓는다
  *   1. Bitwarden · 폴더 연결 해지(기존 disconnect: 내부 항목 · 기준 상태 · 설정, 그리고 원래 수정 시각 기록부).
- *      다시 연결하면 첫 동기화(합치기)라 이 PC 에서 지운 항목이 다른 기기로 퍼지지 않는다
+ *      다시 연결하면 첫 동기화(합치기)라 이 PC 에서 지운 항목이 다른 기기로 퍼지지 않는다.
+ *      폴더는 초기화 표시(folder.markReset)를 남겨, 다시 연결한 뒤 첫 동기화가 폴더의 이 PC 예전 파일에서 항목을 받게 한다
  *   2. ks1: 값 항목 · KS_BW_* · KS_FOLDER_KEY 를 지우고, 모두 지웠으면 KS_LOCK · lock-fails.json 을 지운다(평문 항목은 남김)
  *   3. 상주 프로그램 종료
  * @return {string[]} 결과 줄(지운 항목 이름 포함, 값 없음)
@@ -541,10 +543,25 @@ function resetLost(inner) {
   if (!base.get(LOCK_ITEM, false)) {
     throw new Error('잠금을 쓰지 않습니다');
   }
+  const syncLock = path.join(ensureDir(confDir()), 'sync.lock');
+  if (!dirLock(syncLock, 0)) {
+    throw new Error('동기화가 진행 중입니다. 동기화가 끝난 뒤 다시 실행하십시오.');
+  }
+  try {
+    return resetLocked(base);
+  } finally {
+    dirUnlock(syncLock);
+  }
+}
+
+/** resetLost 의 본문(sync.lock 을 잡은 뒤) */
+function resetLocked(base) {
   const c = readConfig();
   const was = [c.bitwarden && c.bitwarden.server ? 'Bitwarden' : '', c.folder && c.folder.path ? '폴더' : ''].filter(Boolean);
+  const folder = require('./folder');
   require('./bitwarden').disconnect(base);
-  require('./folder').disconnect({ removeFile: false }, base);
+  folder.disconnect({ removeFile: false }, base);
+  folder.markReset();
   fs.rmSync(path.join(confDir(), 'orig.json'), { force: true });
   const all = base.all();
   const sealed = Object.keys(all).filter((n) => n !== LOCK_ITEM && vault.isSealed(all[n].pw)).sort();

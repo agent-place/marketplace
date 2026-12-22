@@ -170,11 +170,13 @@ If you forget the PIN, reset it with [Forgot PIN] on the Lock tab of the setup w
 
 - It runs only after you choose [Reset] on the confirmation screen. The button selected first is [Cancel]
 - It works without the PIN or Android Keystore. It also runs while locked or after the Keystore key is lost
+- If a sync is in progress, the reset does not run and shows "A sync is in progress". Nothing is deleted
 - Steps
   1. Disconnects Bitwarden and the sync folder (internal items, sync baseline, original modification time record, settings). This device's file in the folder is not deleted
-  2. Deletes the encrypted items, the Bitwarden and folder sync internal items (`KS_BW_*`, `KS_FOLDER_KEY`), the lock settings (`KS_LOCK`) and the PIN failure record. Unencrypted items remain
+  2. Deletes the encrypted items, the Bitwarden and folder sync internal items (`KS_BW_*`, `KS_FOLDER_KEY`), the lock settings (`KS_LOCK`) and the PIN failure record. Unencrypted items remain. However, an item whose real password starts with `ks1:` cannot be told apart from an encrypted value, so it is deleted too
   3. Stops the resident process
 - When you reconnect Bitwarden or the sync folder in the setup window afterwards, the first sync brings the items back. Because the baseline was removed, the items deleted on this device are not deleted on other devices
+- Reconnecting the sync folder also brings back the items in this device's previous file in the folder. The same holds when you reconnect under a different device name
 - Items never synced through Bitwarden or a sync folder cannot be recovered
 
 ### Other agents (manual installation)

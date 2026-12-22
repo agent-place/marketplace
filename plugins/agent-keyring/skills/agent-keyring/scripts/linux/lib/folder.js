@@ -5,6 +5,9 @@
 // 저장 위치
 //   폴더 키: 바탕 저장소의 keyring/KS_FOLDER_KEY (사용자 이름 = 키 ID, 암호 = 폴더 키 base64)
 //   폴더 경로 · 기기 ID · 기기 이름: config.json 의 folder { path, device: { id, name } }. 해지하면 path 만 지운다
+//   PIN 분실 초기화(lockstore.resetLost)는 folder.resetAt 을 남기고 self.keyring 을 지운다(markReset). 표시가 있는 동안 syncIn 은 폴더의
+//   이 PC 예전 파일을 다른 기기 파일처럼(기준 없이) 합쳐 항목을 되찾고, syncOut 은 그 파일을 이전 기록으로 쓰지 않는다(삭제 기록을 만들지 않음).
+//   그 동기화의 syncIn 이 실패 없이 끝났을 때만 syncOut 이 쓰고 표시를 지운다
 //   설정 폴더의 folder/: lock.json(감싼 폴더 키 · salt, 값 없음), self.keyring(이 PC 파일의 사본. 폴더에서 파일이 사라져도 삭제 기록 · 순번을 이음),
 //     base/<기기 ID>.json(기기 파일별 병합 기준: 순번 · 항목별 값 해시), last-in(마지막으로 읽은 폴더 파일들의 수정 시각 · 크기. 자동 받기 판정용)
 // 동기화 한 번은 syncIn(다른 기기 파일 -> 바탕 저장소) -> Bitwarden 동기화(연결돼 있으면) -> syncOut(바탕 저장소 -> 이 PC 파일) 순서다(keyring.js cmdSync).
@@ -556,6 +559,8 @@ function statusText(store) {
 
 // syncIn 이 모은 밀린 값(이름 -> [{user, pw, at}]). 같은 실행의 syncOut 이 이 PC 파일의 이전 값 기록에 넣는다
 let HIST = {};
+// 이 실행의 syncIn 이 PIN 분실 초기화 뒤 이 PC 예전 파일을 실패 없이 합쳤는지(syncOut 이 쓸 수 있는지)
+let RESET_IN = false;
 
 /**
  * 폴더 받기: 폴더의 다른 기기 파일을 바탕 저장소에 반영한다. 이 PC 기기 ID 의 파일은 이름과 관계없이 빼고,
@@ -566,6 +571,7 @@ let HIST = {};
  */
 function syncIn(store, ledger) {
   HIST = {};
+  RESET_IN = false;
   const counts = { down: 0, delLocal: 0, conflict: 0, fail: 0 };
   const res = { lines: [], counts, readOnly: [], missing: false, items: 0 };
   const st = state(store);
@@ -584,6 +590,9 @@ function syncIn(store, ledger) {
   const { items: local, unreadable } = readLocal(store);
   const own = ownPrev(st);
   const ownDeleted = own.body ? own.body.deleted : {};
+  // PIN 분실 초기화 뒤 첫 동기화: 이 PC 의 예전 파일도 기준 없이 합친다(그 파일에만 있던 항목을 되찾음)
+  const reset = isReset();
+  let resetOk = true;
   const origOf = (n) => F.effectiveOrig(local[n], ledger[n]);
   const seen = {};
   const byDev = {};
@@ -594,7 +603,7 @@ function syncIn(store, ledger) {
       return;
     }
     const id = x.header.device.id;
-    if (id === st.device.id) {
+    if (id === st.device.id && !reset) {
       return;
     }
     if (!byDev[id] || x.header.seq > byDev[id].header.seq) {
@@ -602,10 +611,14 @@ function syncIn(store, ledger) {
     }
   });
   Object.keys(byDev).map((id) => byDev[id]).sort((a, b) => (a.file < b.file ? -1 : 1)).forEach((x) => {
+    const mine = x.header.device.id === st.device.id;
     let dev;
     try {
       dev = F.decode(x.text, st.key);
     } catch (e) {
+      if (mine) {
+        resetOk = false;
+      }
       // 풀지 못한 파일의 기기 이름은 확인되지 않은 값이라 줄바꿈 · 제어 문자를 뺀다(F.label)
       res.lines.push(e.code === 'keyid' ? `다른 동기화 암호로 만든 파일을 건너뛰었습니다: ${F.label(x.header.device.name)}` : `손상된 파일을 건너뛰었습니다: ${x.file}`);
       return;
@@ -618,7 +631,7 @@ function syncIn(store, ledger) {
       }
     });
     const id = dev.header.device.id;
-    const base = readBase(id);
+    const base = mine ? null : readBase(id);
     const r = F.mergeDevice({
       local, origOf, readOnly: ro, ownDeleted, base, dev: { header: dev.header, body: { items: devItems } }, hk, label: F.label(dev.header.device.name), unreadable,
     });
@@ -662,6 +675,14 @@ function syncIn(store, ledger) {
     if (failed.length) {
       // 순번을 올리면 다음 동기화가 같은 파일을 "변경 없음"으로 건너뛰어 다시 시도하지 않는다. 반영한 항목은 새 해시라 다시 받지 않는다
       r.base.seq = base ? base.seq : 0;
+      resetOk = resetOk && !mine;
+    }
+    if (mine) {
+      // 이 PC 파일의 기준은 남기지 않는다(다음 동기화부터 이 PC 파일은 다시 받지 않음)
+      Object.keys(r.hist).forEach((n) => {
+        HIST[n] = (HIST[n] || []).concat(r.hist[n]);
+      });
+      return;
     }
     writeBase(id, r.base);
     Object.keys(r.hist).forEach((n) => {
@@ -670,7 +691,27 @@ function syncIn(store, ledger) {
   });
   writeSeen(seen);
   res.items = Object.keys(local).length;
+  RESET_IN = reset && resetOk && !unreadable.length;
   return res;
+}
+
+/** PIN 분실 초기화 표시(config.json folder.resetAt)가 있는지 */
+function isReset() {
+  const f = readConfig().folder || {};
+  return Boolean(f.resetAt);
+}
+
+/**
+ * PIN 분실 초기화(lockstore.resetLost)가 부른다. folder/self.keyring 을 지우고, 기기 ID 가 있으면 folder.resetAt 을 남긴다.
+ * 표시가 있는 동안 다시 연결한 폴더의 첫 동기화가 이 PC 예전 파일의 항목을 되찾고 삭제 기록을 만들지 않는다(syncIn · syncOut)
+ */
+function markReset() {
+  fs.rmSync(selfFile(), { force: true });
+  const c = readConfig();
+  if (c.folder && c.folder.device && c.folder.device.id) {
+    c.folder.resetAt = nowIso();
+    writeConfig(c);
+  }
 }
 
 /** 폴더의 기기 파일 목록 줄. "  <파일>   MM-DD HH:mm (이 PC)" */
@@ -702,9 +743,16 @@ function syncOut(store, ledger) {
   }
   const { items: local, unreadable } = read;
   const own = ownPrev(st);
+  const reset = isReset();
+  if (reset && !RESET_IN) {
+    // 이 PC 예전 파일을 아직 되찾지 못했다(받기 실패 · 받기 없이 쓰기). 덮어쓰면 그 파일에만 있던 항목을 잃으므로 쓰지 않는다
+    HIST = {};
+    throw new Error('PIN 분실 초기화 뒤 이 PC 의 예전 파일에서 아직 받지 못해 쓰지 않았습니다. 다시 동기화하십시오');
+  }
   const now = nowIso();
+  // 초기화 뒤 첫 쓰기는 예전 파일을 이전 기록으로 쓰지 않는다(지운 항목을 삭제로 기록하지 않게). 순번은 이어 간다
   const body = F.snapshot({
-    local, readOnly: readOnlyNames(ledger), origOf: (n) => F.effectiveOrig(local[n], ledger[n]), prev: own.body, hist: HIST, now, unreadable,
+    local, readOnly: readOnlyNames(ledger), origOf: (n) => F.effectiveOrig(local[n], ledger[n]), prev: reset ? null : own.body, hist: HIST, now, unreadable,
   });
   HIST = {};
   // 쓸 내용(현재 값, 이전 값 기록)에 암호화된 값(ks1:)이 있으면 파일을 쓰지 않는다
@@ -719,7 +767,7 @@ function syncOut(store, ledger) {
   });
   const target = path.join(st.path, F.fileName(st.device.name));
   let same = false;
-  if (own.body && own.header.device.name === st.device.name && canon(own.body) === canon(body)) {
+  if (!reset && own.body && own.header.device.name === st.device.name && canon(own.body) === canon(body)) {
     try {
       const h = F.parse(fs.readFileSync(target, 'utf8'));
       same = h.device.id === st.device.id && h.seq === own.seq;
@@ -732,6 +780,14 @@ function syncOut(store, ledger) {
     writeFileAtomic(target, text, 0o600);
     ensureDir(folderDir());
     writeFileAtomic(selfFile(), text, 0o600);
+  }
+  if (reset) {
+    const c = readConfig();
+    if (c.folder) {
+      delete c.folder.resetAt;
+      writeConfig(c);
+    }
+    RESET_IN = false;
   }
   // 이 PC 가 쓴 파일은 자동 받기 대상이 아니다
   try {
@@ -810,6 +866,6 @@ function status(store) {
 }
 
 module.exports = {
-  KEY_ITEM, DEFAULT_DIR, lib, state, connect, disconnect, syncIn, syncOut, freshFiles, status,
+  KEY_ITEM, DEFAULT_DIR, lib, state, connect, disconnect, markReset, syncIn, syncOut, freshFiles, status,
   needsConfirm, update, removeOldFile, statusText, expandHome, shown, shortTime, FolderError,
 };

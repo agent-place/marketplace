@@ -82,7 +82,7 @@ When on, item passwords are encrypted (`ks1:`) with a master key created per dev
   - The record is `agent-exit.json` in the config folder (reason and time, permission 600). It holds no secrets
 
 - While locked
-  - `list` and `get NAME user|site|memo` work as usual
+  - `list` and `get NAME user|site|memo` work as usual. `get NAME` returns only the username, website and memo, never the password (without a field it prints usage and exits 2). The password is used only through `with`
   - Commands that must read or encrypt a value (`with`, `save`, `edit`, `rename`, `sync`, `import apply`) end, when not run in a terminal (AI, cron), with exit code 6 and standard error `키링이 잠겨 있습니다. keyring.js unlock 으로 PIN 을 입력하십시오.` (the keyring is locked; enter the PIN with keyring.js unlock), without a screen
     - `save` stops before opening the save window, `import apply` before reading the source files (no item is moved)
   - When the user runs the same command directly in a terminal (standard input and output both terminals), it opens the unlock screen. If the PIN is correct, it runs the same command once more; cancelling the screen ends with exit code 6. The PIN is taken only on this screen
@@ -105,12 +105,17 @@ When on, item passwords are encrypted (`ks1:`) with a master key created per dev
 If the PIN is forgotten, the encrypted values saved on this device cannot be decrypted. Items synced through Bitwarden or a sync folder remain in Bitwarden and on other devices.
 When the user says they forgot the PIN, open `$K setup` and tell them to choose `[PIN 분실]` (Forgot PIN) on the Lock tab. The user chooses the reset in the window. It cannot be run as a command (the AI does not run it).
 
-- Confirmation screen: states that every encrypted item on this device is deleted, Bitwarden and the folder are disconnected and the lock is turned off, and that items never synced cannot be recovered. The cursor starts on `[취소]` (Cancel)
+- Confirmation screen: states that every encrypted item on this device is deleted, Bitwarden and the folder are disconnected and the lock is turned off, that items never synced cannot be recovered, and that reconnecting the folder also brings back the items in this PC's previous file in the folder. The cursor starts on `[취소]` (Cancel)
 - Works without the PIN or Android Keystore (including while locked and when the Keystore key is lost)
+- If a sync is in progress (`sync.lock` in the config folder), the reset does not run and shows `동기화가 진행 중입니다. 동기화가 끝난 뒤 다시 실행하십시오.` (a sync is in progress; run it again after the sync ends). Nothing is deleted. During the reset, `sync.lock` is held so that no sync can run in between
 - Order
-  1. Disconnect Bitwarden and the folder (internal items, sync baseline, original modification time record, settings). This PC's file in the folder is not deleted
+  1. Disconnect Bitwarden and the folder (internal items, sync baseline, original modification time record, settings). This PC's file in the folder is not deleted. A device that had the folder connected keeps a reset marker (`folder.resetAt` in the settings)
   2. Delete encrypted (`ks1:`) items, `KS_BW_*` and `KS_FOLDER_KEY`; once all are deleted, delete `KS_LOCK` and `lock-fails.json`. Unencrypted items remain
+     - A plaintext item whose real password starts with `ks1:` cannot be told apart from an encrypted value, so it is deleted too (its name appears in the result line)
   3. Stop the background process
 - Result lines: `PIN 분실 초기화: 암호화된 항목 N개를 지우고 잠금을 껐습니다 (이름, ...)` (lost-PIN reset: deleted N encrypted items and turned the lock off (names)), `연결 해지: ...` (disconnected: ...), and a reconnect hint. Report them as they are
 - When Bitwarden or the sync folder is then reconnected in setup, the first sync (merge) brings the items back. Because the baseline was removed, items deleted on this device are not deleted on other devices. Turn the lock on again if needed
+- After the folder is reconnected, the first sync merges this PC's previous file in the folder like another device's file (no baseline), so items that existed only in that file come back too. The same holds when the folder is reconnected under a different device name (the file under the old name stays)
+  - This first sync does not use the previous file as the prior record, so it leaves no deletion markers in this PC's file. This PC's file is written, and the reset marker cleared, only in a run whose pull completed
+  - If the pull fails, this PC's file is not written and the line `실패: 폴더에 쓰지 못했습니다 (PIN 분실 초기화 뒤 이 PC 의 예전 파일에서 아직 받지 못해 쓰지 않았습니다. 다시 동기화하십시오)` (failed: could not write to the folder; after the lost-PIN reset, this PC's previous file has not been read yet; sync again) is left. Report it as it is, check that the folder is reachable, then reconcile with `$K sync`
 

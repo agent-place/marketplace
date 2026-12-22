@@ -41,7 +41,7 @@ node $D/linux/keyring.js sync       # Linux
 - Store lines (report as they are; the store name differs by OS)
   - `실패: 키체인에서 값을 읽지 못해 동기화하지 않은 항목: NAME, …` (failed: items not synced because their values could not be read from Keychain): items that are listed but whose values could not be read (locked store, access denied). They are not treated as deleted, and no pull, upload or deletion happens for them. This PC's file keeps the previous content. Guide the user to unlock the store and sync again
   - `실패: 키체인 항목 목록을 읽지 못해 동기화하지 않았습니다 (<이유>)` (failed: could not read the Keychain item list, not synced (<reason>)): all three steps of that run are skipped (so an empty list is not taken as everything deleted). On Windows, Credential Manager list errors other than "no items" (error 1168) come out as this line (SSH key logon sessions, etc.)
-- Exit codes: 0 success, 1 failure (including partial item failures), 2 offline, 4 unlock required (enter the master password in setup), 5 wrong master password
+- Exit codes: 0 success, 1 failure (including partial item failures), 2 offline, 4 unlock required (enter the master password in setup), 5 wrong master password, 6 keyring locked (Linux PIN lock; see the exit code 6 rule in the "Use" section of SKILL.md and "PIN lock" in `references/linux.md`)
 - Each result is written to `last-sync.log` in the config folder (last line `== 결과: 종료 코드 N · <UTC 시각> ==` (result: exit code N · <UTC time>)). The list reads this record to show notices
 - Even offline, save, rename, delete and use work in the OS store as usual. They are applied to Bitwarden and this PC's file on the next sync
 

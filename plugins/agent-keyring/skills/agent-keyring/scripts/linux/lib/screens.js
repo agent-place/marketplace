@@ -387,6 +387,7 @@ async function confirmForgot(term) {
       { text: tr('이 기기의 암호화된 항목을 모두 지우고 Bitwarden · 폴더 연결을 해지한 뒤 잠금을 끕니다.'), style: 'warn' },
       { text: tr('Bitwarden 이나 동기화 폴더로 동기화하지 않은 항목은 복구할 수 없습니다.'), style: 'warn' },
       { text: tr('초기화한 뒤 셋업에서 Bitwarden 이나 폴더를 다시 연결해 항목을 받으십시오.'), style: 'dim' },
+      { text: tr('폴더를 다시 연결하면 폴더에 남은 이 PC 의 예전 파일에 있던 항목도 돌아옵니다.'), style: 'dim' },
     ],
     start: 'cancel',
     help: tr('←/→ 버튼  Enter 확인  Esc 취소'),
