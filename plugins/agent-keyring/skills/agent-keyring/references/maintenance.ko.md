@@ -1,17 +1,17 @@
 # 업데이트 · 예전 셸 로드 줄 정리 · 예전 항목 옮기기
 
-`$D` 는 스킬 폴더의 `scripts/`, `$PS` 는 `powershell.exe -NoProfile -ExecutionPolicy Bypass -File` 이다(SKILL.md 첫머리). 비밀 값은 출력 · 기록하지 않는다.
+`$D` 는 스킬 폴더의 `scripts/`, `$PS` 는 `powershell.exe -NoProfile -ExecutionPolicy Bypass -File` 이다(SKILL.ko.md 첫머리). 비밀 값은 출력 · 기록하지 않는다.
 
 ## 업데이트
-**자동 확인은 따로 실행하지 않는다.** SKILL.md 의 목록 출력 끝에 알릴 것이 있을 때만 `[agent-keyring 알림]` 으로 시작하는 줄이 붙는다.
+**자동 확인은 따로 실행하지 않는다.** SKILL.ko.md 의 목록 출력 끝에 알릴 것이 있을 때만 `[agent-keyring 알림]` 으로 시작하는 줄이 붙는다.
 - 알림이 있으면 하던 작업을 마친 뒤 사용자에게 짧게 전한다. 없으면 아무것도 하지 않는다. 사용자 동의 없이 적용하지 않는다
 - 새 버전 알림이면 설치 방법을 안내하지 말고 변경 내역을 2~3줄로 요약해 "지금 이 세션에서 업데이트할까요?" 라고 묻는다. 긍정 답이 오면 아래 적용 명령(`$D/update.sh`, Windows `$PS $D/windows/update.ps1`)을 실행하고 결과를 알린다. 거절하면 이 세션에서는 다시 묻지 않는다(새 버전 알림은 일주일에 한 번 다시 나올 수 있다)
 - 알림 내용: 지난번 뒤 바뀐 버전의 변경 내역(한 번), 새 버전 · 그 변경 내역(확인한 주에 한 번), 예전 셸 로드 줄(일주일에 한 번)
-- `만료 지남` · `만료 임박` 알림은 항목 메모의 만료일에서 나온다. SKILL.md 의 목록 절을 따른다
-- `Bitwarden 과 동기화하지 못했습니다` · `폴더와 동기화하지 못했습니다` 알림은 마지막 동기화 결과에서 나온다. `references/sync.md` 의 "자동 동기화 · 자동 받기" 를 따른다
+- `만료 지남` · `만료 임박` 알림은 항목 메모의 만료일에서 나온다. SKILL.ko.md 의 목록 절을 따른다
+- `Bitwarden 과 동기화하지 못했습니다` · `폴더와 동기화하지 못했습니다` 알림은 마지막 동기화 결과에서 나온다. `references/sync.ko.md` 의 "자동 동기화 · 자동 받기" 를 따른다
 - GitHub 확인은 일주일에 한 번만 한다. 목록은 그 결과를 기다리지 않고(확인용 프로세스를 띄우고 바로 끝남), 결과는 다음 목록 때 알린다.
   스케줄 등록 · 상주 프로그램은 없다. 기록: macOS `~/.cache/agent-keyring/`, Windows `%LOCALAPPDATA%\agent-keyring\` 의 `last-check` · `notified` · `latest-CHANGELOG.md`
-- 셸 로드 줄 안내가 있으면 `references/maintenance.md` 의 "예전 셸 로드 줄 정리"을 따른다
+- 셸 로드 줄 안내가 있으면 `references/maintenance.ko.md` 의 "예전 셸 로드 줄 정리" 를 따른다
 
 "업데이트 확인해줘" · "스킬 업데이트해줘" 처럼 사용자가 요청할 때만 아래를 실행한다. 이때는 바로 GitHub 를 확인한다.
 ```bash

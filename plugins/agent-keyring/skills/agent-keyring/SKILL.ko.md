@@ -10,6 +10,18 @@ description: 에이전트 키링. 로그인 자동화(터미널 DB 접속 · API
 이 스킬의 중심은 AI 가 로그인 자동화(터미널 · 브라우저 · 앱)에서 아이디 · 암호를 안전하게 꺼내 쓰는 것이다.
 안전하다는 것은 값이 저장소에서 입력할 곳(명령 · 입력칸)으로 바로 가고, AI 의 대화 · 도구 인자 · 출력 · 로그에는 남지 않는다는 뜻이다.
 
+## 응답 언어
+사용자에게는 OS 로케일의 언어로 답한다. 언어는 세션마다 한 번, 저장 창 · 셋업 창과 같은 규칙으로 정한다.
+- 로케일 값
+  - macOS: 첫 번째 선호 언어(`defaults read -g AppleLanguages` 의 첫 값)
+  - Windows: 표시 언어(PowerShell `(Get-UICulture).Name`)
+  - 리눅스 · Termux: `LC_ALL` · `LC_MESSAGES` · `LANG` 중 처음 비어 있지 않은 값
+- 환경 변수 `AGENT_KEYRING_LANG` 이 `ko` 또는 `en` 이면 로케일 값 대신 그 언어(한국어 · 영어)로 정한다
+- 로케일 값이 `ko`(`ko-KR` · `ko_KR.UTF-8` 등)이거나, 비었거나, `C` · `POSIX` 이거나, `C.`(예: `C.UTF-8`)로 시작하면 한국어로 답한다. 그 밖에는 로케일 값의 언어로 답한다(예: `en-US` 는 영어)
+- 저장 창 · 셋업 창은 같은 규칙에 따라 한국어로 정해지면 한국어, 그 밖에는 영문으로 보인다
+- 스크립트의 출력 줄은 로케일과 관계없이 한글이다. 사용자에게는 응답 언어로 옮겨 전한다. 값 · 항목 이름 · 명령은 옮기거나 바꾸지 않는다
+- 값(암호)은 어느 언어로 답하든 출력 · 파일 저장 · 로그 · 대화에 남기지 않는다
+
 ## 우선순위 (다른 인증 방법 먼저)
 키링은 대체 수단이다. 작업하는 도구 · 에이전트가 기본으로 쓰는 인증 방법이 있으면 그것을 먼저 쓴다.
 - 브라우저: 그 브라우저에 설치된 암호 관리자의 자동 채우기(Bitwarden 확장 · 브라우저 내장 암호 관리자), 이미 로그인된 세션 · 쿠키, SSO, 패스키
@@ -26,7 +38,7 @@ description: 에이전트 키링. 로그인 자동화(터미널 DB 접속 · API
 (예: "Bitwarden 확장 자동 채우기가 비어 있어 키링 항목 GITHUB 를 씀"). 키링에도 맞는 항목이 없으면 아래 "필요할 때 저장" 을 따른다.
 
 비밀 값은 OS 저장소에 저장한다. macOS 는 로그인 키체인의 일반 암호 항목, Windows 는 자격 증명 관리자의 일반 자격 증명이다.
-Bitwarden 을 연결하면 같은 항목이 Bitwarden 금고의 `keyring` 폴더에도 암호화된 채로 동기화된다(`references/sync.md`).
+Bitwarden 을 연결하면 같은 항목이 Bitwarden 금고의 `keyring` 폴더에도 암호화된 채로 동기화된다(`references/sync.ko.md`).
 동기화 폴더를 연결하면 기기마다 암호화 파일(`<기기 이름>.keyring`)을 그 폴더에 쓰고 다른 기기 파일을 읽어 맞춘다. 파일은 사용자가 내부망 PC 와 옮긴다(USB · 망연계).
 셸 설정 · 파일에 값을 적지 않는다. 셸 시작 때 환경 변수로 올리지도 않는다(2.2.0~).
 비밀 값이 필요한 명령을 실행할 때만, 그 작업에 필요한 항목만 저장소에서 읽어 그 명령 하나에 환경 변수로 넣는다(아래 사용 절). 명령이 끝나면 사라진다.
@@ -36,7 +48,7 @@ Bitwarden 을 연결하면 같은 항목이 Bitwarden 금고의 `keyring` 폴더
 설치 방식 · 버전마다 경로가 다르므로 고정 경로를 쓰지 않는다. OS 는 POSIX 셸에서 `uname` 으로 가른다.
 - `Darwin`: macOS, `scripts/`
 - `MINGW*` · `MSYS*`: Windows Git Bash, `scripts/windows/`. PowerShell 로만 실행할 수 있어도 Windows 로 본다
-- `Linux`(Termux 포함): `node $D/linux/keyring.js <명령>`. 명령 · 출력은 macOS 와 같다. 먼저 `references/linux.md` 를 읽는다(리눅스에만 있는 PIN 잠금 포함)
+- `Linux`(Termux 포함): `node $D/linux/keyring.js <명령>`. 명령 · 출력은 macOS 와 같다. 먼저 `references/linux.ko.md` 를 읽는다(리눅스에만 있는 PIN 잠금 포함)
 
 Windows 의 PowerShell 스크립트는 `powershell.exe -NoProfile -ExecutionPolicy Bypass -File <스크립트>` 로 실행한다 (아래 `$PS`).
 
@@ -54,7 +66,7 @@ Windows 의 PowerShell 스크립트는 `powershell.exe -NoProfile -ExecutionPoli
 `keyring/<NAME>` 항목은 등록 없이 이름만으로 명령에 넣을 수 있다. 서비스마다 따로 설정하지 않는다.
 - 넣으면 생기는 변수: `<NAME>_USER` = 사용자 이름, `<NAME>_PW` = 암호, `<NAME>_URL` = 웹사이트, `<NAME>_MEMO` = 메모 (웹사이트 · 메모는 있을 때만)
 - 예: `keyring/GITHUB` → `GITHUB_USER` · `GITHUB_PW`, `keyring/DEV_DB` → `DEV_DB_USER` · `DEV_DB_PW` · `DEV_DB_URL`
-- 셸 시작 때 등록하지 않는다. 2.1.x 이하가 `~/.zshrc` · PowerShell 프로필에 넣은 로드 줄은 아무것도 하지 않는다(정리: `references/maintenance.md`)
+- 셸 시작 때 등록하지 않는다. 2.1.x 이하가 `~/.zshrc` · PowerShell 프로필에 넣은 로드 줄은 아무것도 하지 않는다(정리: `references/maintenance.ko.md`)
 
 값(암호)은 출력 · 파일 저장 · 로그 · 대화에 남기지 않는다. 확인이 필요하면 길이나 종료 코드만 본다.
 
@@ -63,14 +75,13 @@ Windows 의 PowerShell 스크립트는 `powershell.exe -NoProfile -ExecutionPoli
 
 | 요청 · 상황 | 문서 |
 |---|---|
-| "셋업해줘", "Bitwarden 연결해줘", "폴더 동기화 연결해줘", "내부망 PC 연결", "동기화 설정", "동기화할 폴더 바꿔줘", 동기화가 "잠금 해제가 필요합니다" · "로그인에 실패했습니다" 로 멈춤 | `references/setup.md` |
-| "동기화해줘", "Bitwarden 연결 해지해줘", "폴더 동기화 해지해줘", "동기화 폴더 상태", 동기화 암호 분실, 동기화 · 자동 동기화 · 자동 받기 출력(폴더 줄 · 기기 파일 목록 포함), 목록 알림 "Bitwarden 과 · 폴더와 동기화하지 못했습니다", 2.x(age · git) 동기화에서 옮기기 | `references/sync.md` |
-| "키링 잠금 켜줘" · "키링 잠가줘" · "키링 잠금 해제" · "잠금 상태", 리눅스 명령이 종료 코드 6 으로 끝남, 목록 표준 오류의 `잠겨 있어 동기화를 건너뜀` · `N시간 뒤 잠김` | `references/linux.md` 의 "잠금(PIN)" |
-| "업데이트 확인해줘" · "스킬 업데이트해줘", 셸 로드 줄 정리, 예전 이름 · 접두어(`aisecrets/` · `env/`) 항목 옮기기 | `references/maintenance.md` |
-| ".env 비밀 값 옮겨줘", "평문 비밀 정리해줘", 작업 중 `.env` · `.netrc` · `.pgpass` · `~/.aws/credentials` · `~/.git-credentials` 에 비밀 값이 평문으로 있는 것을 봄 | `references/import.md` |
+| "셋업해줘", "Bitwarden 연결해줘", "폴더 동기화 연결해줘", "내부망 PC 연결", "동기화 설정", "동기화할 폴더 바꿔줘", 동기화가 "잠금 해제가 필요합니다" · "로그인에 실패했습니다" 로 멈춤 | `references/setup.ko.md` |
+| "동기화해줘", "Bitwarden 연결 해지해줘", "폴더 동기화 해지해줘", "동기화 폴더 상태", 동기화 암호 분실, 동기화 · 자동 동기화 · 자동 받기 출력(폴더 줄 · 기기 파일 목록 포함), 목록 알림 "Bitwarden 과 · 폴더와 동기화하지 못했습니다", 2.x(age · git) 동기화에서 옮기기 | `references/sync.ko.md` |
+| "키링 잠금 켜줘" · "키링 잠가줘" · "키링 잠금 해제" · "잠금 상태", 리눅스 명령이 종료 코드 6 으로 끝남, 목록 표준 오류의 `잠겨 있어 동기화를 건너뜀` · `N시간 뒤 잠김` | `references/linux.ko.md` 의 "잠금(PIN)" |
+| "업데이트 확인해줘" · "스킬 업데이트해줘", 셸 로드 줄 정리, 예전 이름 · 접두어(`aisecrets/` · `env/`) 항목 옮기기 | `references/maintenance.ko.md` |
+| ".env 비밀 값 옮겨줘", "평문 비밀 정리해줘", 작업 중 `.env` · `.netrc` · `.pgpass` · `~/.aws/credentials` · `~/.git-credentials` 에 비밀 값이 평문으로 있는 것을 봄 | `references/import.ko.md` |
 
-- 목록 출력 끝에 `[agent-keyring 알림]` 으로 시작하는 줄이 있으면 하던 작업을 마친 뒤 사용자에게 짧게 전한다. 새 버전 알림이면 설치 방법 대신 "지금 이 세션에서 업데이트할까요?" 라고 묻고, 동의하면 적용 명령을 실행한다. 업데이트는 사용자 동의 없이 적용하지 않는다(`references/maintenance.md`)
-- 저장 창 · 셋업 창은 시스템 언어가 한국어가 아니면 영문으로 보인다(환경 변수 `AGENT_KEYRING_LANG=ko | en` 으로 지정). 창 밖의 출력 줄은 언어와 관계없이 한글이므로, 사용자에게는 사용자의 언어로 옮겨 전한다
+- 목록 출력 끝에 `[agent-keyring 알림]` 으로 시작하는 줄이 있으면 하던 작업을 마친 뒤 사용자에게 짧게 전한다. 새 버전 알림이면 설치 방법 대신 "지금 이 세션에서 업데이트할까요?" 라고 묻고, 동의하면 적용 명령을 실행한다. 업데이트는 사용자 동의 없이 적용하지 않는다(`references/maintenance.ko.md`)
 - 동기화(Bitwarden · 동기화 폴더) 연결은 선택이다. 연결하지 않으면 OS 저장소만 쓰고, 아래 모든 절이 그대로 동작한다
 - 동기화 출력의 "충돌:", "되돌렸습니다", "다시 올렸습니다", "다시 받았습니다", "남겼습니다", "건너뛰었습니다", "폴더에 접근할 수 없습니다", "실패:" 줄은 사용자에게 그대로 알린다. 연결 해지 · Bitwarden 항목 정리 · 폴더 파일 삭제는 AI 가 스스로 하지 않는다
 - 동기화 암호 · 마스터 암호 · 잠금 PIN 은 대화로 받지 않는다. 셋업 창 · 잠금 해제 화면에서만 입력받는다
@@ -289,4 +300,4 @@ $D/delete.sh NAME                               # macOS
 $PS $D/windows/kc.ps1 delete NAME               # Windows
 ```
 Bitwarden 이나 동기화 폴더가 연결돼 있으면 저장 · 칸 고치기 · 이름 변경 · 삭제가 동기화(Bitwarden 전송 · 이 PC 폴더 파일 갱신)까지 마치고, 목록 · `with-keyring` 은 다른 PC 의 변경을 먼저 받는다(timeout 180000 이상).
-삭제한 항목은 Bitwarden 휴지통으로 옮겨진다(Bitwarden 앱에서 30일 안에 되살릴 수 있다). 동기화 폴더로는 이 PC 파일에서 빠진 항목이 그 파일을 받은 PC 에서도 지워진다(그 PC 가 고치지 않았으면). `== 자동 동기화 ==` · `== 자동 받기 ==` 아래 결과는 `references/sync.md` 대로 알린다.
+삭제한 항목은 Bitwarden 휴지통으로 옮겨진다(Bitwarden 앱에서 30일 안에 되살릴 수 있다). 동기화 폴더로는 이 PC 파일에서 빠진 항목이 그 파일을 받은 PC 에서도 지워진다(그 PC 가 고치지 않았으면). `== 자동 동기화 ==` · `== 자동 받기 ==` 아래 결과는 `references/sync.ko.md` 대로 알린다.

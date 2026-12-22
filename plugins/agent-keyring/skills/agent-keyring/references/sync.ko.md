@@ -1,10 +1,10 @@
 # 동기화 (Bitwarden · 동기화 폴더)
 
-`$D` 는 스킬 폴더의 `scripts/`, `$PS` 는 `powershell.exe -NoProfile -ExecutionPolicy Bypass -File` 이다(SKILL.md 첫머리). 비밀 값은 출력 · 기록하지 않는다.
+`$D` 는 스킬 폴더의 `scripts/`, `$PS` 는 `powershell.exe -NoProfile -ExecutionPolicy Bypass -File` 이다(SKILL.ko.md 첫머리). 비밀 값은 출력 · 기록하지 않는다.
 
 키링의 항목은 늘 OS 저장소(macOS 키체인 · Windows 자격 증명 관리자 · 리눅스 Secret Service 또는 암호화 파일)에 있다.
 동기화 대상은 Bitwarden(인터넷 PC · 폰)과 동기화 폴더(내부망 PC, 사용자가 옮기는 기기별 암호화 파일)다. 하나만 또는 둘 다 연결한다. 연결하지 않으면 동기화 없이 OS 저장소만 쓴다.
-연결은 `references/setup.md` 의 셋업 창을 따른다.
+연결은 `references/setup.ko.md` 의 셋업 창을 따른다.
 
 ## 동기화 실행
 "동기화해줘" 요청에 실행한다. timeout 을 넉넉히(180000) 준다. Bitwarden · 폴더 어느 쪽이 연결돼 있어도 같은 명령이다.
@@ -121,7 +121,7 @@ Bitwarden 이나 동기화 폴더가 연결돼 있으면 따로 요청하지 않
   - 결과는 `== 자동 받기 ==` 아래에 나온다(macOS · 리눅스는 표준 오류)
   - 그 안에 다른 PC 의 새 항목이 필요하면 "동기화해줘" 로 바로 맞춘다
 - 목록 알림 `[agent-keyring 알림] Bitwarden 과 동기화하지 못했습니다 (<시각>): <사유>` 는 마지막 동기화가 실패했다는 뜻이다. 폴더만 연결된 PC 는 `폴더와 동기화하지 못했습니다`
-  - 사유를 사용자에게 전한다. 잠금 해제 필요 · API 키 오류 · 폴더 키 없음이면 `references/setup.md` 의 셋업을, 오프라인이면 다음 동기화를 안내한다
+  - 사유를 사용자에게 전한다. 잠금 해제 필요 · API 키 오류 · 폴더 키 없음이면 `references/setup.ko.md` 의 셋업을, 오프라인이면 다음 동기화를 안내한다
 
 ## 상태 · 연결 해지
 ```bash
@@ -141,7 +141,7 @@ $PS $D/windows/kc.ps1 folder-status                             # Windows (folde
 node $D/linux/keyring.js folder status                          # 리눅스 (folder disconnect [--remove-file] 도 같음)
 ```
 - `folder-status --fresh`(macOS · Windows)는 출력 없이 새 기기 파일이 있으면 0, 없으면 1. 자동 받기가 쓴다
-- 연결(`folder-connect` · `folder connect`)은 동기화 암호를 표준 입력으로 받으므로 AI 가 직접 실행하지 않고 셋업 창을 띄운다(`references/setup.md`)
+- 연결(`folder-connect` · `folder connect`)은 동기화 암호를 표준 입력으로 받으므로 AI 가 직접 실행하지 않고 셋업 창을 띄운다(`references/setup.ko.md`)
 - 연결 해지는 사용자가 요청할 때만 실행한다. 이 PC 의 내부 항목(API 키, 사용자 키, 접근 토큰), 금고 사본, 기준, 설정의 `bitwarden` 부분을 지운다
   - OS 저장소의 항목과 Bitwarden 금고의 항목은 그대로 남는다. 해지한 뒤에는 동기화 없이 OS 저장소만 쓴다
   - API 키를 더 쓰지 않으려면 Bitwarden 웹 금고에서 API 키를 교체(Rotate)하라고 안내한다

@@ -1,23 +1,23 @@
 # 셋업 (Bitwarden · 동기화 폴더)
 
-`$D` 는 스킬 폴더의 `scripts/`, `$PS` 는 `powershell.exe -NoProfile -ExecutionPolicy Bypass -File` 이다(SKILL.md 첫머리). 비밀 값은 출력 · 기록하지 않는다.
+`$D` 는 스킬 폴더의 `scripts/`, `$PS` 는 `powershell.exe -NoProfile -ExecutionPolicy Bypass -File` 이다(SKILL.ko.md 첫머리). 비밀 값은 출력 · 기록하지 않는다.
 
 동기화는 선택이다. 연결하지 않으면 키링은 OS 저장소만 쓰고 동기화하지 않는다. 대상은 둘이고, 하나만 또는 둘 다 연결할 수 있다.
 - Bitwarden: OS 저장소와 Bitwarden 금고의 `keyring` 폴더를 양방향으로 맞춘다. 인터넷 PC · 폰 사이 전달. 무료 계정 · 유료 계정 · 자체 호스팅(Vaultwarden 등) 모두 쓸 수 있다
 - 동기화 폴더: 기기마다 암호화 파일(`<기기 이름>.keyring`)을 폴더에 쓰고, 폴더의 다른 기기 파일을 읽어 맞춘다. 인터넷이 닿지 않는 내부망 PC 용. 파일은 사용자가 옮긴다(USB · 망연계 · 동기화 프로그램)
-- 둘 다 연결한 인터넷 PC 가 두 대상을 잇는다. 규칙은 `references/sync.md`
+- 둘 다 연결한 인터넷 PC 가 두 대상을 잇는다. 규칙은 `references/sync.ko.md`
 
 ## 셋업 창
 "셋업해줘", "Bitwarden 연결해줘", "폴더 동기화 연결해줘", "내부망 PC 연결", "동기화 설정" 같은 요청에 셋업 창을 띄운다. 창이 받는 값은 대화로 받지 않는다. timeout 을 넉넉히(300000) 준다.
 ```bash
 osascript -l JavaScript $D/bw.js setup           # macOS
 $PS $D/windows/kc.ps1 setup                      # Windows
-node $D/linux/keyring.js setup                   # 리눅스 (터미널 화면 입력창, references/linux.md)
+node $D/linux/keyring.js setup                   # 리눅스 (터미널 화면 입력창, references/linux.ko.md)
 ```
 - 저장 입력창 상단 오른쪽의 톱니바퀴 버튼으로도 셋업 창에 들어간다
 - 창 제목은 "키링 동기화" 이고 Bitwarden 탭 · 폴더 탭으로 나뉜다. 폴더만 연결된 PC 는 폴더 탭, 그 밖에는 Bitwarden 탭으로 열린다
   - 폴더 동기화를 요청했는데 Bitwarden 탭으로 열리면 사용자에게 폴더 탭으로 옮기라고 안내한다. 리눅스는 커서가 탭 머리줄에 있을 때 ←/→ 로 바꾼다
-- [저장] 은 지금 탭만 저장 · 연결한다. [해지] 는 연결된 탭에만 보이고 그 대상만 끊는다(`references/sync.md` 의 "상태 · 연결 해지")
+- [저장] 은 지금 탭만 저장 · 연결한다. [해지] 는 연결된 탭에만 보이고 그 대상만 끊는다(`references/sync.ko.md` 의 "상태 · 연결 해지")
 - 연결된 탭의 암호 칸은 비어 있다. 비운 채 저장하면 나머지 칸만 바꾼다
 - 탭 아래 상태 줄: 마지막 동기화 시각(Bitwarden `12-15 10:46 동기화`, 폴더 `12-15 10:46 동기화 / 기기 2대`), 연결 전이면 `연결 안 됨`
 
@@ -25,7 +25,7 @@ node $D/linux/keyring.js setup                   # 리눅스 (터미널 화면 �
 - 서버 주소: 기본 `https://vault.bitwarden.com`. 유럽 서버는 `https://vault.bitwarden.eu`, 자체 호스팅은 그 주소(`https://` 만)
 - client_id · client_secret: Bitwarden 웹 금고의 설정 > 보안 > 키 > API 키 보기에서 받는 개인 API 키. 창 위쪽에 그 화면 링크가 있다
 - 마스터 암호: 사용자 키를 풀 때만 쓰고 저장하지 않는다
-- 저장하면 잠금을 풀고 금고를 받은 뒤 폴더 선택 창으로 이어진다. 그 다음 "동기화해줘" 와 같이 `references/sync.md` 의 동기화를 실행해 처음 동기화를 마친다
+- 저장하면 잠금을 풀고 금고를 받은 뒤 폴더 선택 창으로 이어진다. 그 다음 "동기화해줘" 와 같이 `references/sync.ko.md` 의 동기화를 실행해 처음 동기화를 마친다
 - 결과 줄 `잠금 해제했습니다: <계정> (keyring 폴더 항목 N개)` 를 사용자에게 알린다
 - "마스터 암호가 맞지 않습니다"(종료 코드 5), "Bitwarden 로그인에 실패했습니다"(API 키 오류)는 그대로 알리고 창을 다시 띄운다
 
@@ -37,7 +37,7 @@ node $D/linux/keyring.js setup                   # 리눅스 (터미널 화면 �
 - 폴더에 파일이 있으면 그 파일로 동기화 암호를 검증한다. 틀리면 칸을 오류로 표시하고 창을 유지한다
 - 저장하면 연결하고 첫 동기화를 한다. 결과 줄을 그대로 알린다
   - `폴더 동기화를 연결했습니다: ~/agent-keyring (기기 이름 MacBook-Pro, 새 동기화 암호)` 또는 `(…, 폴더에 있는 파일의 동기화 암호)`
-  - 그 다음 줄은 첫 동기화 결과(`references/sync.md`). 실패하면 `첫 동기화 종료 코드: N` 도 나온다
+  - 그 다음 줄은 첫 동기화 결과(`references/sync.ko.md`). 실패하면 `첫 동기화 종료 코드: N` 도 나온다
 - 칸 오류 줄: `동기화 암호는 12자 이상이어야 합니다`, `암호 확인이 동기화 암호와 다릅니다`, `동기화 암호가 맞지 않습니다`, `폴더에 같은 이름의 다른 기기 파일이 있습니다: <파일>. 기기 이름을 바꾸십시오.`(대소문자만 달라도 같은 이름), `폴더를 만들지 못했습니다: <경로> (<이유>)`, `폴더가 아닙니다: <경로>`
 - 연결된 PC 에서 동기화 암호를 비우고 폴더 · 기기 이름만 바꾸면 `폴더 동기화 설정을 바꿨습니다: <경로> (기기 이름 <이름>)`. 기기 이름을 바꾸면 새 이름 파일을 쓴 뒤 예전 이름의 이 PC 파일을 지운다(`예전 이름의 이 PC 파일을 폴더에서 지웠습니다: <파일>`)
 - 동기화 암호는 새 PC 를 연결할 때만 필요하다. 사용자에게 Bitwarden 항목 하나로 보관해 두기를 권한다
@@ -51,7 +51,7 @@ osascript -l JavaScript $D/bw.js folders         # macOS
 $PS $D/windows/kc.ps1 folders                    # Windows
 node $D/linux/keyring.js bitwarden folders       # 리눅스
 ```
-- `keyring` 폴더는 늘 동기화한다(읽기 · 쓰기). 고른 다른 폴더는 읽기 전용 사본이다(`references/sync.md` 의 "다른 폴더")
+- `keyring` 폴더는 늘 동기화한다(읽기 · 쓰기). 고른 다른 폴더는 읽기 전용 사본이다(`references/sync.ko.md` 의 "다른 폴더")
 - 고른 폴더는 설정 파일의 `bitwarden.extraFolders` 에 적힌다. 바꾼 뒤 동기화하면 반영된다
 
 ## 저장하는 값과 위치
