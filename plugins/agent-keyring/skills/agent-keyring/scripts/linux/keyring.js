@@ -29,7 +29,10 @@
 //                                               [저장]은 지금 탭만 처리한다. 폴더 탭은 연결 줄 다음에 첫 동기화 결과 줄을, Bitwarden 탭은 잠금 해제 줄 다음에 폴더 선택 결과를,
 //                                               잠금 탭은 켜기 · 설정 변경 · 끄기 결과 줄을 출력한다
 //   unlock                                      PIN 잠금 해제 화면(PIN 은 이 화면에서만 받음). 잠금을 쓰지 않으면 "잠금을 쓰지 않습니다", 이미 열려 있으면 그 줄(종료 코드 0).
-//                                               띄울 터미널이 없으면 종료 코드 3 과 사용자가 직접 실행할 명령
+//                                               띄울 터미널이 없으면 종료 코드 3 과 사용자가 직접 실행할 명령. 풀면 동기화가 연결돼 있을 때 뒤에서 한 번 받는다
+//                                               잠긴 상태에서 값이 필요한 명령(get · with · save · edit · rename · delete · sync · import, bitwarden sync)은
+//                                               표준 입력 · 출력이 모두 터미널이면 같은 잠금 해제 화면을 띄우고 풀리면 한 번 다시 실행한다(main).
+//                                               터미널이 아니면(에이전트 · cron) 화면 없이 종료 코드 6. 화면을 취소해도 6
 //   lock · status                               지금 잠금 · 잠금 상태 줄
 //   bitwarden setup | folders | disconnect | unlock | sync | status
 //                                               setup: 셋업 화면을 Bitwarden 탭으로 연다
@@ -202,7 +205,17 @@ async function cmdUnlock(args) {
     return r.status === 'no-terminal' ? 3 : 1;
   }
   out(r.message);
+  await pullAfterUnlock();
   return 0;
+}
+
+/** 잠금 해제 뒤 동기화가 연결돼 있으면 뒤에서 한 번 받는다(주기와 관계없이, 기다리지 않음, 화면 없음). 실패해도 부른 명령은 그대로 */
+async function pullAfterUnlock() {
+  try {
+    await autoPull('unlock', true);
+  } catch (e) {
+    // 받기는 덧붙는 것
+  }
 }
 
 /** status: 잠금 상태 줄들 */
@@ -283,7 +296,20 @@ async function showScreen(kind, req, manualArgs) {
   }
 }
 
+/** 잠금을 쓰고 잠겨 있으면 LockError(종료 코드 6). 값을 받는 화면 · 원본을 열기 전에 부른다 */
+function assertUnlocked(store) {
+  if (typeof store.prefetch !== 'function') {
+    return;
+  }
+  const L = require('./lib/lockstore');
+  if (L.lockState(store) === 'locked') {
+    throw new L.LockError();
+  }
+}
+
 async function cmdSave(args) {
+  // 잠겨 있으면 입력창(암호 입력)을 띄우기 전에 멈춘다. 터미널이면 main 이 잠금 해제 화면을 띄운 뒤 다시 실행한다
+  assertUnlocked(openStore());
   let title = (args[0] || 'keyring/').replace(/^(env|aisecrets)\//, 'keyring/');
   const name = C.nameOf(title);
   let user = args[1] || '';
@@ -556,6 +582,7 @@ async function cmdSync(args) {
  * noWait 면 기다리지 않고 뒤에서 받는다(거른 목록에 찾는 항목이 이미 있을 때. 결과는 다음 목록 때 알림)
  * 동기화 폴더에 다른 기기 파일이 새로 들어왔으면(lib/folder.js freshFiles, 로컬 파일 확인만) 주기와 관계없이 받는다.
  * 폴더만 연결된 PC 는 주기 받기를 하지 않는다(받을 것이 폴더 파일뿐이고, 폴더가 없을 때 받기를 시작하지 않기 위함)
+ * mode 가 unlock(잠금 해제 직후)이면 주기 · 새 파일과 관계없이 받는다(잠긴 동안 건너뛴 받기를 한 번)
  * @return {Promise<number>} 0 받지 않음 · 3 끝남 · 4 뒤에서 계속
  */
 async function autoPull(mode, noWait) {
@@ -577,7 +604,7 @@ async function autoPull(mode, noWait) {
     return 0;
   }
   const started = path.join(dir, 'last-sync.started');
-  if (!require('./lib/folder').freshFiles()) {
+  if (mode !== 'unlock' && !require('./lib/folder').freshFiles()) {
     const c = C.readConfig();
     if (!(c.bitwarden && c.bitwarden.server)) {
       return 0;
@@ -652,16 +679,25 @@ async function syncAll(say) {
   const before = JSON.stringify(ledger);
   let code = 0;
   try {
+    // PIN 잠금으로 잠겨 있으면(LockError) 아무 단계도 하지 않고 종료 코드 6
     let st = null;
     try {
       st = folder.state(store);
     } catch (e) {
+      if (e.ksCode === 6) {
+        say(`실패: ${e.message}`);
+        return 6;
+      }
       st = null;
     }
     let unreadable;
     try {
       ({ unreadable } = readLocal(store));
     } catch (e) {
+      if (e.ksCode === 6) {
+        say(`실패: ${e.message}`);
+        return 6;
+      }
       say(`실패: 바탕 저장소 항목 목록을 읽지 못해 동기화하지 않았습니다 (${e.message})`);
       return 1;
     }
@@ -953,8 +989,59 @@ function cmdMigrate(args) {
   return 0;
 }
 
+/** 잠긴 상태를 만나면 잠금 해제 화면을 띄울 수 있는 명령(값을 읽거나 쓰는 사용자 명령, 표준 입력을 읽지 않는 것) */
+const LOCK_PROMPT = ['get', 'with', 'save', 'edit', 'rename', 'delete', 'sync', 'import'];
+
+/** 동기화 명령(잠기면 종료 코드 6 을 돌려줌. 예외가 아님) */
+function isSyncCmd(cmd, args) {
+  return (cmd === 'sync' && !args.length) || (cmd === 'bitwarden' && ['sync', 'pull'].includes(args[0]));
+}
+
+/** 이 명령이 잠긴 상태를 만나면 잠금 해제 화면을 띄울지: 표준 입력 · 출력이 모두 터미널이고 값을 다루는 명령 */
+function canPromptUnlock(cmd, args) {
+  return Boolean(process.stdin.isTTY && process.stdout.isTTY) && (LOCK_PROMPT.includes(cmd) || isSyncCmd(cmd, args));
+}
+
+/**
+ * 명령을 실행한다. 잠긴 상태(LockError, 동기화는 종료 코드 6)를 만나고 사용자 터미널에서 실행한 것이면 잠금 해제 화면을 띄우고,
+ * 풀리면 동기화가 연결돼 있을 때 뒤에서 한 번 받은 뒤(동기화 명령은 제외) 명령을 한 번 다시 실행한다. 화면을 취소하면 종료 코드 6.
+ * 터미널이 아니면(에이전트 · cron) 화면 없이 종료 코드 6. PIN 은 화면에서만 받는다
+ */
 async function main(argv) {
   const [cmd, ...args] = argv;
+  let code = null;
+  let lockErr = null;
+  try {
+    code = await dispatch(cmd, args);
+  } catch (e) {
+    if (e.ksCode !== 6 || !canPromptUnlock(cmd, args)) {
+      throw e;
+    }
+    lockErr = e;
+  }
+  if (!lockErr && !(code === 6 && isSyncCmd(cmd, args) && canPromptUnlock(cmd, args))) {
+    return code;
+  }
+  const L = require('./lib/lockstore');
+  if (L.lockState(openStore()) !== 'locked') {
+    // 지금은 잠겨 있지 않음(상주 프로그램 응답 지연 등): 화면 없이 그 결과대로
+    if (lockErr) {
+      throw lockErr;
+    }
+    return code;
+  }
+  const r = await showScreen('unlock', {}, ['unlock']);
+  if (r.status !== 'saved') {
+    throw new L.LockError();
+  }
+  err(r.message);
+  if (!isSyncCmd(cmd, args)) {
+    await pullAfterUnlock();
+  }
+  return dispatch(cmd, args);
+}
+
+async function dispatch(cmd, args) {
   switch (cmd) {
     case 'list': return cmdList(args);
     case 'get': return cmdGet(args);

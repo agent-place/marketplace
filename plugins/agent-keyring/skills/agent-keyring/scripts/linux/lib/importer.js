@@ -382,6 +382,13 @@ async function runImport(args, store, say) {
     return { code: 2, moved: 0 };
   }
   const rest = args.slice(i + 1);
+  // 잠금을 쓰고 잠겨 있으면 원본 파일을 읽기 전에(값을 받기 전에) 종료 코드 6. 항목을 하나도 옮기지 않는다
+  if (cmd === 'apply' && typeof store.prefetch === 'function') {
+    const L = require('./lockstore');
+    if (L.lockState(store) === 'locked') {
+      throw new L.LockError();
+    }
+  }
   const imp = new Importer();
   (files.length ? files : defaultFiles()).forEach((f) => imp.parse(f, say));
   imp.dedupe();

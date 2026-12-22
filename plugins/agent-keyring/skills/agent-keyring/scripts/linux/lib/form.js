@@ -221,7 +221,8 @@ class Field {
     } else if (curLine >= this.top + rows) {
       this.top = curLine - rows + 1;
     }
-    this.top = Math.max(0, Math.min(this.top, spans.length - 1));
+    // 글이 줄어 아래가 비면 위로 당겨 칸 높이를 채운다(커서 줄은 그대로 보임)
+    this.top = Math.max(0, Math.min(this.top, spans.length - rows));
     let cursor = null;
     for (let i = 0; i < rows && this.top + i < spans.length; i++) {
       const [a, b] = spans[this.top + i];

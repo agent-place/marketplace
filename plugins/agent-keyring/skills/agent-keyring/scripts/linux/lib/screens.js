@@ -6,7 +6,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { Field, Check, Link, Note, Tabs, runForm } = require('./form');
-const { checkItem, inspectSecret, readConfig, writeConfig, home, openUrl } = require('./common');
+const { checkItem, inspectSecret, readConfig, writeConfig, home, openUrl, isTermux } = require('./common');
 const { describeStore } = require('./store');
 const { tr } = require('./i18n');
 
@@ -376,13 +376,37 @@ async function confirmDisconnect(tab, term) {
 }
 
 /**
+ * PIN 분실 확인 화면. 이 기기의 암호화된 항목을 모두 지우고 Bitwarden · 폴더 연결을 해지한다는 경고를 보인다(처음 커서는 [취소]).
+ * @return {Promise<boolean>} [초기화]를 고르면 true
+ */
+async function confirmForgot(term) {
+  const r = await runForm({
+    title: `agent-keyring  ${tr('PIN 을 잊으셨나요?')}`,
+    items: [],
+    info: [
+      { text: tr('이 기기의 암호화된 항목을 모두 지우고 Bitwarden · 폴더 연결을 해지한 뒤 잠금을 끕니다.'), style: 'warn' },
+      { text: tr('Bitwarden 이나 동기화 폴더로 동기화하지 않은 항목은 복구할 수 없습니다.'), style: 'warn' },
+      { text: tr('초기화한 뒤 셋업에서 Bitwarden 이나 폴더를 다시 연결해 항목을 받으십시오.'), style: 'dim' },
+    ],
+    start: 'cancel',
+    help: tr('←/→ 버튼  Enter 확인  Esc 취소'),
+    buttons: [
+      { key: 'ok', label: tr('초기화'), action: () => ({ done: true }) },
+      { key: 'cancel', label: tr('취소'), action: () => ({ done: false }) },
+    ],
+  }, term);
+  return r === true;
+}
+
+/**
  * 셋업 화면(키링 동기화): Bitwarden 탭(서버 주소 · API 키 · 마스터 암호로 잠금 해제), 폴더 탭(폴더 · 기기 이름 · 동기화 암호로 연결),
  * 잠금 탭(PIN · 마지막 사용 후 시간 · 최대 유지 시간으로 PIN 잠금 켜기 · 설정 변경, [끄기]는 잠금 끄기).
  * 탭 머리줄에서 ←/→ 로 탭을 바꾼다. [저장]은 지금 탭만 처리한다(두 탭을 한 번에 저장하지 않음). [해지](잠금 탭은 [끄기])는 연결된 탭에만 있고 확인 화면을 거친다.
  * 실패하면 이유를 화면에 보여 주고(칸이 정해진 실패는 그 칸 이름을 빨갛게) 다시 받는다. 다시 받을 암호 칸은 비운다
  * (마스터 암호는 늘, 동기화 암호 · 암호 확인은 그 칸이 틀렸을 때). 값은 이 프로세스 안에서만 쓰고 결과에 넣지 않는다.
  * 폴더 경로는 직접 입력한다(~ 는 홈 폴더). 암호 확인 칸은 폴더에 키링 파일이 없을 때만 보인다(화면을 열 때 · 폴더 칸을 고친 뒤 떠날 때 · [저장] 때 판정)
- * 잠금 탭의 PIN 칸은 잠금을 쓰지 않으면 PIN · PIN 확인, 쓰면 현재 PIN · 새 PIN · 새 PIN 확인이다. PIN · 시간 칸은 숫자만 받는다
+ * 잠금 탭의 PIN 칸은 잠금을 쓰지 않으면 PIN · PIN 확인, 쓰면 현재 PIN · 새 PIN · 새 PIN 확인이다. PIN · 시간 칸은 숫자만 받는다.
+ * 잠금을 쓰면(열림 · 잠김 모두) 잠금 탭에 [PIN 분실]이 있다. 확인 화면을 거쳐 lockstore.resetLost 로 초기화한다(PIN 없이)
  * @param {{tab: (string|undefined)}} req tab: 처음 열 탭(bitwarden | folder | lock). 없으면 syncState 규칙
  * @return {Promise<Object>} {status: 'saved', tab, message, next: 'sync' | 'folders' | undefined, renamedFrom, disconnected} · {status: 'cancel'}
  */
@@ -465,6 +489,13 @@ async function syncScreen(req, store, term) {
     maxH: new Field({ key: 'maxH', label: tr('- 시간'), value: lv.maxH, digits: true }),
     maxM: new Field({ key: 'maxM', label: tr('- 분'), value: lv.maxM, digits: true }),
     total: new Note({ key: 'lockTotal', lines: [{ text: tr('합계 최대 30일'), style: 'dim' }] }),
+    lost: new Note({ key: 'lockLost', lines: [{ text: tr('PIN 을 잃으면 동기화하지 않은 항목은 복구할 수 없습니다.'), style: 'dim' }] }),
+    // Termux: Android 가 배경 프로세스를 정리하면 상주 프로그램이 끝나 잠긴다
+    termux: new Note({
+      key: 'lockTermux',
+      show: () => isTermux(),
+      lines: [{ text: tr('Termux: 상주 프로그램이 종료되지 않게 termux-wake-lock 을 실행하고 Android 설정에서 Termux 를 배터리 최적화에서 제외하십시오.'), style: 'dim' }],
+    }),
   };
 
   const save = async (form) => {
@@ -520,7 +551,7 @@ async function syncScreen(req, store, term) {
       groups: [
         [apiKeyLink, bf.server, bf.id, bf.secret, bf.pw],
         [ff.path, ff.name, ff.pass, ff.confirm],
-        [lf.hint, lf.pin, lf.newPin, lf.confirm, lf.idleD, lf.idleH, lf.idleM, lf.maxD, lf.maxH, lf.maxM, lf.total],
+        [lf.hint, lf.pin, lf.newPin, lf.confirm, lf.idleD, lf.idleH, lf.idleM, lf.maxD, lf.maxH, lf.maxM, lf.total, lf.lost, lf.termux],
       ],
       start,
       info,
@@ -538,10 +569,30 @@ async function syncScreen(req, store, term) {
           show: () => state[tabName()].connected,
           action: () => ({ done: { status: 'disconnect', tab: tabName() } }),
         },
+        // 잠금을 쓸 때(열림 · 잠김) 잠금 탭에만. PIN 없이 초기화(확인 화면을 거침)
+        {
+          key: 'forgot',
+          label: tr('PIN 분실'),
+          show: () => tabName() === 'lock' && state.lock.connected,
+          action: () => ({ done: { status: 'forgot', tab: 'lock' } }),
+        },
       ],
     }, term);
     if (!r || r.status === 'cancel') {
       return { status: 'cancel' };
+    }
+    if (r.status === 'forgot') {
+      info = undefined;
+      start = 'forgot';
+      if (await confirmForgot(term)) {
+        try {
+          const lines = require('./lockstore').resetLost(store);
+          return { status: 'saved', tab: 'lock', message: lines.join('\n'), disconnected: true };
+        } catch (e) {
+          info = [{ text: tr(e.message), style: 'err' }];
+        }
+      }
+      continue;
     }
     if (r.status !== 'disconnect') {
       return r;

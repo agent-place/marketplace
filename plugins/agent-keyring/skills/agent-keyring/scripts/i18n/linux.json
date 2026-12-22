@@ -98,7 +98,15 @@
     "잠금 해제": "Unlock",
     "PIN 을 입력하십시오": "Enter the PIN.",
     "처리 중…": "Working…",
-    "끄기": "Turn off"
+    "끄기": "Turn off",
+    "PIN 분실": "Forgot PIN",
+    "PIN 을 잊으셨나요?": "Forgot your PIN?",
+    "이 기기의 암호화된 항목을 모두 지우고 Bitwarden · 폴더 연결을 해지한 뒤 잠금을 끕니다.": "Deletes every encrypted item on this device, disconnects Bitwarden and the sync folder, then turns off the lock.",
+    "Bitwarden 이나 동기화 폴더로 동기화하지 않은 항목은 복구할 수 없습니다.": "Items that were never synced to Bitwarden or a sync folder cannot be recovered.",
+    "초기화한 뒤 셋업에서 Bitwarden 이나 폴더를 다시 연결해 항목을 받으십시오.": "After the reset, reconnect Bitwarden or the folder in setup to get the items back.",
+    "초기화": "Reset",
+    "PIN 을 잃으면 동기화하지 않은 항목은 복구할 수 없습니다.": "If you lose the PIN, items that were never synced cannot be recovered.",
+    "Termux: 상주 프로그램이 종료되지 않게 termux-wake-lock 을 실행하고 Android 설정에서 Termux 를 배터리 최적화에서 제외하십시오.": "Termux: run termux-wake-lock and exclude Termux from battery optimization in Android settings so the lock agent keeps running."
   },
   "patterns": [
     [
@@ -468,6 +476,14 @@
     [
       "^잠금 상주 프로그램을 시작하지 못했습니다$",
       "Could not start the lock agent."
+    ],
+    [
+      "^항목을 지우지 못했습니다: (.*) \\(다시 실행하십시오\\)$",
+      "Could not delete items: $1 (run it again)"
+    ],
+    [
+      "^잠금 설정을 지우지 못했습니다: (.*) \\(다시 실행하십시오\\)$",
+      "Could not remove the lock settings: $1 (run it again)"
     ]
   ]
 }

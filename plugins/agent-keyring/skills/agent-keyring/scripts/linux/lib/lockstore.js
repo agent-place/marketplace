@@ -12,7 +12,7 @@ const path = require('path');
 const vault = require('./vault');
 const keystore = require('./keystore');
 const agent = require('./agent');
-const { confDir, ensureDir, writeFileAtomic, sleep } = require('./common');
+const { confDir, ensureDir, writeFileAtomic, sleep, readConfig } = require('./common');
 
 const LOCK_ITEM = 'KS_LOCK';
 const LOCK_MSG = '키링이 잠겨 있습니다. keyring.js unlock 으로 PIN 을 입력하십시오.';
@@ -70,14 +70,22 @@ class LockedStore {
     this.cache = {};
   }
 
-  /** 동기화용: 모든 ks1: 값을 한 번의 요청으로 풀어 이 프로세스에 둔다. 이어지는 get(이름, true)는 요청 없이 캐시를 쓴다. 잠김 · 변조는 예외 */
+  /**
+   * 동기화용: 모든 ks1: 값을 한 번의 요청으로 풀어 이 프로세스에 둔다(푼 값과 그때의 암호문). 이어지는 get(이름, true)는
+   * 저장소의 암호문이 캐시의 암호문과 같을 때만 요청 없이 캐시를 쓴다. 잠김 · 변조는 예외
+   */
   prefetch() {
     this.cache = {};
-    const out = this.all();
-    Object.keys(out).forEach((n) => {
-      if (n !== LOCK_ITEM) {
-        this.cache[n] = { user: out[n].user || '', site: out[n].site || '', pw: out[n].pw };
+    const raw = this.inner.all();
+    const sealed = {};
+    Object.keys(raw).forEach((n) => {
+      if (n !== LOCK_ITEM && vault.isSealed(raw[n].pw)) {
+        sealed[n] = raw[n].pw;
       }
+    });
+    const out = this.open(raw);
+    Object.keys(sealed).forEach((n) => {
+      this.cache[n] = { sealed: sealed[n], pw: out[n].pw };
     });
   }
 
@@ -91,8 +99,8 @@ class LockedStore {
       return it;
     }
     const c = this.cache[name];
-    if (c && c.user === (it.user || '') && c.site === (it.site || '')) {
-      // 캐시는 같은 사용자 · 사이트일 때만 쓴다(다른 프로세스가 바꿨다면 다시 묻는다)
+    if (c && c.sealed === it.pw) {
+      // 캐시는 암호문이 같을 때만 쓴다(다른 프로세스가 값 · 사용자 · 사이트를 바꿨다면 암호문이 달라 다시 묻는다)
       it.pw = c.pw;
       return it;
     }
@@ -117,7 +125,11 @@ class LockedStore {
 
   /** 동기화용: 모든 항목과 값. ks1: 값은 한 번의 요청으로 푼다. 변조된 항목이 있으면 예외(값 없이 넘기지 않음) */
   all() {
-    const out = this.inner.all();
+    return this.open(this.inner.all());
+  }
+
+  /** 바탕 저장소의 all() 결과에서 ks1: 값을 한 번의 요청으로 풀어 바꾼다 */
+  open(out) {
     const names = Object.keys(out).filter((n) => n !== LOCK_ITEM && vault.isSealed(out[n].pw));
     if (names.length) {
       const values = openValues(names.map((n) => Object.assign({}, out[n], { name: n })));
@@ -235,7 +247,8 @@ function clearFails() {
 function hwForUnlock() {
   let hw = null;
   try {
-    hw = keystore.hwSecret(false);
+    // KS_LOCK 이 Keystore 를 쓰면 Termux 판정 없이 바로 부른다(SSH 접속 셸에는 TERMUX_VERSION 이 없을 수 있음)
+    hw = keystore.hwSecret(false, { unlock: true });
   } catch (e) {
     throw new Error(`Android Keystore 를 쓸 수 없어 잠금을 해제할 수 없습니다: ${e.message}`);
   }
@@ -454,6 +467,24 @@ function changeSettings(inner, opts) {
   return [`잠금 설정을 바꿨습니다: ${settingsText(settings)}${newPin !== null ? ', PIN 변경' : ''}`];
 }
 
+/** 상주 프로그램의 마지막 종료 원인 줄(잠긴 상태의 status). 기록이 없으면 '' */
+function exitText(x) {
+  if (!x) {
+    return '';
+  }
+  const why = {
+    idle: '미사용 시간 초과',
+    max: '최대 유지 시간 도달',
+    lock: '잠금 요청 (lock · 설정 변경)',
+    signal: '종료 신호 (시스템 종료 · 로그아웃 등)',
+  }[x.reason];
+  if (why) {
+    return `마지막 잠김: ${why} (${when(x.at)})`;
+  }
+  // running 인데 응답하지 않음: 종료 원인을 남기지 못하고 끝남(SIGKILL · Android 배경 프로세스 정리 · 기기 재시작)
+  return `마지막 잠김: 상주 프로그램이 강제 종료됨 (Android 배경 프로세스 정리 · 기기 재시작 등, 시작 ${when(x.at)})`;
+}
+
 /** 잠금 상태 줄들 */
 function status(inner) {
   const base = baseOf(inner);
@@ -466,6 +497,10 @@ function status(inner) {
   const open = !!(r && r.ok);
   if (!open) {
     lines.push('잠금: 잠김 (keyring.js unlock)');
+    const why = exitText(agent.lastExit());
+    if (why) {
+      lines.push(why);
+    }
   } else {
     const maxAt = r.unlockedAt + r.maxSec;
     const idle = r.idleSec > 0 ? `마지막 사용 후 ${dur(r.idleSec)} 뒤 잠김, ` : '';
@@ -492,7 +527,61 @@ function status(inner) {
   return lines;
 }
 
+/**
+ * PIN 분실 초기화. 셋업 화면 잠금 탭의 [PIN 분실](확인 화면을 거침)에서만 부른다(명령으로는 열지 않음: 에이전트가 실행할 수 없게).
+ * PIN · Keystore 없이 동작한다(잠긴 상태 · Keystore 키를 잃은 경우 · 잠금 설정이 손상된 경우 포함). 순서:
+ *   1. Bitwarden · 폴더 연결 해지(기존 disconnect: 내부 항목 · 기준 상태 · 설정, 그리고 원래 수정 시각 기록부).
+ *      다시 연결하면 첫 동기화(합치기)라 이 PC 에서 지운 항목이 다른 기기로 퍼지지 않는다
+ *   2. ks1: 값 항목 · KS_BW_* · KS_FOLDER_KEY 를 지우고, 모두 지웠으면 KS_LOCK · lock-fails.json 을 지운다(평문 항목은 남김)
+ *   3. 상주 프로그램 종료
+ * @return {string[]} 결과 줄(지운 항목 이름 포함, 값 없음)
+ */
+function resetLost(inner) {
+  const base = baseOf(inner);
+  if (!base.get(LOCK_ITEM, false)) {
+    throw new Error('잠금을 쓰지 않습니다');
+  }
+  const c = readConfig();
+  const was = [c.bitwarden && c.bitwarden.server ? 'Bitwarden' : '', c.folder && c.folder.path ? '폴더' : ''].filter(Boolean);
+  require('./bitwarden').disconnect(base);
+  require('./folder').disconnect({ removeFile: false }, base);
+  fs.rmSync(path.join(confDir(), 'orig.json'), { force: true });
+  const all = base.all();
+  const sealed = Object.keys(all).filter((n) => n !== LOCK_ITEM && vault.isSealed(all[n].pw)).sort();
+  const internal = Object.keys(all).filter((n) => /^KS_BW_/.test(n) || n === 'KS_FOLDER_KEY');
+  const failed = [];
+  sealed.concat(internal.filter((n) => !sealed.includes(n))).forEach((n) => {
+    let ok = false;
+    try {
+      ok = base.remove(n);
+    } catch (e) {
+      ok = false;
+    }
+    if (!ok && base.get(n, false)) {
+      failed.push(n);
+    }
+  });
+  if (failed.length) {
+    // KS_LOCK 을 남겨 [PIN 분실]을 다시 실행할 수 있게 한다
+    throw new Error(`항목을 지우지 못했습니다: ${failed.join(', ')} (다시 실행하십시오)`);
+  }
+  if (!base.remove(LOCK_ITEM) && base.get(LOCK_ITEM, false)) {
+    throw new Error(`잠금 설정을 지우지 못했습니다: keyring/${LOCK_ITEM} (다시 실행하십시오)`);
+  }
+  clearFails();
+  lockNow();
+  const users = sealed.filter((n) => !n.startsWith('KS_'));
+  const plain = Object.keys(all).filter((n) => !n.startsWith('KS_') && !sealed.includes(n)).length;
+  const lines = [`PIN 분실 초기화: 암호화된 항목 ${users.length}개를 지우고 잠금을 껐습니다${users.length ? ` (${users.join(', ')})` : ''}`];
+  lines.push(`연결 해지: ${was.length ? was.join(' · ') : '연결된 동기화 없음'} (내부 항목 · 기준 상태 · 설정)`);
+  if (plain) {
+    lines.push(`암호화되지 않은 항목 ${plain}개는 그대로입니다`);
+  }
+  lines.push('keyring.js setup 에서 Bitwarden 이나 동기화 폴더를 다시 연결해 항목을 받으십시오. 동기화하지 않은 항목은 복구할 수 없습니다.');
+  return lines;
+}
+
 module.exports = {
   LOCK_ITEM, LockError, LockedStore,
-  lockConfig, lockState, enable, unlock, lockNow, disable, changeSettings, status,
+  lockConfig, lockState, enable, unlock, lockNow, disable, changeSettings, status, resetLost,
 };
