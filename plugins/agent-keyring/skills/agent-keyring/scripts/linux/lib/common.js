@@ -332,7 +332,7 @@ function lockReclaim(dir) {
   return true;
 }
 
-/** 잠금 폴더를 잡고 owner 에 내 pid 를 쓴다. 오래된 잠금은 회수한다. waitSec 동안 못 잡으면 false */
+/** 잠금 폴더를 잡고 owner 에 내 pid 를 쓴다. 오래된 잠금은 회수한다. waitSec 동안 못 잡으면 false, owner 를 쓰지 못하면 오류 */
 function lock(dir, waitSec) {
   for (let i = 0; i <= waitSec; i++) {
     for (let k = 0; k < 2; k++) {
@@ -341,7 +341,9 @@ function lock(dir, waitSec) {
         try {
           fs.writeFileSync(path.join(dir, 'owner'), `${process.pid}\n`);
         } catch (e) {
-          // owner 를 못 써도 잡은 것으로 본다(10초 규칙이 받쳐 줌)
+          // owner 를 못 쓰면 잡은 것으로 보지 않는다(bw.js 와 같음): 폴더를 되돌리고 오류로 끝낸다
+          try { fs.rmdirSync(dir); } catch (e2) { /* 무시 */ }
+          throw new Error(`잠금의 owner 를 쓰지 못했습니다 (${dir})`);
         }
         return true;
       } catch (e) {

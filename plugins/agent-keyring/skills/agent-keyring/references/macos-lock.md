@@ -31,7 +31,7 @@ Even when locked, the resident program and the menu bar icon stay, and only the 
 ## Unlocking and time rules
 - While the lock is in use, when a command that needs a value (`with-keyring.sh`, `save.sh`, `edit.sh`, `rename.sh`, `sync.sh`, `import.sh`, `migrate.sh`) meets a locked value, a Touch ID window opens automatically. The window reason is `에이전트 키링 잠금 해제` (`Unlock agent keyring` on an English OS)
   - If approved, the command continues. If Touch ID is unavailable (for example, the lid is closed), approve with Apple Watch or the login password
-  - If several commands request an unlock at the same time, one window opens; once it is approved, the waiting commands continue without a window. If the window is cancelled, the waiting commands open their windows one after another
+  - If several commands request an unlock at the same time, one window opens; once it is approved, the waiting commands continue without a window. If the window is cancelled, the waiting commands open their windows one after another when no resident program is running; when a locked resident program exists, all the waiting commands exit with exit code 6 at once
   - After approval, if sync is connected, one pull runs in the background (regardless of the interval, without making the command wait). Items that remain plaintext are encrypted again at that point
 - A locked resident program unlocks itself with Touch ID. The menu bar's `잠금 해제…` (Unlock…) and a command that requests a value open the same window
 - The time rules are N after last use and at most M after unlocking (see "Lifetime rules" below)
@@ -92,7 +92,7 @@ On an English OS the same message comes in English: `The keyring is locked. Appr
   - First line: `잠김 · <reason> <HH:mm>` (Locked; `Locked · <reason> <HH:mm>` on an English OS)
   - `잠금 해제…` (Unlock…): opens the Touch ID window and unlocks
   - Recent requests (not cleared by locking), `설정…`, `키링 끝내기`
-- Turning the lock off and lock reset also end the resident program, so no icon stays. From the command line, `ksagent quit` ends it
+- Turning the lock off and lock reset also end the resident program, so no icon stays. From the command line, `$D/mac/AgentKeyring.app/Contents/MacOS/ksagent quit` ends it
 - Recent requests contain no values. Only the name, the requesting program and the time are shown
 
 ## Another Mac, and Macs without Secure Enclave
@@ -120,11 +120,11 @@ A recovery path for states that Touch ID cannot unlock (settings moved from anot
 - Items that were not synced with Bitwarden or a sync folder cannot be recovered
 
 ## Stale sync.lock
-`sync.sh` and `bw.js` (turn on, turn off, reseal, lock reset) block concurrent runs with the `sync.lock` folder in the config folder. The holder's process number is written to `sync.lock/owner`.
+`sync.sh` and `bw.js` (turn on, turn off, change settings, reseal, lock reset) block concurrent runs with the `sync.lock` folder in the config folder. The holder's process number is written to `sync.lock/owner`.
 - If the holding process no longer exists, the lock counts as stale: it is reclaimed automatically and the command continues. If there is no `owner`, the lock counts as stale only when the folder is older than 10 seconds
 - Reclaiming is done by renaming the folder, so only one process succeeds even when several try at once
 - A lock held by a live process is not reclaimed. The command then ends with `다른 동기화가 진행 중입니다` (another sync is in progress)
-- Windows does not reclaim it yet (see the limits above)
+- Windows does not reclaim it yet (see "Protection scope and limits" below)
 
 ## Protection scope and limits
 - While locked, copying keychain items, backups or settings files yields only encrypted values (`ks1:`). The master key can only be unwrapped with this Mac's Secure Enclave key, and every unwrap needs Touch ID (or Apple Watch, or login password) approval

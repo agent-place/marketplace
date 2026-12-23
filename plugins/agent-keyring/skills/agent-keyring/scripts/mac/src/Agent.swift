@@ -309,14 +309,14 @@ final class AgentServer: NSObject {
     // MARK: 잠금 해제
 
     /// 잠긴 상주 프로그램을 Touch ID 로 푼다. q 밖에서 부른다(Touch ID 를 기다리는 동안 q 를 잡지 않음).
-    /// 같은 보안 세션이 아니면 창 없이 locked. 이미 풀려 있으면 ok. 진행 중인 해제가 있으면 새 창 없이 그 결과를 받는다.
+    /// 이미 풀려 있으면 ok(세션과 무관). 잠겨 있고 같은 보안 세션이 아니면 창 없이 locked. 진행 중인 해제가 있으면 새 창 없이 그 결과를 받는다.
     /// korean: 실패 문구의 언어(요청한 클라이언트의 언어). nil 이면 상주 프로그램의 언어. 함께 기다린 호출은 처음 호출의 문구를 받는다
     func unlock(fromSameSession: Bool, korean: Bool? = nil) -> UnlockResult {
-        guard fromSameSession else { return .locked }
         enum Step { case done(UnlockResult), wait(UnlockAttempt), run(UnlockAttempt, Int) }
         let step: Step = q.sync {
             if closing { return .done(.locked) }
             if !locked { return .done(.ok) }
+            if !fromSameSession { return .done(.locked) }
             if let a = unlocking { return .wait(a) }
             let a = UnlockAttempt()
             a.group.enter()

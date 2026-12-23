@@ -142,7 +142,18 @@ final class MenuBar: NSObject, NSMenuDelegate {
     /// 잠금 해제(Touch ID). 메뉴는 이 Mac 의 화면 조작이므로 같은 세션이다. 기다리는 동안 메인 스레드와 q 를 잡지 않는다
     @objc func unlockNow() {
         let s = server
-        DispatchQueue.global().async { _ = s.unlock(fromSameSession: true) }
+        DispatchQueue.global().async {
+            // 취소 · 거부(.locked)는 알리지 않는다. 실패만 알림 창으로 보인다
+            if case .failed(let m) = s.unlock(fromSameSession: true) {
+                DispatchQueue.main.async {
+                    let a = NSAlert()
+                    a.messageText = L("잠금 해제 실패", "Unlock failed")
+                    a.informativeText = m
+                    a.alertStyle = .warning
+                    a.runModal()
+                }
+            }
+        }
     }
 
     @objc func quitKeyring() {

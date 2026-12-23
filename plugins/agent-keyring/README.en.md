@@ -246,7 +246,7 @@ Ask the agent "키링 잠금 켜줘" (turn on the keyring lock), or open the set
 - The icon stays after locking. It disappears once the maximum time has passed or after "키링 끝내기" (Quit Keyring). On a macOS without the key-ring symbol, the `key.fill` and `key` symbols are used instead
 - Menu while unlocked: "잠금 해제됨 · N분 뒤 잠김" (unlocked, locks in N minutes), the 5 latest requests (name · program · time), "지금 잠그기" (Lock Now), "설정…" (Settings…), "키링 끝내기" (Quit Keyring)
 - Menu while locked: "잠김 · <reason> <time>" (locked), "잠금 해제…" (Unlock…), recent requests, "설정…", "키링 끝내기". "잠금 해제…" shows the Touch ID window
-- Recent requests do not show values. Turning the lock off and lock reset also end the resident program. From the command line, `ksagent quit` ends it
+- Recent requests do not show values. Turning the lock off and lock reset also end the resident program. From the command line, `scripts/mac/AgentKeyring.app/Contents/MacOS/ksagent quit` ends it
 
 **Moving to a new Mac**
 
