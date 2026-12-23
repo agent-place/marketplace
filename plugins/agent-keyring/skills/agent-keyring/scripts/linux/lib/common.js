@@ -277,45 +277,59 @@ function pidAlive(pid) {
   }
 }
 
-/**
- * 잠금 폴더가 오래된 잠금인지: 있고, owner 의 프로세스가 없다. owner 가 없거나 읽지 못하면(만든 직후 죽음 포함) 폴더가 10초보다 오래됐을 때만
- */
-function lockStale(dir) {
-  let st;
+/** owner 파일 내용(공백 제거). 없거나 읽지 못하면 '' */
+function lockOwner(dir) {
   try {
-    st = fs.statSync(dir);
+    return fs.readFileSync(path.join(dir, 'owner'), 'utf8').trim();
+  } catch (e) {
+    return '';
+  }
+}
+
+/** owner 가 유효한 pid 면 그 프로세스가 없을 때, owner 가 없거나 pid 가 아니면 폴더가 10초보다 오래됐을 때 오래된 잠금 */
+function lockStaleFor(dir, owner) {
+  if (/^[0-9]+$/.test(owner) && Number(owner) > 0) {
+    return !pidAlive(Number(owner));
+  }
+  try {
+    return Date.now() - fs.statSync(dir).mtimeMs > 10000;
   } catch (e) {
     return false;
   }
-  let pid = 0;
-  try {
-    const s = fs.readFileSync(path.join(dir, 'owner'), 'utf8').trim();
-    pid = /^[0-9]+$/.test(s) ? Number(s) : 0;
-  } catch (e) {
-    // owner 없음
-  }
-  if (pid > 0) {
-    return !pidAlive(pid);
-  }
-  return Date.now() - st.mtimeMs > 10000;
 }
 
-/** 오래된 잠금이면 owner 와 폴더를 지운다. 지웠으면 true */
+/** 잠금 폴더가 오래된 잠금인지(폴더가 있고 lockStaleFor) */
+function lockStale(dir) {
+  return fs.existsSync(dir) && lockStaleFor(dir, lockOwner(dir));
+}
+
+/**
+ * 오래된 잠금을 회수한다. 판단한 뒤 폴더 이름을 바꿔(원자적, 한 프로세스만 성공) 옮기고, 옮긴 폴더가 판단한 것과 같은지 다시 확인한 뒤 지운다.
+ * 그 사이 다른 프로세스가 새로 잡았으면(다른 owner) 잠금 폴더가 없을 때만 이름을 되돌리고, 아니면 그대로 둔다. 지웠으면 true
+ */
 function lockReclaim(dir) {
+  const owner = lockOwner(dir);
   if (!lockStale(dir)) {
     return false;
   }
+  const moved = `${dir}.stale.${process.pid}.${Math.floor(Math.random() * 1e9)}`;
   try {
-    fs.unlinkSync(path.join(dir, 'owner'));
+    fs.renameSync(dir, moved);
   } catch (e) {
-    // owner 없음
+    return false;
   }
-  try {
-    fs.rmdirSync(dir);
-    return true;
-  } catch (e) {
-    return e.code === 'ENOENT';
+  if (lockOwner(moved) !== owner || !lockStaleFor(moved, owner)) {
+    if (!fs.existsSync(dir)) {
+      try {
+        fs.renameSync(moved, dir);
+      } catch (e) {
+        // 되돌리지 못하면 그대로 둠
+      }
+    }
+    return false;
   }
+  fs.rmSync(moved, { recursive: true, force: true });
+  return true;
 }
 
 /** 잠금 폴더를 잡고 owner 에 내 pid 를 쓴다. 오래된 잠금은 회수한다. waitSec 동안 못 잡으면 false */
@@ -347,20 +361,22 @@ function lock(dir, waitSec) {
   return false;
 }
 
-/** 잠금을 놓는다. owner 가 내 pid 일 때만 owner 를 지우고 폴더를 지운다(남의 잠금을 지우지 않음) */
+/** 잠금을 놓는다. 내 owner 면 owner 와 폴더를 지운다. owner 가 없으면 폴더만(빈 폴더만 지워짐). 남의 owner 면 그대로 둔다 */
 function unlock(dir) {
-  const own = path.join(dir, 'owner');
-  try {
-    if (fs.readFileSync(own, 'utf8').trim() === String(process.pid)) {
-      fs.unlinkSync(own);
+  const o = lockOwner(dir);
+  if (o === String(process.pid)) {
+    try {
+      fs.unlinkSync(path.join(dir, 'owner'));
+    } catch (e) {
+      // 이미 없음
     }
-  } catch (e) {
-    // owner 없음
   }
-  try {
-    fs.rmdirSync(dir);
-  } catch (e) {
-    // 이미 없음 또는 남의 owner 가 있음
+  if (o === String(process.pid) || o === '') {
+    try {
+      fs.rmdirSync(dir);
+    } catch (e) {
+      // 이미 없음
+    }
   }
 }
 

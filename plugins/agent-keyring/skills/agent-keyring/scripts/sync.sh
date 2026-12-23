@@ -21,24 +21,40 @@ sync_log=$conf_dir/last-sync.log
 
 # 같은 PC 동기화 잠금(sync.lock 폴더, owner 파일에 잡은 프로세스 번호). bw.js withSyncLock 과 같은 규칙
 lock=$conf_dir/sync.lock
-# 오래된 잠금이면 owner 와 폴더를 지운다. 지웠으면 0. owner 의 프로세스가 없으면 오래된 잠금, owner 가 없으면 폴더가 10초보다 오래됐을 때만
+# owner 파일 내용(공백 제거)을 $1 폴더에서 읽어 REPLY 에 둔다. 없으면 빈 값
+lock_owner() {
+  REPLY=''
+  { [[ -r $1/owner ]] && REPLY=$(< "$1/owner"); } 2> /dev/null
+  REPLY=${REPLY//[[:space:]]/}
+}
+# 오래된 잠금인지($1 폴더, $2 owner): owner 가 유효한 pid 면 그 프로세스가 없을 때(권한이 없어 보내지 못하는 not permitted 는 살아 있음),
+# owner 가 없거나 pid 가 아니면 폴더가 10초보다 오래됐을 때
+lock_stale() {
+  local err mt
+  if [[ $2 == <-> ]] && (( $2 > 0 )); then
+    err=$(kill -0 $2 2>&1) && return 1
+    [[ $err == *ermitted* ]] && return 1
+    return 0
+  fi
+  zmodload zsh/datetime
+  zmodload -F zsh/stat b:zstat
+  mt=$(zstat +mtime -- "$1" 2> /dev/null) || return 1
+  (( EPOCHSECONDS - mt > 10 ))
+}
+# 오래된 잠금을 회수한다. 판단한 뒤 폴더 이름을 바꿔(원자적, 한 프로세스만 성공) 옮기고, 옮긴 폴더가 판단한 것과 같은지 다시 확인한 뒤 지운다.
+# 그 사이 다른 프로세스가 새로 잡았으면(다른 owner) sync.lock 이 없을 때만 이름을 되돌리고, 아니면 그대로 둔다. 지웠으면 0
 lock_reclaim() {
   [[ -d $lock ]] || return 1
-  local pid='' err mt
-  [[ -r $lock/owner ]] && pid=$(< "$lock/owner") 2> /dev/null
-  pid=${pid//[[:space:]]/}
-  if [[ $pid == <-> ]] && (( pid > 0 )); then
-    # 권한이 없어 보내지 못하는 경우(not permitted)는 살아 있는 것
-    err=$(kill -0 $pid 2>&1) && return 1
-    [[ $err == *ermitted* ]] && return 1
-  else
-    zmodload zsh/datetime
-    zmodload -F zsh/stat b:zstat
-    mt=$(zstat +mtime -- "$lock" 2> /dev/null) || return 1
-    (( EPOCHSECONDS - mt > 10 )) || return 1
+  local owner moved=$lock.stale.$$.$RANDOM
+  lock_owner "$lock"; owner=$REPLY
+  lock_stale "$lock" "$owner" || return 1
+  mv "$lock" "$moved" 2> /dev/null || return 1
+  lock_owner "$moved"
+  if [[ $REPLY != $owner ]] || ! lock_stale "$moved" "$owner"; then
+    [[ -e $lock ]] || mv "$moved" "$lock" 2> /dev/null
+    return 1
   fi
-  rm -f "$lock/owner"
-  rmdir "$lock" 2> /dev/null
+  rm -rf "$moved"
 }
 
 # --notice: 마지막 동기화가 실패했으면 알림
@@ -151,8 +167,8 @@ for i in {1..60}; do
   sleep 1
 done
 print -r -- $$ > "$lock/owner"
-# 놓기: owner 가 내 pid 일 때만 지운다
-trap '[[ $(< "$lock/owner") == $$ ]] 2> /dev/null && { rm -f "$lock/owner"; rmdir "$lock" 2> /dev/null; }' EXIT
+# 놓기: 내 owner 면 owner 와 폴더를 지운다. owner 가 없으면 폴더만(빈 폴더만 지워짐). 남의 owner 면 그대로 둔다
+trap 'lock_owner "$lock"; [[ $REPLY == $$ ]] && rm -f "$lock/owner"; [[ -z $REPLY || $REPLY == $$ ]] && rmdir "$lock" 2> /dev/null' EXIT
 tmp=$sync_log.$$
 osascript -l JavaScript "$dir/bw.js" sync 2>&1 | tee "$tmp"
 code=${pipestatus[1]}

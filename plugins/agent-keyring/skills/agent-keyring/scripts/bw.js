@@ -1839,37 +1839,59 @@ function lockInput() {
   return o.kind === undefined ? { idleSec, maxSec } : { idleSec, maxSec, kind: o.kind };
 }
 
-/** pid 프로세스가 살아 있는지(/bin/kill -0. 권한이 없어도(Operation not permitted) 살아 있음) */
+/** pid 프로세스가 없다고 확인됐으면 false. 권한 없음 · 실행 실패 등 확인하지 못한 경우는 살아 있는 것으로 본다(불확실하면 회수하지 않음) */
 function pidAlive(pid) {
-  const r = exec(['/bin/kill', '-0', String(pid)]);
-  return r.code === 0 || /not permitted/i.test(r.err);
+  try {
+    const r = exec(['/bin/kill', '-0', String(pid)]);
+    return !(r.code !== 0 && /no such process/i.test(r.err));
+  } catch (e) {
+    return true;
+  }
 }
 
-/** sync.lock 이 오래된 잠금인지: 폴더가 있고, owner 의 프로세스가 없다. owner 가 없거나 읽지 못하면 폴더가 10초보다 오래됐을 때만 */
-function syncLockStale(dir) {
-  const fm = $.NSFileManager.defaultManager;
-  const attrs = fm.attributesOfItemAtPathError(dir, null);
-  if (attrs.isNil()) {
-    return false;
-  }
+/** owner 파일 내용(공백 제거). 없거나 읽지 못하면 '' */
+function syncLockOwner(dir) {
   const s = $.NSString.stringWithContentsOfFileEncodingError(`${dir}/owner`, $.NSUTF8StringEncoding, null);
-  const m = s.isNil() ? null : /^\s*([0-9]+)\s*$/.exec(ObjC.unwrap(s));
-  if (m && Number(m[1]) > 0) {
-    return !pidAlive(m[1]);
-  }
-  const mt = attrs.objectForKey('NSFileModificationDate');
-  return mt.isNil() || -mt.timeIntervalSinceNow > 10;
+  return s.isNil() ? '' : ObjC.unwrap(s).trim();
 }
 
-/** 오래된 sync.lock 이면 owner 와 폴더를 지운다. 지웠으면 true */
+/** 폴더 수정 시각이 10초보다 오래됐는지 */
+function syncLockOld(dir) {
+  const attrs = $.NSFileManager.defaultManager.attributesOfItemAtPathError(dir, null);
+  const mt = attrs.isNil() ? $() : attrs.objectForKey('NSFileModificationDate');
+  return !mt.isNil() && -mt.timeIntervalSinceNow > 10;
+}
+
+/** owner 가 유효한 pid 면 그 프로세스가 없을 때, owner 가 없거나 pid 가 아니면 폴더가 10초보다 오래됐을 때 오래된 잠금 */
+function syncLockStaleFor(dir, owner) {
+  return /^[0-9]+$/.test(owner) && Number(owner) > 0 ? !pidAlive(owner) : syncLockOld(dir);
+}
+
+/**
+ * 오래된 sync.lock 을 회수한다. 판단한 뒤 폴더 이름을 바꿔(원자적, 한 프로세스만 성공) 옮기고, 옮긴 폴더가 판단한 것과 같은지 다시 확인한 뒤 지운다.
+ * 그 사이 다른 프로세스가 새로 잡았으면(다른 owner) sync.lock 이 비어 있을 때만 이름을 되돌리고, 아니면 그대로 둔다. 지웠으면 true
+ */
 function syncLockReclaim(dir) {
-  if (!syncLockStale(dir)) {
+  const fm = $.NSFileManager.defaultManager;
+  if (!fm.fileExistsAtPath(dir)) {
     return false;
   }
-  const fm = $.NSFileManager.defaultManager;
-  fm.removeItemAtPathError(`${dir}/owner`, null);
-  // 빈 폴더만 지운다(그 사이 다른 프로세스가 owner 를 써 넣었으면 지우지 않음)
-  return $.rmdir(dir) === 0;
+  const owner = syncLockOwner(dir);
+  if (!syncLockStaleFor(dir, owner)) {
+    return false;
+  }
+  const moved = `${dir}.stale.${$.NSProcessInfo.processInfo.processIdentifier}.${Math.floor(Math.random() * 1e9)}`;
+  if (!fm.moveItemAtPathToPathError(dir, moved, null)) {
+    return false;
+  }
+  if (syncLockOwner(moved) !== owner || !syncLockStaleFor(moved, owner)) {
+    if (!fm.fileExistsAtPath(dir)) {
+      fm.moveItemAtPathToPathError(moved, dir, null);
+    }
+    return false;
+  }
+  fm.removeItemAtPathError(moved, null);
+  return true;
 }
 
 /** 설정 폴더의 sync.lock(sync.sh 와 같은 폴더 잠금)을 잡고 fn 을 실행한다. owner 에 내 pid 를 쓰고, 오래된 잠금은 회수한다. waitSec 초 안에 잡지 못하면 null */
@@ -1889,14 +1911,19 @@ function withSyncLock(waitSec, fn) {
   if (!got) {
     return null;
   }
-  $(`${mine}\n`).writeToFileAtomicallyEncodingError(`${dir}/owner`, true, $.NSUTF8StringEncoding, null);
+  if (!$(`${mine}\n`).writeToFileAtomicallyEncodingError(`${dir}/owner`, true, $.NSUTF8StringEncoding, null)) {
+    $.rmdir(dir);
+    throw new KsError(`동기화 잠금의 owner 를 쓰지 못했습니다 (${dir})`, 1);
+  }
   try {
     return { value: fn() };
   } finally {
-    // owner 가 내 pid 일 때만 지운다
-    const s = $.NSString.stringWithContentsOfFileEncodingError(`${dir}/owner`, $.NSUTF8StringEncoding, null);
-    if (!s.isNil() && ObjC.unwrap(s).trim() === mine) {
+    // 내 owner 면 owner 와 폴더를 지운다. owner 가 없으면 폴더만(빈 폴더만 지워짐). 남의 owner 면 그대로 둔다
+    const o = syncLockOwner(dir);
+    if (o === mine) {
       fm.removeItemAtPathError(`${dir}/owner`, null);
+    }
+    if (o === mine || o === '') {
       $.rmdir(dir);
     }
   }
