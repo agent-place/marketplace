@@ -32,6 +32,7 @@
 //   KS_TEST_LIST_FAIL(1 이면 키체인 목록 읽기가 실패한 것으로), KS_TEST_UNREADABLE(쉼표로 나눈 이름. 목록에는 있지만 값을 읽지 못한 것으로)
 ObjC.import('Foundation');
 ObjC.import('stdlib');
+ObjC.import('unistd');
 
 ObjC.bindFunction('CCKeyDerivationPBKDF', ['int', ['unsigned int', 'void *', 'unsigned long', 'void *', 'unsigned long', 'unsigned int', 'unsigned int', 'void *', 'unsigned long']]);
 ObjC.bindFunction('CCHmac', ['void', ['unsigned int', 'void *', 'unsigned long', 'void *', 'unsigned long', 'void *']]);
@@ -1838,14 +1839,49 @@ function lockInput() {
   return o.kind === undefined ? { idleSec, maxSec } : { idleSec, maxSec, kind: o.kind };
 }
 
-/** 설정 폴더의 sync.lock(sync.sh 와 같은 폴더 잠금)을 잡고 fn 을 실행한다. waitSec 초 안에 잡지 못하면 null */
+/** pid 프로세스가 살아 있는지(/bin/kill -0. 권한이 없어도(Operation not permitted) 살아 있음) */
+function pidAlive(pid) {
+  const r = exec(['/bin/kill', '-0', String(pid)]);
+  return r.code === 0 || /not permitted/i.test(r.err);
+}
+
+/** sync.lock 이 오래된 잠금인지: 폴더가 있고, owner 의 프로세스가 없다. owner 가 없거나 읽지 못하면 폴더가 10초보다 오래됐을 때만 */
+function syncLockStale(dir) {
+  const fm = $.NSFileManager.defaultManager;
+  const attrs = fm.attributesOfItemAtPathError(dir, null);
+  if (attrs.isNil()) {
+    return false;
+  }
+  const s = $.NSString.stringWithContentsOfFileEncodingError(`${dir}/owner`, $.NSUTF8StringEncoding, null);
+  const m = s.isNil() ? null : /^\s*([0-9]+)\s*$/.exec(ObjC.unwrap(s));
+  if (m && Number(m[1]) > 0) {
+    return !pidAlive(m[1]);
+  }
+  const mt = attrs.objectForKey('NSFileModificationDate');
+  return mt.isNil() || -mt.timeIntervalSinceNow > 10;
+}
+
+/** 오래된 sync.lock 이면 owner 와 폴더를 지운다. 지웠으면 true */
+function syncLockReclaim(dir) {
+  if (!syncLockStale(dir)) {
+    return false;
+  }
+  const fm = $.NSFileManager.defaultManager;
+  fm.removeItemAtPathError(`${dir}/owner`, null);
+  // 빈 폴더만 지운다(그 사이 다른 프로세스가 owner 를 써 넣었으면 지우지 않음)
+  return $.rmdir(dir) === 0;
+}
+
+/** 설정 폴더의 sync.lock(sync.sh 와 같은 폴더 잠금)을 잡고 fn 을 실행한다. owner 에 내 pid 를 쓰고, 오래된 잠금은 회수한다. waitSec 초 안에 잡지 못하면 null */
 function withSyncLock(waitSec, fn) {
   const fm = $.NSFileManager.defaultManager;
   fm.createDirectoryAtPathWithIntermediateDirectoriesAttributesError(CONF_DIR, true, $({ NSFilePosixPermissions: 0o700 }), null);
   const dir = `${CONF_DIR}/sync.lock`;
+  const mine = String($.NSProcessInfo.processInfo.processIdentifier);
+  const take = () => fm.createDirectoryAtPathWithIntermediateDirectoriesAttributesError(dir, false, $(), null);
   let got = false;
   for (let i = 0; i <= waitSec * 5 && !got; i++) {
-    got = fm.createDirectoryAtPathWithIntermediateDirectoriesAttributesError(dir, false, $(), null);
+    got = take() || (syncLockReclaim(dir) && take());
     if (!got && i < waitSec * 5) {
       $.NSThread.sleepForTimeInterval(0.2);
     }
@@ -1853,10 +1889,16 @@ function withSyncLock(waitSec, fn) {
   if (!got) {
     return null;
   }
+  $(`${mine}\n`).writeToFileAtomicallyEncodingError(`${dir}/owner`, true, $.NSUTF8StringEncoding, null);
   try {
     return { value: fn() };
   } finally {
-    fm.removeItemAtPathError(dir, null);
+    // owner 가 내 pid 일 때만 지운다
+    const s = $.NSString.stringWithContentsOfFileEncodingError(`${dir}/owner`, $.NSUTF8StringEncoding, null);
+    if (!s.isNil() && ObjC.unwrap(s).trim() === mine) {
+      fm.removeItemAtPathError(`${dir}/owner`, null);
+      $.rmdir(dir);
+    }
   }
 }
 

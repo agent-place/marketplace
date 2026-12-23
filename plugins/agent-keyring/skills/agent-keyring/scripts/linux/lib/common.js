@@ -267,30 +267,100 @@ function shq(s) {
   return `'${String(s).replace(/'/g, `'\\''`)}'`;
 }
 
-/** 잠금 폴더를 잡는다. waitSec 동안 못 잡으면 false */
+/** pid 프로세스가 살아 있는지(권한이 없어도(EPERM) 살아 있음) */
+function pidAlive(pid) {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (e) {
+    return e.code === 'EPERM';
+  }
+}
+
+/**
+ * 잠금 폴더가 오래된 잠금인지: 있고, owner 의 프로세스가 없다. owner 가 없거나 읽지 못하면(만든 직후 죽음 포함) 폴더가 10초보다 오래됐을 때만
+ */
+function lockStale(dir) {
+  let st;
+  try {
+    st = fs.statSync(dir);
+  } catch (e) {
+    return false;
+  }
+  let pid = 0;
+  try {
+    const s = fs.readFileSync(path.join(dir, 'owner'), 'utf8').trim();
+    pid = /^[0-9]+$/.test(s) ? Number(s) : 0;
+  } catch (e) {
+    // owner 없음
+  }
+  if (pid > 0) {
+    return !pidAlive(pid);
+  }
+  return Date.now() - st.mtimeMs > 10000;
+}
+
+/** 오래된 잠금이면 owner 와 폴더를 지운다. 지웠으면 true */
+function lockReclaim(dir) {
+  if (!lockStale(dir)) {
+    return false;
+  }
+  try {
+    fs.unlinkSync(path.join(dir, 'owner'));
+  } catch (e) {
+    // owner 없음
+  }
+  try {
+    fs.rmdirSync(dir);
+    return true;
+  } catch (e) {
+    return e.code === 'ENOENT';
+  }
+}
+
+/** 잠금 폴더를 잡고 owner 에 내 pid 를 쓴다. 오래된 잠금은 회수한다. waitSec 동안 못 잡으면 false */
 function lock(dir, waitSec) {
   for (let i = 0; i <= waitSec; i++) {
-    try {
-      fs.mkdirSync(dir);
-      return true;
-    } catch (e) {
-      if (e.code !== 'EEXIST') {
-        throw e;
+    for (let k = 0; k < 2; k++) {
+      try {
+        fs.mkdirSync(dir);
+        try {
+          fs.writeFileSync(path.join(dir, 'owner'), `${process.pid}\n`);
+        } catch (e) {
+          // owner 를 못 써도 잡은 것으로 본다(10초 규칙이 받쳐 줌)
+        }
+        return true;
+      } catch (e) {
+        if (e.code !== 'EEXIST') {
+          throw e;
+        }
+        if (!lockReclaim(dir)) {
+          break;
+        }
       }
-      if (i === waitSec) {
-        return false;
-      }
-      sleep(1000);
     }
+    if (i === waitSec) {
+      return false;
+    }
+    sleep(1000);
   }
   return false;
 }
 
+/** 잠금을 놓는다. owner 가 내 pid 일 때만 owner 를 지우고 폴더를 지운다(남의 잠금을 지우지 않음) */
 function unlock(dir) {
+  const own = path.join(dir, 'owner');
+  try {
+    if (fs.readFileSync(own, 'utf8').trim() === String(process.pid)) {
+      fs.unlinkSync(own);
+    }
+  } catch (e) {
+    // owner 없음
+  }
   try {
     fs.rmdirSync(dir);
   } catch (e) {
-    // 이미 없음
+    // 이미 없음 또는 남의 owner 가 있음
   }
 }
 
@@ -300,5 +370,5 @@ function sleep(ms) {
 
 module.exports = {
   PREFIX, NAME_RE, home, confDir, dataDir, ensureDir, readConfig, writeConfig, readLedger, writeLedger, writeFileAtomic, run, which, isTermux, openUrl,
-  nowIso, nameOf, byteLen, charLen, checkItem, expiryNotes, inspectSecret, shq, lock, unlock, sleep,
+  nowIso, nameOf, byteLen, charLen, checkItem, expiryNotes, inspectSecret, shq, lock, unlock, lockStale, lockReclaim, sleep,
 };

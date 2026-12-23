@@ -19,6 +19,28 @@ dir=${0:A:h}
 conf_dir=${KS_CONF_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/agent-keyring}
 sync_log=$conf_dir/last-sync.log
 
+# 같은 PC 동기화 잠금(sync.lock 폴더, owner 파일에 잡은 프로세스 번호). bw.js withSyncLock 과 같은 규칙
+lock=$conf_dir/sync.lock
+# 오래된 잠금이면 owner 와 폴더를 지운다. 지웠으면 0. owner 의 프로세스가 없으면 오래된 잠금, owner 가 없으면 폴더가 10초보다 오래됐을 때만
+lock_reclaim() {
+  [[ -d $lock ]] || return 1
+  local pid='' err mt
+  [[ -r $lock/owner ]] && pid=$(< "$lock/owner") 2> /dev/null
+  pid=${pid//[[:space:]]/}
+  if [[ $pid == <-> ]] && (( pid > 0 )); then
+    # 권한이 없어 보내지 못하는 경우(not permitted)는 살아 있는 것
+    err=$(kill -0 $pid 2>&1) && return 1
+    [[ $err == *ermitted* ]] && return 1
+  else
+    zmodload zsh/datetime
+    zmodload -F zsh/stat b:zstat
+    mt=$(zstat +mtime -- "$lock" 2> /dev/null) || return 1
+    (( EPOCHSECONDS - mt > 10 )) || return 1
+  fi
+  rm -f "$lock/owner"
+  rmdir "$lock" 2> /dev/null
+}
+
 # --notice: 마지막 동기화가 실패했으면 알림
 if [[ ${1:-} == --notice ]]; then
   [[ -r $sync_log ]] || exit 0
@@ -76,7 +98,7 @@ if [[ ${1:-} == --pull ]]; then
     print -u2 '잠겨 있어 동기화를 건너뜀'
     exit 0
   fi
-  [[ -d $conf_dir/sync.lock ]] && exit 0
+  [[ -d $lock ]] && ! lock_reclaim && exit 0
   # 동기화 폴더에 다른 기기 파일이 새로 들어왔으면 주기와 관계없이 받는다(로컬 파일 확인만, 폴더가 없으면 받지 않음)
   fresh=0
   (( folder_on )) && osascript -l JavaScript "$dir/bw.js" folder-status --fresh > /dev/null 2>&1 && fresh=1
@@ -123,13 +145,14 @@ fi
 
 # 같은 PC 에서 동기화가 겹치지 않게 잠금. 60초 기다려도 안 풀리면 멈춤
 mkdir -p "$conf_dir"
-lock=$conf_dir/sync.lock
 for i in {1..60}; do
-  mkdir "$lock" 2> /dev/null && break
+  { mkdir "$lock" 2> /dev/null || { lock_reclaim && mkdir "$lock" 2> /dev/null; } } && break
   (( i == 60 )) && { print "다른 동기화가 진행 중입니다 ($lock). 끝난 뒤 다시 실행하십시오."; exit 1; }
   sleep 1
 done
-trap 'rmdir "$lock" 2> /dev/null' EXIT
+print -r -- $$ > "$lock/owner"
+# 놓기: owner 가 내 pid 일 때만 지운다
+trap '[[ $(< "$lock/owner") == $$ ]] 2> /dev/null && { rm -f "$lock/owner"; rmdir "$lock" 2> /dev/null; }' EXIT
 tmp=$sync_log.$$
 osascript -l JavaScript "$dir/bw.js" sync 2>&1 | tee "$tmp"
 code=${pipestatus[1]}

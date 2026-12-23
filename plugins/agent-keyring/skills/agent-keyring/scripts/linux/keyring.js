@@ -600,7 +600,8 @@ async function autoPull(mode, noWait) {
     return 0;
   }
   const dir = C.ensureDir(C.confDir());
-  if (fs.existsSync(path.join(dir, 'sync.lock'))) {
+  const syncLockDir = path.join(dir, 'sync.lock');
+  if (fs.existsSync(syncLockDir) && !C.lockReclaim(syncLockDir)) {
     return 0;
   }
   const started = path.join(dir, 'last-sync.started');
