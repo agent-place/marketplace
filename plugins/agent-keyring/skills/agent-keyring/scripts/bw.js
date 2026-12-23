@@ -2113,6 +2113,93 @@ function lockStatus() {
   return lines.join('\n');
 }
 
+/**
+ * lock-reset: 잠금 초기화(Secure Enclave 키를 잃은 경우, 예: 새 Mac 으로 옮김). 셋업 창에서만 부른다(lock.sh 에는 없음).
+ * Touch ID · 마스터 키 없이 동작한다: ksagent open · unlock 을 부르지 않고, 봉인 값은 열지 않은 채(키체인 원본의 ks1: 접두어만 보고) 지운다.
+ * 리눅스 lockstore.resetLost 와 같은 순서다.
+ *   0. 동기화 잠금(sync.lock)을 잡는다. 이미 있으면 거부한다(해지 뒤 기준 상태를 다시 쓰지 못하게). 모든 경로에서 놓는다
+ *   1. 값을 읽지 못한 항목이 있으면(ks1: 인지 알 수 없음) 아무것도 바꾸지 않고 멈춘다
+ *   2. Bitwarden · 폴더 연결 해지(내부 항목 · 기준 상태 · 설정, 원래 수정 시각 기록부). 다시 연결하면 첫 동기화(합치기)라 지운 항목이 다른 기기로 퍼지지 않는다.
+ *      폴더는 초기화 표시(markReset)를 남겨, 다시 연결한 뒤 첫 동기화가 폴더의 이 PC 예전 파일에서 항목을 받게 한다
+ *   3. ks1: 값 항목 · KS_BW_* · KS_FOLDER_KEY 를 지우고, 모두 지웠으면 KS_LOCK 을 지운다(평문 항목은 남김)
+ *   4. 상주 프로그램 종료(ksagent lock, 창 없음)
+ * @return {string} 결과 줄
+ */
+function lockReset() {
+  if (!kcExists(LOCK_ITEM)) {
+    throw new KsError('잠금을 쓰지 않습니다', 1);
+  }
+  const res = withSyncLock(0, resetLocked);
+  if (!res) {
+    throw new KsError(`동기화가 진행 중입니다(${CONF_DIR}/sync.lock). 진행 중인 동기화가 없으면 이 폴더를 지운 뒤 다시 실행하십시오.`, 1);
+  }
+  return res.value;
+}
+
+/** 서비스 이름의 키체인 항목을 모두 지운다(같은 이름이 여러 계정으로 있어도). 남았으면 false */
+function kcDeleteAll(svc) {
+  while (exec(sec(['delete-generic-password', '-s', svc])).code === 0) {
+    // 모두 지움
+  }
+  return exec(sec(['find-generic-password', '-s', svc])).code !== 0;
+}
+
+/** lockReset 의 본문(sync.lock 을 잡은 뒤) */
+function resetLocked() {
+  const rows = kcRows();
+  const fake = (env('KS_TEST_UNREADABLE') || '').split(',');
+  const sealed = [];
+  const unreadable = [];
+  Object.keys(rows).sort().forEach((n) => {
+    // 키체인 원본(봉인돼 있으면 ks1:)만 본다. 열지 않는다
+    const pw = fake.indexOf(n) >= 0 ? null : kcPassword(rows[n].svc);
+    if (pw === null) {
+      unreadable.push(n);
+    } else if (isSealed(pw)) {
+      sealed.push(n);
+    }
+  });
+  if (unreadable.length) {
+    throw new KsError(`값을 읽지 못한 항목이 있어 잠금을 초기화하지 않았습니다: ${unreadable.join(', ')} (키체인 접근 확인 뒤 다시 실행하십시오)`, 1);
+  }
+  // 해지는 키체인 내부 항목을 열지 않고 지운다
+  disconnect();
+  folderDisconnect(false);
+  markReset();
+  removePath(LEDGER);
+  const failed = [];
+  sealed.forEach((n) => {
+    const svc = rows[n].svc;
+    const gone = kcDeleteAll(svc);
+    kcDeleteParts(svc);
+    if (!gone) {
+      failed.push(n);
+    }
+  });
+  kcKsNames().forEach((n) => {
+    if (!/^KS_BW_/.test(n) && n !== FOLDER_KEY_ITEM && !isSealed(kcPassword(PREFIX + n))) {
+      return;
+    }
+    if (!kcDeleteAll(PREFIX + n)) {
+      failed.push(n);
+    }
+  });
+  if (failed.length) {
+    // KS_LOCK 을 남겨 다시 실행할 수 있게 한다
+    throw new KsError(`항목을 지우지 못했습니다: ${failed.join(', ')} (다시 실행하십시오)`, 1);
+  }
+  if (!kcDeleteAll(PREFIX + LOCK_ITEM)) {
+    throw new KsError(`잠금 설정을 지우지 못했습니다: ${PREFIX}${LOCK_ITEM} (다시 실행하십시오)`, 1);
+  }
+  LOCK_ON = false;
+  try {
+    agent(['lock'], undefined, true);
+  } catch (e) {
+    // 상주 프로그램이 없거나 끝내지 못해도 초기화는 끝났다(KS_LOCK 이 없으면 값을 열지 않음)
+  }
+  return `잠금을 초기화했습니다: 암호화 항목 ${sealed.length}개 삭제. 셋업에서 Bitwarden · 폴더를 다시 연결하십시오.`;
+}
+
 // ── 동기화(키체인 <-> Bitwarden, 3방향 병합) ────────────────
 
 /** 기준 상태의 값 해시 키(사용자 키에서 유도. 평문 대신 해시만 기준 파일에 둔다) */
@@ -3077,6 +3164,11 @@ function folderDisconnect(removeFile) {
     }
   }
   if (c.folder) {
+    // 연결된 폴더를 해지하면 잠금 초기화 표시도 지운다(lockReset 은 해지 뒤 표시를 남김).
+    // 연결돼 있지 않으면(초기화가 이미 해지함) 지우지 않는다: 지우면 다시 연결할 때 예전 파일을 이전 기록으로 써 초기화로 지운 항목을 삭제로 기록한다
+    if (c.folder.path) {
+      delete c.folder.resetAt;
+    }
     delete c.folder.path;
     writePrivate(confPath, JSON.stringify(c, null, 2) + '\n');
   }
@@ -3086,6 +3178,28 @@ function folderDisconnect(removeFile) {
 
 // folderIn 이 모은 밀린 값(이름 -> [{user, pw, at}]). 같은 실행의 folderOut 이 이 PC 파일의 이전 값 기록에 넣는다
 let FOLDER_HIST = {};
+// 잠금 초기화 표시가 있을 때 이 실행의 folderIn 결과. null 이면 folderIn 을 하지 않음, { block: [쓰지 않는 이유], merged: [합친 이 PC 파일 이름] } 이면 끝남
+// (이유가 없으면 쓸 수 있음)
+let RESET_IN = null;
+
+/** 잠금 초기화 표시(config.json folder.resetAt)가 있는지 */
+function isReset() {
+  const f = readJson(`${CONF_DIR}/config.json`, {}).folder || {};
+  return Boolean(f.resetAt);
+}
+
+/**
+ * 잠금 초기화(lockReset)가 부른다. folder/self.keyring 을 지우고, 기기 ID 가 있으면 folder.resetAt 을 남긴다.
+ * 표시가 있는 동안 다시 연결한 폴더의 첫 동기화가 이 PC 예전 파일의 항목을 되찾고 삭제 기록을 만들지 않는다(folderIn · folderOut)
+ */
+function markReset() {
+  removePath(SELF_FILE);
+  const c = readJson(`${CONF_DIR}/config.json`, {});
+  if (c.folder && c.folder.device && c.folder.device.id) {
+    c.folder.resetAt = nowIso();
+    writePrivate(`${CONF_DIR}/config.json`, JSON.stringify(c, null, 2) + '\n');
+  }
+}
 
 /**
  * 폴더 받기: 폴더의 다른 기기 파일을 키체인에 반영한다. 이 PC 기기 ID 의 파일은 이름과 관계없이 빼고,
@@ -3098,6 +3212,7 @@ let FOLDER_HIST = {};
  */
 function folderIn(book, local, unreadable) {
   FOLDER_HIST = {};
+  RESET_IN = null;
   const counts = { down: 0, delLocal: 0, conflict: 0, fail: 0 };
   const res = { lines: [], counts, readOnly: [], missing: false, items: 0 };
   const st = folderState();
@@ -3115,6 +3230,10 @@ function folderIn(book, local, unreadable) {
   res.readOnly = ro;
   const own = ownPrev(st);
   const ownDeleted = own.body ? own.body.deleted : {};
+  // 잠금 초기화 뒤 첫 동기화: 이 PC 의 예전 파일도 기준 없이 합친다(그 파일에만 있던 항목을 되찾음)
+  const reset = isReset();
+  const block = [];
+  const merged = [];
   const origOf = (n) => F.effectiveOrig(local[n], book[n]);
   const seen = {};
   const byDev = {};
@@ -3125,7 +3244,7 @@ function folderIn(book, local, unreadable) {
       return;
     }
     const id = x.header.device.id;
-    if (id === st.device.id) {
+    if (id === st.device.id && !reset) {
       return;
     }
     if (!byDev[id] || x.header.seq > byDev[id].header.seq) {
@@ -3133,10 +3252,19 @@ function folderIn(book, local, unreadable) {
     }
   });
   Object.keys(byDev).map((id) => byDev[id]).sort((a, b) => (a.file < b.file ? -1 : 1)).forEach((x) => {
+    const mine = x.header.device.id === st.device.id;
     let dev;
     try {
       dev = F.decode(x.text, st.key);
     } catch (e) {
+      if (mine && e.code === 'keyid') {
+        // 다른 동기화 암호로 만든 예전 파일: 그 암호로 다시 연결하면 되찾을 수 있으므로 쓰지 않는다
+        block.push(`이 PC 의 예전 파일 ${x.file} 은 다른 동기화 암호로 만들어져 항목을 되찾지 못했습니다. 그 파일의 동기화 암호로 다시 연결하거나, 그 파일을 폴더 밖으로 옮긴 뒤 다시 동기화하십시오`);
+      } else if (mine) {
+        // 손상된 예전 파일: 되찾을 것이 없으므로 쓰기는 진행한다
+        res.lines.push(`경고: 이 PC 의 예전 파일 ${x.file} 을 읽지 못해 그 파일의 항목은 되찾지 못했습니다`);
+        return;
+      }
       // 풀지 못한 파일의 기기 이름은 확인되지 않은 값이라 줄바꿈 · 제어 문자를 뺀다(F.label)
       res.lines.push(e.code === 'keyid' ? `다른 동기화 암호로 만든 파일을 건너뛰었습니다: ${F.label(x.header.device.name)}` : `손상된 파일을 건너뛰었습니다: ${x.file}`);
       return;
@@ -3149,7 +3277,7 @@ function folderIn(book, local, unreadable) {
       }
     });
     const id = dev.header.device.id;
-    const base = readFolderBase(id);
+    const base = mine ? null : readFolderBase(id);
     const r = F.mergeDevice({
       local, origOf, readOnly: ro, ownDeleted, base, dev: { header: dev.header, body: { items: devItems } }, hk, label: F.label(dev.header.device.name), unreadable,
     });
@@ -3191,14 +3319,28 @@ function folderIn(book, local, unreadable) {
     if (failed.length) {
       // 순번을 올리면 다음 동기화가 같은 파일을 "변경 없음"으로 건너뛰어 다시 시도하지 않는다. 반영한 항목은 새 해시라 다시 받지 않는다
       r.base.seq = base ? base.seq : 0;
+      if (mine) {
+        block.push(`잠금 초기화 뒤 이 PC 의 예전 파일에서 받은 항목을 키체인에 반영하지 못했습니다: ${failed.join(', ')}. 키체인을 확인한 뒤 다시 동기화하십시오`);
+      }
     }
-    writeFolderBase(id, r.base);
     Object.keys(r.hist).forEach((n) => {
       FOLDER_HIST[n] = (FOLDER_HIST[n] || []).concat(r.hist[n]);
     });
+    if (mine) {
+      // 이 PC 파일의 기준은 남기지 않는다(다음 동기화부터 이 PC 파일은 다시 받지 않음)
+      merged.push(x.file);
+      return;
+    }
+    writeFolderBase(id, r.base);
   });
   writeSeen(seen);
   res.items = Object.keys(local).length;
+  const held = unreadable || [];
+  if (reset && held.length) {
+    // 이전 기록 없이 쓰면 읽지 못한 항목이 이 PC 파일에서 빠진다
+    block.push(`키체인에서 값을 읽지 못한 항목이 있어 잠금 초기화 뒤 첫 쓰기를 하지 않았습니다: ${held.join(', ')}. 키체인 접근 확인 뒤 다시 동기화하십시오`);
+  }
+  RESET_IN = reset ? { block, merged } : null;
   return res;
 }
 
@@ -3224,12 +3366,21 @@ function folderOut(book, local, unreadable) {
     return [];
   }
   const F = folderLib();
+  const reset = isReset();
+  if (reset && (!RESET_IN || RESET_IN.block.length)) {
+    // 이 PC 예전 파일을 아직 되찾지 못했다. 덮어쓰면 그 파일에만 있던 항목을 잃으므로 쓰지 않는다
+    const why = RESET_IN ? RESET_IN.block.join('. ') : '잠금 초기화 뒤 이 PC 의 예전 파일에서 아직 받지 못해 쓰지 않았습니다. 다시 동기화하십시오';
+    FOLDER_HIST = {};
+    RESET_IN = null;
+    throw new KsError(why, 1);
+  }
   refreshPending(local, book);
   const own = ownPrev(st);
   const now = nowIso();
   const held = unreadable || [];
+  // 초기화 뒤 첫 쓰기는 예전 파일을 이전 기록으로 쓰지 않는다(지운 항목을 삭제로 기록하지 않게). 순번은 이어 간다
   const body = F.snapshot({
-    local, readOnly: readOnlyNames(book), origOf: (n) => F.effectiveOrig(local[n], book[n]), prev: own.body, hist: FOLDER_HIST, now, unreadable: held,
+    local, readOnly: readOnlyNames(book), origOf: (n) => F.effectiveOrig(local[n], book[n]), prev: reset ? null : own.body, hist: FOLDER_HIST, now, unreadable: held,
   });
   FOLDER_HIST = {};
   // 쓸 내용(현재 값, 이전 값 기록)에 봉인된 값(ks1:)이 있으면 파일을 쓰지 않는다
@@ -3245,7 +3396,7 @@ function folderOut(book, local, unreadable) {
   const file = F.fileName(st.device.name);
   const target = `${st.path}/${file}`;
   let same = false;
-  if (own.body && own.header.device.name === st.device.name && canon(own.body) === canon(body)) {
+  if (!reset && own.body && own.header.device.name === st.device.name && canon(own.body) === canon(body)) {
     try {
       const h = F.parse(readText(target));
       same = h.device.id === st.device.id && h.seq === own.seq;
@@ -3253,10 +3404,23 @@ function folderOut(book, local, unreadable) {
       same = false;
     }
   }
+  const warnLines = [];
+  if (reset && !same && $.NSFileManager.defaultManager.fileExistsAtPath(target) && RESET_IN.merged.indexOf(file) < 0) {
+    // 이 실행에서 합치지 못한 파일(손상 · 읽기 오류 · 크기 초과)은 덮어쓰기 전에 복사한다. self.keyring 은 초기화가 지웠으므로 폴더 파일이 유일한 사본이다
+    warnLines.push(backupPrev(target, file));
+  }
   if (!same) {
     const text = F.encode({ key: st.key, lock: lockFor(st), device: st.device, written: now, seq: own.seq + 1, body });
     writeReplace(target, text);
     writePrivate(SELF_FILE, text);
+  }
+  if (reset) {
+    updateConfig((c) => {
+      if (c.folder) {
+        delete c.folder.resetAt;
+      }
+    });
+    RESET_IN = null;
   }
   // 이 PC 가 쓴 파일은 자동 받기 대상이 아니다
   const s = fileStat(target);
@@ -3265,7 +3429,64 @@ function folderOut(book, local, unreadable) {
     seen[file] = `${s.mtime}:${s.size}`;
     writeSeen(seen);
   }
-  return [`폴더 ${shown(st.path)}`].concat(folderFileLines(st));
+  return warnLines.concat([`폴더 ${shown(st.path)}`], folderFileLines(st));
+}
+
+// 복사 실패 원인(POSIX 오류 번호 -> 이름). 리눅스 백업 실패 문구의 e.code 와 같은 표기
+const ERRNO_NAME = { 1: 'EPERM', 2: 'ENOENT', 5: 'EIO', 13: 'EACCES', 17: 'EEXIST', 28: 'ENOSPC', 30: 'EROFS', 69: 'EDQUOT' };
+
+/** NSError 의 원인 표기(밑에 POSIX 오류가 있으면 그 이름) */
+function nsErrorText(err) {
+  if (!err || err.isNil()) {
+    return 'unknown';
+  }
+  const u = err.userInfo.objectForKey('NSUnderlyingError');
+  const posix = err.domain.js === 'NSPOSIXErrorDomain' ? err : u && !u.isNil() && u.domain.js === 'NSPOSIXErrorDomain' ? u : null;
+  if (posix) {
+    return ERRNO_NAME[Number(posix.code)] || `errno ${Number(posix.code)}`;
+  }
+  return err.localizedDescription.js;
+}
+
+/**
+ * 잠금 초기화 뒤 첫 쓰기 전에, 합치지 못한 이 PC 파일을 설정 폴더의 folder/reset-prev-<YYYYMMDD-HHMMSS>.keyring 으로 복사한다(권한 600, 바이트 그대로).
+ * 복사하지 못하면 예외(쓰지 않음, 초기화 표시 유지)
+ * @return {string} 경고 줄
+ */
+function backupPrev(target, file) {
+  const fm = $.NSFileManager.defaultManager;
+  const d = new Date();
+  const p2 = (n) => String(n).padStart(2, '0');
+  const stamp = `${d.getFullYear()}${p2(d.getMonth() + 1)}${p2(d.getDate())}-${p2(d.getHours())}${p2(d.getMinutes())}${p2(d.getSeconds())}`;
+  const fail = (why) => {
+    FOLDER_HIST = {};
+    RESET_IN = null;
+    return new KsError(`이 PC 의 예전 파일 ${file} 을 복사해 두지 못해 덮어쓰지 않았습니다 (${why}). 그 파일을 확인하거나 폴더 밖으로 옮긴 뒤 다시 동기화하십시오`, 1);
+  };
+  // NSError 출력 인자는 $() 로 받는다(Ref() 의 [0] 을 읽으면 osascript 비정상 종료, 실측 종료 코드 139)
+  const err = $();
+  const data = $.NSData.dataWithContentsOfFileOptionsError(target, 0, err);
+  if (data.isNil()) {
+    throw fail(nsErrorText(err));
+  }
+  fm.createDirectoryAtPathWithIntermediateDirectoriesAttributesError(FOLDER_DIR, true, $({ NSFilePosixPermissions: 0o700 }), null);
+  let dst = '';
+  for (let i = 1; ; i++) {
+    dst = `${FOLDER_DIR}/reset-prev-${stamp}${i > 1 ? `-${i}` : ''}.keyring`;
+    if (!fm.fileExistsAtPath(dst)) {
+      break;
+    }
+  }
+  if (!fm.createFileAtPathContentsAttributes(dst, data, $({ NSFilePosixPermissions: 0o600 }))) {
+    throw fail('쓰기 오류');
+  }
+  fm.setAttributesOfItemAtPathError($({ NSFilePosixPermissions: 0o600 }), dst, null);
+  const back = $.NSData.dataWithContentsOfFile(dst);
+  if (back.isNil() || !back.isEqualToData(data)) {
+    fm.removeItemAtPathError(dst, null);
+    throw fail('쓰기 확인 실패');
+  }
+  return `경고: 합치지 못한 이 PC 의 예전 파일 ${file} 을 덮어쓰기 전에 ${dst} 로 복사했습니다`;
 }
 
 /**
@@ -4266,6 +4487,9 @@ function main(argv) {
   if (cmd === 'lock-status') {
     return lockStatus();
   }
+  if (cmd === 'lock-reset' && !rest.length) {
+    return lockReset();
+  }
   if (cmd === 'unlock') {
     return cmdUnlock();
   }
@@ -4306,7 +4530,7 @@ function main(argv) {
   if (cmd === 'folder-vectors' && rest.length === 1) {
     return cmdFolderVectors(rest[0]);
   }
-  throw new KsError('사용: bw.js setup | folders | disconnect | unlock | sync | pull | status | lock-enable | lock-disable | lock-settings | lock-reseal | lock-status | folder-connect | folder-disconnect [--remove-file] | folder-status [--fresh]', 2);
+  throw new KsError('사용: bw.js setup | folders | disconnect | unlock | sync | pull | status | lock-enable | lock-disable | lock-settings | lock-reseal | lock-status | lock-reset | folder-connect | folder-disconnect [--remove-file] | folder-status [--fresh]', 2);
 }
 
 /**
