@@ -10,8 +10,8 @@ case ${1:-} in
   status) (( $# == 1 )) || { print -u2 '사용: lock.sh status | lock | unlock'; exit 2; }
           exec osascript -l JavaScript "$dir/bw.js" lock-status ;;
   lock)   (( $# == 1 )) || { print -u2 '사용: lock.sh status | lock | unlock'; exit 2; }
-          exec "$dir/mac/ksagent" lock ;;
+          exec "$dir/mac/AgentKeyring.app/Contents/MacOS/ksagent" lock ;;
   unlock) (( $# == 1 )) || { print -u2 '사용: lock.sh status | lock | unlock'; exit 2; }
-          exec "$dir/mac/ksagent" unlock ;;
+          exec "$dir/mac/AgentKeyring.app/Contents/MacOS/ksagent" unlock ;;
   *)      print -u2 '사용: lock.sh status | lock | unlock'; exit 2 ;;
 esac

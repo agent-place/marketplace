@@ -162,7 +162,14 @@ enum Client {
 
     /// scripts/ 폴더(실행 파일 폴더의 윗 단계)
     static func scriptsDir() -> String {
-        ((Proc.selfPath() as NSString).deletingLastPathComponent as NSString).deletingLastPathComponent
+        // 앱 묶음 안(<scripts>/mac/AgentKeyring.app/Contents/MacOS/ksagent)이면 묶음의 두 단계 위, 아니면 실행 파일 폴더의 윗 단계
+        var dir = (Proc.selfPath() as NSString).deletingLastPathComponent
+        let up = { (p: String) in (p as NSString).deletingLastPathComponent }
+        if dir.hasSuffix(".app/Contents/MacOS") {
+            dir = up(up(up(dir)))
+            return up(dir)
+        }
+        return up(dir)
     }
 
     /// 잠금 해제 뒤 받기 · 남은 평문 봉인(sync.sh --after-unlock). 결과를 기다리지 않는다

@@ -4,7 +4,7 @@
 #         password: "평문"   또는   password: 0x<HEX>  "..."
 #   나눠 저장: security -i 는 한 줄을 약 4KB 까지만 받으므로 값을 KS_PW_CHUNK 바이트씩 <서비스> · <서비스>~2 · ~3 … 에 나눠 담는다
 #         조각이 KS_PW_CHUNK 바이트로 꽉 찼을 때만 다음 조각을 찾는다. 저장할 때 남은 예전 조각은 먼저 지운다
-#   잠금(Touch ID): keyring/KS_LOCK 항목이 있으면 값은 ks1: 로 봉인돼 있다. 읽을 때 mac/ksagent open 으로 열고, 쓸 때 seal 로 봉인한다.
+#   잠금(Touch ID): keyring/KS_LOCK 항목이 있으면 값은 ks1: 로 봉인돼 있다. 읽을 때 mac/AgentKeyring.app/Contents/MacOS/ksagent open 으로 열고, 쓸 때 seal 로 봉인한다.
 #         KS_LOCK 이 없으면 ksagent 를 실행하지 않고 ks1: 로 시작하는 값도 그대로 돌려준다. 값은 표준 입력 · 출력(파이프)으로만 주고받는다
 #         종료 코드: 6 잠금 해제를 받지 못함, 3 변조, 5 항목은 있지만 열지 못함(ks_pw_read, 예: 다른 Mac 에서 옮겨 온 잠금 설정). 잠김 · 변조 · 열기 실패 문구는 ksagent 가 표준 오류로 낸다
 #   시험용 환경 변수 KS_KEYCHAIN: 기본 키체인 대신 쓸 키체인 파일
@@ -12,8 +12,8 @@
 typeset -gi KS_PW_CHUNK=1200
 # security -i 한 줄 최대 길이(실측 약 4,096바이트)보다 조금 작게
 typeset -gi KS_PW_LINE_MAX=4000
-# 잠금 상주 프로그램 클라이언트(이 파일 옆의 mac/ksagent). 경로는 환경 변수로 바꾸지 않는다
-typeset -g _ks_agent=${${(%):-%x}:A:h}/mac/ksagent
+# 잠금 상주 프로그램 클라이언트(이 파일 옆의 mac/AgentKeyring.app/Contents/MacOS/ksagent). 경로는 환경 변수로 바꾸지 않는다
+typeset -g _ks_agent=${${(%):-%x}:A:h}/mac/AgentKeyring.app/Contents/MacOS/ksagent
 # ks_lock_on 결과(빈 값 = 아직 확인 안 함). 한 프로세스에서 한 번만 확인한다
 typeset -g _ks_lock=
 

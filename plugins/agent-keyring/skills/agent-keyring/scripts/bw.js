@@ -18,7 +18,7 @@
 //   osascript -l JavaScript bw.js folder-disconnect [--remove-file]   연결 해지(폴더 키 · 병합 기준 · 설정의 폴더 경로). --remove-file 은 폴더의 이 PC 파일도 지운다
 //   osascript -l JavaScript bw.js folder-status [--fresh]   폴더 · 기기 · 파일 목록. --fresh 는 출력 없이 새로 들어온 다른 기기 파일이 있으면 0, 없으면 1(sync.sh --pull)
 //   sync 는 폴더가 연결돼 있으면 폴더 받기 -> Bitwarden(연결돼 있으면) -> 폴더 쓰기 순서로 한다. Bitwarden 없이 폴더만으로도 동작한다
-// 키링 잠금(Touch ID): 키체인에 keyring/KS_LOCK 이 있으면 KS_LOCK 을 뺀 값은 ks1: 로 봉인돼 있다. mac/ksagent 로 열고 봉인한다(값은 표준 입력 · 출력으로만).
+// 키링 잠금(Touch ID): 키체인에 keyring/KS_LOCK 이 있으면 KS_LOCK 을 뺀 값은 ks1: 로 봉인돼 있다. mac/AgentKeyring.app/Contents/MacOS/ksagent 로 열고 봉인한다(값은 표준 입력 · 출력으로만).
 //   KS_LOCK 이 없으면 ksagent 를 실행하지 않고 ks1: 로 시작하는 값도 그대로 쓴다. ks1: 값은 Bitwarden 과 폴더 파일로 보내지 않는다(assertPlain).
 //   KS_NO_PROMPT=1 이면 잠겨 있을 때 Touch ID 창 없이 종료 코드 6(자동 받기 · 자동 동기화가 시작한 동기화)
 //   osascript -l JavaScript bw.js lock-enable    표준 입력 JSON {idleSec, maxSec}. ksagent enable(Touch ID 로 잠금 해제를 한 번 확인) -> KS_LOCK 저장 -> 평문 항목 전부 봉인(키체인 한 번에, 셋업 창 잠금 탭이 부름)
@@ -632,7 +632,7 @@ function kcWrite(name, user, value, storedValue) {
 }
 
 // ── 키링 잠금(Touch ID) ─────────────────────────────────────
-// keyring/KS_LOCK 이 있으면 KS_LOCK 을 뺀 값은 ks1: 로 봉인돼 있다. 열기 · 봉인은 mac/ksagent request 에 JSON 을 표준 입력으로 넘긴다
+// keyring/KS_LOCK 이 있으면 KS_LOCK 을 뺀 값은 ks1: 로 봉인돼 있다. 열기 · 봉인은 mac/AgentKeyring.app/Contents/MacOS/ksagent request 에 JSON 을 표준 입력으로 넘긴다
 // (값을 인자에 드러내지 않고, NSTask 가 인자의 한글을 자모 분리형으로 바꿔 봉인에 묶인 사용자 · 사이트가 달라지지 않게)
 
 const LOCK_ITEM = 'KS_LOCK';
@@ -651,13 +651,13 @@ function lockOn() {
   return LOCK_ON;
 }
 
-/** 이 파일 옆의 mac/ksagent 절대 경로(환경 변수로 바꾸지 않음) */
+/** 이 파일 옆의 mac/AgentKeyring.app/Contents/MacOS/ksagent 절대 경로(환경 변수로 바꾸지 않음) */
 function agentPath() {
   let d = selfDir();
   if (!d.startsWith('/')) {
     d = `${$.NSFileManager.defaultManager.currentDirectoryPath.js}/${d}`;
   }
-  return `${d}/mac/ksagent`;
+  return `${d}/mac/AgentKeyring.app/Contents/MacOS/ksagent`;
 }
 
 /** 잠금 · 변조 오류(동기화가 실패 줄로 바꾸지 않고 그대로 멈춤) */

@@ -12,4 +12,4 @@
 # 동기화 암호문은 바이트 그대로
 *.age binary
 # 잠금(macOS) 실행 파일(ksagent)은 바이트 그대로
-plugins/agent-keyring/skills/agent-keyring/scripts/mac/ksagent binary
+plugins/agent-keyring/skills/agent-keyring/scripts/mac/AgentKeyring.app/Contents/MacOS/ksagent binary

@@ -1,12 +1,12 @@
 #!/bin/bash
-# ksagent universal 빌드(arm64 + x86_64, macOS 12.0 이상, ad-hoc + hardened runtime)
-#   build.sh              scripts/mac/ksagent 생성(배포 바이너리)
-#   build.sh --test OUT   시험 빌드(-D KS_TEST)를 OUT 에 생성. OUT 이 scripts/ 안이면 거부
+# ksagent 앱 묶음 universal 빌드(arm64 + x86_64, macOS 12.0 이상, ad-hoc + hardened runtime)
+#   build.sh              scripts/mac/AgentKeyring.app 생성(배포 앱 묶음, 실행 파일 Contents/MacOS/ksagent)
+#   build.sh --test OUT   시험 빌드(-D KS_TEST) 묶음을 OUT 에 생성. OUT 은 .app 으로 끝나야 하고 scripts/ 안이면 거부
 set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
 SCRIPTS=$(cd "$HERE/.." && pwd)
 SRC=$HERE/src
-OUT=$HERE/ksagent
+OUT=$HERE/AgentKeyring.app
 FLAGS=()
 
 if [ "${1:-}" = "--test" ]; then
@@ -14,6 +14,10 @@ if [ "${1:-}" = "--test" ]; then
   OUT=$2
   case "$OUT" in /*) ;; *) OUT=$PWD/$OUT ;; esac
   OUT=$(cd "$(dirname "$OUT")" 2>/dev/null && pwd)/$(basename "$OUT") || { echo "OUT 폴더가 없음" >&2; exit 1; }
+  case "$OUT" in
+    *.app) ;;
+    *) echo "OUT 이름은 .app 으로 끝나야 함: $OUT" >&2; exit 1 ;;
+  esac
   case "$OUT" in
     "$SCRIPTS"/*) echo "시험 빌드는 scripts/ 밖에 만들어야 함: $OUT" >&2; exit 1 ;;
   esac
@@ -27,8 +31,17 @@ trap 'rm -rf "$TMP"' EXIT
 for arch in arm64 x86_64; do
   swiftc -O -swift-version 5 ${FLAGS[@]+"${FLAGS[@]}"} -target "$arch-apple-macos12.0" "$SRC"/*.swift -o "$TMP/ksagent-$arch"
 done
-lipo -create "$TMP/ksagent-arm64" "$TMP/ksagent-x86_64" -output "$TMP/ksagent"
-codesign -s - -o runtime -f "$TMP/ksagent"
-mv -f "$TMP/ksagent" "$OUT"
-chmod 755 "$OUT"
+APP=$TMP/AgentKeyring.app
+mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
+lipo -create "$TMP/ksagent-arm64" "$TMP/ksagent-x86_64" -output "$APP/Contents/MacOS/ksagent"
+chmod 755 "$APP/Contents/MacOS/ksagent"
+cp "$HERE/bundle/Info.plist" "$APP/Contents/Info.plist"
+for lp in en ko; do
+  mkdir -p "$APP/Contents/Resources/$lp.lproj"
+  cp "$HERE/bundle/$lp.lproj/InfoPlist.strings" "$APP/Contents/Resources/$lp.lproj/InfoPlist.strings"
+done
+codesign -s - -o runtime -f "$APP"
+codesign -v --strict "$APP"
+rm -rf "$OUT"
+mv "$APP" "$OUT"
 echo "빌드 완료: $OUT"
