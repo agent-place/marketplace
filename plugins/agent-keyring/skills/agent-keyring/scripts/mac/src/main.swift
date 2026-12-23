@@ -53,7 +53,11 @@ switch args.first {
 #if KS_TEST
 case "test-vault":
     testVault()
+case "test-wrap":
+    testWrap(Array(args.dropFirst()))
 #endif
+case "check":
+    print(Wrap.check(stdin: readStdin()))
 default:
     fail("알 수 없는 명령: \(args.first ?? "")", 2)
 }
