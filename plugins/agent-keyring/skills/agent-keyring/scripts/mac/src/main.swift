@@ -1,0 +1,59 @@
+import Foundation
+import CryptoKit
+
+// ksagent 명령 분기. 뒤 작업이 open/seal/request/status/lock/unlock/serve/check/enable/settings 를 더한다.
+
+func fail(_ msg: String, _ code: Int32) -> Never {
+    FileHandle.standardError.write(Data((msg + "\n").utf8))
+    exit(code)
+}
+
+func readStdin() -> Data { FileHandle.standardInput.readDataToEndOfFile() }
+
+#if KS_TEST
+/// 시험 빌드 전용. 표준 입력 JSON:
+///  - 배열 [{mk,name,user,site,pw}] -> 봉인한 값의 JSON 배열
+///  - {mk,name,user,site,value} -> 평문 출력(변조는 종료 코드 3)
+///  - {op:"mac",mk,idleSec,maxSec,kind} -> 설정 HMAC hex
+func testVault() -> Never {
+    guard let json = try? JSONSerialization.jsonObject(with: readStdin()) else { fail("입력 JSON 오류", 1) }
+    func key(_ o: [String: Any]) -> SymmetricKey {
+        guard let h = o["mk"] as? String, let d = Vault.fromHex(h), d.count == 32 else { fail("mk 오류", 1) }
+        return SymmetricKey(data: d)
+    }
+    func str(_ o: [String: Any], _ k: String) -> String { (o[k] as? String) ?? "" }
+    if let arr = json as? [[String: Any]] {
+        var out: [String] = []
+        for o in arr {
+            guard let s = try? Vault.seal(mk: key(o), name: str(o, "name"), user: str(o, "user"), site: str(o, "site"), pw: str(o, "pw")) else { fail("봉인 오류", 1) }
+            out.append(s)
+        }
+        let d = try! JSONSerialization.data(withJSONObject: out, options: [.withoutEscapingSlashes])
+        FileHandle.standardOutput.write(d)
+        exit(0)
+    }
+    guard let o = json as? [String: Any] else { fail("입력 형식 오류", 1) }
+    if str(o, "op") == "mac" {
+        let m = Vault.settingsMac(mk: key(o), idleSec: (o["idleSec"] as? Int) ?? 0, maxSec: (o["maxSec"] as? Int) ?? 0, kind: str(o, "kind"))
+        FileHandle.standardOutput.write(Data(m.utf8))
+        exit(0)
+    }
+    do {
+        let p = try Vault.open(mk: key(o), name: str(o, "name"), user: str(o, "user"), site: str(o, "site"), value: str(o, "value"))
+        FileHandle.standardOutput.write(Data(p.utf8))
+        exit(0)
+    } catch {
+        fail("항목이 변조됨", 3)
+    }
+}
+#endif
+
+let args = Array(CommandLine.arguments.dropFirst())
+switch args.first {
+#if KS_TEST
+case "test-vault":
+    testVault()
+#endif
+default:
+    fail("알 수 없는 명령: \(args.first ?? "")", 2)
+}
