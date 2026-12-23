@@ -4,6 +4,8 @@ import LocalAuthentication
 
 /// 응답 언어에 맞는 문구(한국어 원문, 영문)
 func L(_ ko: String, _ en: String) -> String { Wrap.korean() ? ko : en }
+/// 정해진 언어의 문구(상주 프로그램이 요청한 클라이언트의 언어로 답할 때)
+func L(korean k: Bool, _ ko: String, _ en: String) -> String { k ? ko : en }
 
 /// 마스터 키 감싸기. se 는 Secure Enclave(Touch ID), test 는 시험 빌드 전용.
 enum UnlockError: Error {
@@ -26,8 +28,9 @@ enum Wrap {
           "The keyring is locked. Approve the unlock with Touch ID, then try again.")
     }
     /// 잠금 키를 쓸 수 없을 때(종료 코드 1)의 표준 오류 문구. 셋업 창 잠금 탭의 안내(lockKeyLost)와 같은 뜻
-    static var keyLostMessage: String {
-        L("이 Mac 에서 잠금 키를 쓸 수 없습니다(다른 Mac 에서 옮겨 온 설정). 셋업 창 잠금 탭의 [잠금 초기화] 로 다시 설정하십시오.",
+    static var keyLostMessage: String { keyLostMessage(korean: korean()) }
+    static func keyLostMessage(korean k: Bool) -> String {
+        L(korean: k, "이 Mac 에서 잠금 키를 쓸 수 없습니다(다른 Mac 에서 옮겨 온 설정). 셋업 창 잠금 탭의 [잠금 초기화] 로 다시 설정하십시오.",
           "The lock key cannot be used on this Mac (settings moved from another Mac). Set it up again with [Reset lock] on the Lock tab of the setup window.")
     }
     static let kekInfo = Data("agent-keyring/lock-kek-se".utf8)
@@ -199,7 +202,7 @@ struct SEWrap: KeyWrap {
 
 #if KS_TEST
 /// 시험 빌드 전용. 키 파일 $KS_CONF_DIR/test-wrap.key.
-/// 같은 폴더의 test-deny(사용자 취소), test-nogui(창 없음), test-hang(응답 없음) 표시 파일을 따르고,
+/// 같은 폴더의 test-deny(사용자 취소), test-nogui(창 없음), test-hang(응답 없음), test-slow(창이 1초 떠 있음) 표시 파일을 따르고,
 /// 풀기를 시도할 때마다 test-prompts.log 에 한 줄을 덧붙인다.
 struct TestWrap: KeyWrap {
     var dir: String { Wrap.confDir() }
@@ -235,6 +238,7 @@ struct TestWrap: KeyWrap {
         }() {
             h.seekToEndOfFile(); h.write(Data(line.utf8)); h.closeFile()
         }
+        if fm.fileExists(atPath: d + "/test-slow") { Thread.sleep(forTimeInterval: 1) }
         if fm.fileExists(atPath: d + "/test-deny") || fm.fileExists(atPath: d + "/test-nogui") { throw UnlockError.denied }
         guard let boxB = Data(base64Encoded: w.box) else { throw UnlockError.failed("감싼 값 형식 오류") }
         let hang = fm.fileExists(atPath: d + "/test-hang")

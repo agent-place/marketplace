@@ -11,6 +11,8 @@ import CryptoKit
 //  - 잠금: lock 요청 · 메뉴 지금 잠그기 · 잠자기 · 사용자 전환 · 화면 잠금, 최대 시간이 있을 때의 유휴 만료.
 //  - 종료: 최대 시간 만료(마지막 잠금 해제 + maxSec, 없으면 30일. 잠겨 있어도), 최대 시간이 없을 때의 유휴 만료, 신호, quit 요청.
 //  - 시간 규칙은 요청 직전과 최대 1분 간격으로 검사한다.
+//  - 잠금 해제(unlock 요청 · 메뉴): KS_LOCK 을 다시 읽어 Touch ID 로 푼다(설정도 새로 읽음). Touch ID 를 기다리는 동안 q 를 잡지 않고,
+//    동시에 들어온 해제는 진행 중인 해제 하나의 결과를 받는다. 요청자의 보안 세션(asid)이 다르면(SSH 등) 창 없이 locked.
 //  - 마지막 잠김 · 종료 원인은 agent-exit.json({reason, at}, 0600)에 남긴다. running 은 실행 중(상주 프로그램이 없는데 이 값이면 강제 종료).
 
 enum Agent {
@@ -147,6 +149,38 @@ enum Proc {
         return i.pbi_status != UInt32(SZOMB)
     }
 
+    /// 소켓 상대의 감사 토큰(LOCAL_PEERTOKEN)에서 보안 세션 번호(asid, val.6). 읽지 못하면 nil
+    static func peerASID(_ fd: Int32) -> UInt32? {
+        var tok = audit_token_t()
+        var len = socklen_t(MemoryLayout<audit_token_t>.size)
+        guard getsockopt(fd, SOL_LOCAL, LOCAL_PEERTOKEN, &tok, &len) == 0,
+              len == socklen_t(MemoryLayout<audit_token_t>.size) else { return nil }
+        return tok.val.6
+    }
+
+    /// 이 프로세스의 보안 세션 번호(task_info TASK_AUDIT_TOKEN 의 val.6). 읽지 못하면 nil
+    static func selfASID() -> UInt32? {
+        var tok = audit_token_t()
+        var count = mach_msg_type_number_t(MemoryLayout<audit_token_t>.size / MemoryLayout<natural_t>.size)
+        let kr = withUnsafeMutablePointer(to: &tok) {
+            $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) {
+                task_info(mach_task_self_, task_flavor_t(TASK_AUDIT_TOKEN), $0, &count)
+            }
+        }
+        guard kr == KERN_SUCCESS else { return nil }
+        return tok.val.6
+    }
+
+    /// 소켓 상대가 이 프로세스와 같은 보안 세션인지. 어느 한쪽이라도 읽지 못하면 다른 세션으로 본다
+    static func sameSession(_ fd: Int32) -> Bool {
+        #if KS_TEST
+        // 시험 빌드 전용: 다른 세션(SSH 등)의 요청을 흉내 낸다
+        if FileManager.default.fileExists(atPath: Wrap.confDir() + "/test-other-session") { return false }
+        #endif
+        guard let p = peerASID(fd), let s = selfASID() else { return false }
+        return p == s
+    }
+
     static func peerPid(_ fd: Int32) -> pid_t? {
         var pid: pid_t = 0
         var len = socklen_t(MemoryLayout<pid_t>.size)
@@ -174,10 +208,19 @@ enum Proc {
 }
 
 final class AgentServer: NSObject {
+    enum UnlockResult { case ok, locked, failed(String) }
+
+    /// 진행 중인 잠금 해제 하나. 기다리는 호출은 group 이 끝나면 result 를 읽는다
+    final class UnlockAttempt {
+        let group = DispatchGroup()
+        var result: UnlockResult = .locked
+    }
+
     let q = DispatchQueue(label: "ksagent.state")
     let mk: UnsafeMutableRawBufferPointer
-    let idleSec: Int
-    let maxSec: Int
+    /// 잠금 해제 때 KS_LOCK 에서 다시 읽는다. q 에서 읽고 바꾼다
+    var idleSec: Int
+    var maxSec: Int
     let nonce: String
     let selfPath = Proc.selfPath()
     let sock = Agent.sockPath
@@ -185,6 +228,9 @@ final class AgentServer: NSObject {
     var lastUsed = Agent.now()
     /// 잠김(mk 를 0 으로 덮음). q 에서 읽고 바꾼다
     var locked = false
+    /// 진행 중인 잠금 해제(q). 잠금이 일어날 때마다 lockSeq 가 늘고, 해제 도중 늘었으면 그 해제는 버린다
+    var unlocking: UnlockAttempt?
+    var lockSeq = 0
     var recent: [[String: Any]] = []
     var owned: ino_t = 0
     var holdLock = false
@@ -250,6 +296,7 @@ final class AgentServer: NSObject {
     /// mk 를 0 으로 덮고 잠김으로 바꾼다. 프로세스 · 소켓은 남는다. 이미 잠겨 있으면 원인을 덮지 않는다. q 에서 부른다
     func lockDown(_ reason: String) {
         if closing { return }
+        lockSeq += 1
         if !locked {
             memset_s(mk.baseAddress!, 32, 0, 32)
             locked = true
@@ -257,6 +304,77 @@ final class AgentServer: NSObject {
             DispatchQueue.main.async { [weak self] in self?.menuBar?.refresh() }
         }
         schedule()
+    }
+
+    // MARK: 잠금 해제
+
+    /// 잠긴 상주 프로그램을 Touch ID 로 푼다. q 밖에서 부른다(Touch ID 를 기다리는 동안 q 를 잡지 않음).
+    /// 같은 보안 세션이 아니면 창 없이 locked. 이미 풀려 있으면 ok. 진행 중인 해제가 있으면 새 창 없이 그 결과를 받는다.
+    /// korean: 실패 문구의 언어(요청한 클라이언트의 언어). nil 이면 상주 프로그램의 언어. 함께 기다린 호출은 처음 호출의 문구를 받는다
+    func unlock(fromSameSession: Bool, korean: Bool? = nil) -> UnlockResult {
+        guard fromSameSession else { return .locked }
+        enum Step { case done(UnlockResult), wait(UnlockAttempt), run(UnlockAttempt, Int) }
+        let step: Step = q.sync {
+            if closing { return .done(.locked) }
+            if !locked { return .done(.ok) }
+            if let a = unlocking { return .wait(a) }
+            let a = UnlockAttempt()
+            a.group.enter()
+            unlocking = a
+            return .run(a, lockSeq)
+        }
+        switch step {
+        case .done(let r):
+            return r
+        case .wait(let a):
+            a.group.wait()
+            return a.result
+        case .run(let a, let seq):
+            let r = attemptUnlock(seq: seq, korean: korean ?? Wrap.korean())
+            q.sync {
+                a.result = r
+                unlocking = nil
+            }
+            a.group.leave()
+            if case .ok = r { Client.afterUnlock() }
+            return r
+        }
+    }
+
+    /// KS_LOCK 읽기 -> Touch ID -> 설정 HMAC 확인 -> q 안에서 마스터 키 · 설정 교체.
+    /// 문구는 클라이언트(ensureOpen · finish)와 같다. 해제 도중 잠금이 일어났으면(lockSeq) 버리고 locked
+    func attemptUnlock(seq: Int, korean k: Bool) -> UnlockResult {
+        let lock: LockFile
+        switch Client.readLock() {
+        case .absent: return .failed(L(korean: k, "키링 잠금이 켜져 있지 않습니다", "The keyring lock is not enabled"))
+        case .broken: return .failed(L(korean: k, "잠금 설정(keyring/KS_LOCK)을 읽지 못했습니다", "Could not read the lock settings (keyring/KS_LOCK)"))
+        case .found(let f): lock = f
+        }
+        let key: SymmetricKey
+        do {
+            key = try Wrap.unwrap(lock: lock)
+        } catch {
+            switch Wrap.mapError(error) {
+            case .denied: return .locked
+            case .keyLost: return .failed(Wrap.keyLostMessage(korean: k))
+            case .failed(let m): return .failed(L(korean: k, "오류: ", "Error: ") + m)
+            }
+        }
+        guard lock.macValid(mk: key) else { return .failed(L(korean: k, "잠금 설정이 변조됨", "The lock settings were tampered with")) }
+        return q.sync {
+            if closing || lockSeq != seq { return .locked }
+            key.withUnsafeBytes { mk.copyMemory(from: $0) }
+            idleSec = max(0, lock.settings.idleSec)
+            maxSec = max(0, lock.settings.maxSec)
+            let now = Agent.now()
+            unlockedAt = now
+            lastUsed = now
+            locked = false
+            Agent.writeExit("running")
+            schedule()
+            DispatchQueue.main.async { [weak self] in self?.menuBar?.refresh() }
+            return .ok
+        }
     }
 
     // MARK: 종료
@@ -376,6 +494,30 @@ final class AgentServer: NSObject {
             return
         }
         #endif
+        // 잠금 해제는 Touch ID 를 기다리므로 q 밖에서 처리한다(응답은 최대 60초 뒤. 그동안 다른 요청은 계속 답함).
+        // 선택 필드 lang(ko · en): 실패 문구를 요청한 클라이언트의 언어로 쓴다
+        if let r = req as? [String: Any], r["op"] as? String == "unlock" {
+            let gone: Bool? = q.sync {
+                if closing { return nil }
+                if let e = expiry() {
+                    if e.exit { shutdown(e.reason); return true }
+                    lockDown(e.reason)
+                }
+                return false
+            }
+            guard gone == false else { close(fd); if gone == true { exit(0) }; return }
+            let res: [String: Any]
+            let korean = (r["lang"] as? String).map { $0 == "ko" }
+            switch unlock(fromSameSession: Proc.sameSession(fd), korean: korean) {
+            case .ok: res = ["ok": true]
+            case .locked: res = ["ok": false, "locked": true]
+            case .failed(let m): res = ["ok": false, "error": m]
+            }
+            var d = IO.json(res); d.append(10)
+            _ = IO.writeAll(fd, d)
+            close(fd)
+            return
+        }
         // 만료로 끝나야 하면 답하지 않고 정리한다(클라이언트는 연결 끊김으로 잠김 판정).
         // 만료로 잠가야 하면 잠근 뒤 요청을 잠긴 상태로 처리한다
         let out: (Data, Bool)? = q.sync {

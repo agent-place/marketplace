@@ -3,7 +3,9 @@ import CryptoKit
 
 // 클라이언트 명령: open · seal · request · status · lock · quit · unlock · enable.
 // 상주 프로그램이 없으면(소켓 없음 · 연결 거부 · 응답 없음) 잠긴 것으로 보고, --no-prompt 가 없으면 암묵 잠금 해제를 한다.
-// 잠긴 상주 프로그램(status locked, open · seal 에 locked 응답)이 있으면 잠김(종료 코드 6)으로 끝낸다.
+// 잠긴 상주 프로그램(status locked, open · seal 에 locked 응답)이 있으면 --no-prompt 가 없을 때 unlock 요청을 보내
+// 상주 프로그램이 직접 Touch ID 로 풀게 한다(최대 75초 기다림). 거부 · 다른 보안 세션 · 응답 없음은 잠김(종료 코드 6).
+// 상주 프로그램이 없을 때:
 //  1. KS_LOCK 을 읽는다  2. unlock.lock(flock)으로 직렬화한다(다른 클라이언트가 이미 열었으면 창을 띄우지 않음)
 //  3. Touch ID 로 마스터 키를 푼다  4. 설정 HMAC 을 확인한다  5. 상주 프로그램을 시작하고 요청을 이어 처리한다
 // 잠금 해제에 성공하면 zsh <scripts>/sync.sh --after-unlock 을 분리 실행한다(표준 입출력 /dev/null).
@@ -15,6 +17,8 @@ enum ClientError: Error {
 
 enum Client {
     static let startWait: TimeInterval = 15
+    /// 잠긴 상주 프로그램에 보낸 unlock 의 응답 대기(상주 프로그램의 Touch ID 60초 + 여유)
+    static let unlockWait = 75
 
     static var lockedExit: Never { fail(Wrap.lockedMessage, 6) }
 
@@ -37,12 +41,12 @@ enum Client {
 
     /// 요청 JSON 한 줄을 보내고 응답 한 줄을 받는다. 상주 프로그램이 없거나 응답이 이상하면 nil.
     /// 소켓의 상대가 다른 사용자(uid)의 프로세스면 보내지 않고 종료 코드 1로 끝낸다
-    static func roundTrip(_ body: Data) -> Data? {
+    static func roundTrip(_ body: Data, timeout: Int = 10) -> Data? {
         let fd = socket(AF_UNIX, SOCK_STREAM, 0)
         guard fd >= 0 else { return nil }
         defer { close(fd) }
         _ = fcntl(fd, F_SETFD, FD_CLOEXEC)
-        IO.prepare(fd, timeout: 10)
+        IO.prepare(fd, timeout: timeout)
         guard (IO.withAddr(Agent.sockPath) { connect(fd, $0, $1) } ?? -1) == 0 else { return nil }
         var uid: uid_t = 0, gid: gid_t = 0
         guard getpeereid(fd, &uid, &gid) == 0 else { return nil }
@@ -55,8 +59,8 @@ enum Client {
         return res.dropLast()
     }
 
-    static func call(_ req: [String: Any]) -> [String: Any]? {
-        guard let d = roundTrip(IO.json(req)),
+    static func call(_ req: [String: Any], timeout: Int = 10) -> [String: Any]? {
+        guard let d = roundTrip(IO.json(req), timeout: timeout),
               let o = try? JSONSerialization.jsonObject(with: d) as? [String: Any] else { return nil }
         return o
     }
@@ -186,12 +190,24 @@ enum Client {
 
     // MARK: 암묵 잠금 해제
 
-    /// 풀린 상주 프로그램이 응답하게 한다. 잠금 해제를 새로 했으면 true. 잠긴 상주 프로그램이 있으면 잠김
+    /// 잠긴 상주 프로그램에 unlock 을 보낸다(상주 프로그램이 Touch ID 로 직접 푼다). 풀렸으면 true.
+    /// 거부 · 다른 보안 세션 · 응답 없음은 잠김, 변조 · 읽기 실패 · 다른 Mac 설정은 상주 프로그램의 문구로 종료 코드 1
+    static func unlockAgent() throws -> Bool {
+        guard let r = call(["op": "unlock", "lang": Wrap.korean() ? "ko" : "en"], timeout: unlockWait) else { throw ClientError.locked }
+        if r["ok"] as? Bool == true { return true }
+        if isLocked(r) { throw ClientError.locked }
+        if let m = r["error"] as? String { throw ClientError.failed(m, 1) }
+        throw ClientError.locked
+    }
+
+    /// 풀린 상주 프로그램이 응답하게 한다. 잠금 해제를 새로 했으면 true.
+    /// 잠긴 상주 프로그램이 있으면 prompt 일 때만 그 상주 프로그램에 unlock 을 보내고, 아니면 잠김
     @discardableResult
     static func ensureOpen(prompt: Bool) throws -> Bool {
         if let s = ping() {
-            if isLocked(s) { throw ClientError.locked }
-            return false
+            if !isLocked(s) { return false }
+            guard prompt else { throw ClientError.locked }
+            return try unlockAgent()
         }
         guard prompt else { throw ClientError.locked }
         let lock: LockFile
@@ -205,9 +221,9 @@ enum Client {
         guard lfd >= 0 else { throw ClientError.failed(L("unlock.lock 을 열지 못했습니다", "Could not open unlock.lock"), 1) }
         defer { close(lfd) } // 닫으면 flock 도 풀린다
         while flock(lfd, LOCK_EX) != 0 && errno == EINTR {}
-        // 기다리는 동안 다른 클라이언트가 열었으면 창을 띄우지 않는다
+        // 기다리는 동안 다른 클라이언트가 열었으면 창을 띄우지 않는다(그사이 잠겼으면 그 상주 프로그램이 푼다)
         if let s = ping() {
-            if isLocked(s) { throw ClientError.locked }
+            if isLocked(s) { return try unlockAgent() }
             return false
         }
         let mk = try Wrap.unwrap(lock: lock)
@@ -219,12 +235,15 @@ enum Client {
         return true
     }
 
-    /// 요청을 보낸다. 상주 프로그램이 없으면 암묵 잠금 해제 뒤 한 번 더 보낸다
+    /// 요청을 보낸다. 상주 프로그램이 없거나 잠겨 있으면(locked 응답) 잠금 해제 뒤 한 번 더 보낸다
     static func send(_ req: [String: Any], prompt: Bool) throws -> Data {
         let body = IO.json(req)
         // 상주 프로그램은 4MB 를 넘는 요청을 받지 않는다(끊긴 연결을 잠김으로 보지 않게 먼저 거부)
         if body.count >= Agent.maxReq { throw ClientError.failed(tooLargeMessage, 1) }
-        if let d = roundTrip(body) { return d }
+        if let d = roundTrip(body) {
+            // locked 응답은 짧다(값이 든 큰 응답은 해석하지 않는다)
+            guard d.count < 256, let o = try? JSONSerialization.jsonObject(with: d) as? [String: Any], isLocked(o) else { return d }
+        }
         try ensureOpen(prompt: prompt)
         if let d = roundTrip(body) { return d }
         throw ClientError.locked
