@@ -162,7 +162,7 @@ Times are entered in days, hours and minutes fields.
 - If `kernel.yama.ptrace_scope` is 0, other programs of the same user can read the resident process's memory. `status` shows a warning in that case
 - Encrypted values (`ks1:`) are never sent to Bitwarden or written to the sync folder. Sync exchanges the original values while the keyring is unlocked
 - An item whose real password starts with `ks1:` cannot be told apart from an encrypted value, so it is not sent to Bitwarden or the sync folder ("암호화된 값은 보내지 않음: NAME" (encrypted values are not sent)). Such an item is used on this device only
-- Locks for macOS (Touch ID) and Windows (Windows Hello) are planned for later stages and are not part of this version
+- The lock for Windows (Windows Hello) is planned for a later stage and is not part of this version. For macOS, see "macOS Touch ID lock" below
 
 **Lost PIN**
 
@@ -179,6 +179,89 @@ If you forget the PIN, reset it with [Forgot PIN] on the Lock tab of the setup w
 - Reconnecting the sync folder also brings back the items in this device's previous file in the folder. The same holds when you reconnect under a different device name. If the previous file is damaged, a warning is shown and the sync goes on. It is copied to `folder/reset-prev-<time>.keyring` in the config folder before being overwritten. If it was made with a different sync password, enter that password on the Folder tab of the setup window and choose [Save] without [Disconnect], or move the file out of the folder, then sync again
 - Do not use [Disconnect] on the Folder tab until the first sync after reconnecting has finished. Disconnecting and then reconnecting deletes the items left in the previous file on other devices as well
 - Items never synced through Bitwarden or a sync folder cannot be recovered
+
+### macOS Touch ID lock (optional)
+
+On macOS, saved passwords can be locked with Touch ID. It is off by default, and while the lock is not set up, the output and behavior of every command are the same as in 3.3.0.
+
+When the lock is set up, the password of each item is encrypted (`ks1:`, AES-256-GCM) with a per-device master key and stored in the keychain. The master key is wrapped with a Secure Enclave key of this Mac. Once Touch ID approves, the resident program (`ksagent`) keeps it in memory only.
+
+User names, websites and memos are not encrypted. The list can therefore be viewed while locked.
+
+**Setup**
+
+Ask the agent "키링 잠금 켜줘" (turn on the keyring lock), or open the setup window (`osascript -l JavaScript scripts/bw.js setup`) and go to the Lock tab. Enter the times in days, hours and minutes fields.
+
+| Field | Rule |
+|---|---|
+| After last use (마지막 사용 후) | Locks once this time has passed since the last request. If all fields are empty, the lock does not use idle time |
+| Maximum (최대 유지) | Locks once this time has passed since unlocking. If all fields are empty, it is 30 days |
+| Limit | Each group totals 30 days or less. When setting up the lock for the first time, fill in at least one time field |
+
+- Recommended example: 15 minutes after last use, 4 hours maximum
+- [Save]: when the lock is not in use, turns it on and encrypts every plaintext item in the keychain. When it is in use, changes only the times. Changing settings needs Touch ID approval
+- [Turn off]: turns every value back into plaintext and stops using the lock. A confirmation screen comes first
+- [Reset lock]: resets when Touch ID cannot unlock (see "Lock reset" below)
+- "Settings…" in the menu bar also opens the Lock tab
+
+**Usage**
+
+- While the lock is on, when a command that needs a value meets a locked value, a Touch ID window opens automatically. If approved, the command continues
+- If Touch ID is unavailable (for example, the lid is closed), approve with Apple Watch or the login password
+- It locks immediately on sleep, screen lock, user switch, "Lock Now" in the menu bar, or `lock.sh lock`. Restarting the Mac also locks it
+- It locks at whichever comes first: the time after last use or the maximum time
+- After unlocking, if sync is connected, one pull runs in the background. It runs regardless of the pull interval and the command does not wait for it
+- While locked, listing and the background pull do not show a Touch ID window. If sync is connected and auto sync is not turned off, "잠겨 있어 동기화를 건너뜀" (skipped sync because locked) is shown
+
+| Command | Action |
+|---|---|
+| `scripts/lock.sh status` | Shows the lock state, when it will lock, and recent requests. While locked, it shows why and when the keyring last locked |
+| `scripts/lock.sh lock` | Locks immediately |
+| `scripts/lock.sh unlock` | Shows the Touch ID window and unlocks |
+
+**Exit code 6**
+
+- When the unlock is not granted (Touch ID cancelled, no response for 60 seconds, an SSH session that cannot show the window, a background run), the command prints "키링이 잠겨 있습니다. Touch ID 로 잠금 해제를 승인한 뒤 다시 시도하십시오." (the keyring is locked; approve the unlock with Touch ID, then try again) and exits with code 6
+- The agent tells you, asks you to approve Touch ID, and runs the same command once more after approval
+- If a Touch ID window you did not ask for appears, cancel it instead of approving. Other programs can show a window that looks the same
+
+**Menu bar**
+
+- The menu bar shows an open-padlock icon only while unlocked. It does not appear in the Dock
+- The menu has "잠금 해제됨 · N분 뒤 잠김" (unlocked, locks in N minutes; "Unlocked · locks in Nm" on an English OS), the 5 latest requests (name · program · time), "지금 잠그기" (Lock Now) and "설정…" (Settings…). Recent requests do not show values
+
+**Moving to a new Mac**
+
+- The lock key cannot be taken out of the Secure Enclave, so it cannot move to another Mac. On a Mac where only the lock settings came along through a keychain restore or transfer, the Lock tab shows "이 Mac 에서 잠금 키를 쓸 수 없습니다" (the lock key cannot be used on this Mac) and encrypted items cannot be opened
+- Before moving, sync the items with Bitwarden or a sync folder. On the new Mac, run [Reset lock], connect sync again to receive the items, and turn the lock on again
+- You can also turn the lock off on the old Mac (items return to plaintext) and then move
+
+**Lock reset**
+
+Reset can only be run from [Reset lock] on the setup window's Lock tab. No command is provided, so that the agent cannot run it.
+
+- It runs only after you choose [Reset] on the confirmation screen. It works without Touch ID and can run while locked
+- If a sync is in progress, it does not reset and shows "동기화가 진행 중입니다" (a sync is in progress) with the path of `sync.lock`. If no sync is running, delete the shown folder and run again
+- If any item could not be read, it does not reset. Check keychain access and run again
+- Order of execution
+  1. Disconnects the Bitwarden and sync folder connections. This Mac's file in the folder is not deleted
+  2. Deletes the encrypted items, the internal items of Bitwarden and folder sync (`KS_BW_*`, `KS_FOLDER_KEY`) and the lock settings (`KS_LOCK`). Items that are not encrypted stay
+  3. Stops the resident program
+- Afterwards, connecting Bitwarden or the sync folder again in the setup window receives the items with the first sync. Items that were in this Mac's old file left in the folder also come back, without deletion records
+- If the old file is corrupted or unreadable, a warning is shown. Before overwriting, it is copied to `folder/reset-prev-<time>.keyring` in the config folder, and if the copy fails nothing is written. If the file was made with a different sync password, on the setup window's Folder tab enter that password and press [Save] without [Disconnect], or move the file out of the folder and sync again
+- Do not use [Disconnect] on the Folder tab until the first sync after reconnecting has finished. Disconnecting and then reconnecting deletes the items left in the old file on other devices as well
+- Items that were not synced with Bitwarden or a sync folder cannot be recovered
+
+**Protection scope and limits**
+
+- While locked, copying keychain items, backups or settings files yields only encrypted values. The master key can only be unwrapped with this Mac's Secure Enclave key, and every unwrap needs Touch ID (or Apple Watch, or login password) approval
+- While unlocked, a program running with the same user's permission can request values from the resident program. The lock does not stop this request. Check recent requests in the menu bar and with `lock.sh status`
+- The resident program is signed with the hardened runtime (ad-hoc signature). Whether this setting prevents another program from attaching a debugger to the resident program and reading its memory has not been measured (not measured)
+- Encrypted values (`ks1:`) are not sent to Bitwarden or the sync folder. Sync exchanges unencrypted values while unlocked
+- An item whose real password starts with `ks1:` cannot be told apart from an encrypted value, so it is not sent to Bitwarden or the sync folder ("암호화된 값은 보내지 않음: name" (not sending encrypted value: name)). Use that item on this Mac only
+- A Mac without Secure Enclave (an Intel Mac without a T2 chip) cannot use the lock. The Lock tab shows "이 Mac 은 Secure Enclave 가 없어 잠금을 사용할 수 없습니다." (this Mac has no Secure Enclave, so the lock cannot be used)
+- A session without a screen (SSH) cannot show a Touch ID window, so requesting a locked value ends with exit code 6
+- The real behavior of Touch ID, a closed lid, sleep, user switch, the menu bar, SSH and restart is not covered by the automated tests and is checked by a person
 
 ### Other agents (manual installation)
 
@@ -591,6 +674,7 @@ If the item does not exist or the spec is invalid, the script exits with code 44
 - A PC connected to a sync folder keeps the folder key in the OS store. That PC's OS store therefore becomes a means of access to all folder files
 - The Linux encrypted file store keeps its encryption key file in the same user folder. Programs running with the same user's privileges can read items; only store files copied without the key file are protected
 - On Linux, with the PIN lock set up, copying the store together with the key file while locked yields only encrypted values. Its effect and limits are described under the PIN lock in section 2 "Linux"
+- On macOS, with the Touch ID lock set up, copying keychain items while locked yields only encrypted values. While unlocked, programs of the same user can request values. Its effect and limits are described under "macOS Touch ID lock" in section 2
 
 **Limitations**
 
@@ -616,6 +700,8 @@ If the item does not exist or the spec is invalid, the script exits with code 44
 | Notice "같은 이름이 여럿이라 동기화하지 않은 항목" (items not synced because of duplicate names) | In the `keyring` folder of the Bitwarden app, keep only one item with that name |
 | The list shows "주소가 다른 후보" (candidates with a different address) | No item matches the target address. The agent asks whether to use a candidate item for that address. Save a matching item, or fix the candidate item's website |
 | A Linux command exits with code 6 and shows "키링이 잠겨 있습니다" (the keyring is locked) | The keyring is locked by the PIN lock. Enter the PIN with `keyring.js unlock`, then run the command again. For a cron job, connect over SSH or similar and unlock |
+| A macOS command exits with code 6 and shows "Touch ID 로 잠금 해제를 승인한 뒤" (approve the unlock with Touch ID) | The keyring is locked by the Touch ID lock and the unlock was not granted. Approve the Touch ID window and run the same command again. An SSH session cannot show the Touch ID window; unlock with `scripts/lock.sh unlock` in a local terminal on the Mac, then run the same command again |
+| The Lock tab shows "이 Mac 에서 잠금 키를 쓸 수 없습니다" (the lock key cannot be used on this Mac) | These are lock settings moved from another Mac. Run [Reset lock], then connect sync again (section 2 "macOS Touch ID lock") |
 | The unlock screen shows "PIN 을 여러 번 틀려 N초 뒤에 다시 시도할 수 있습니다" (wrong PIN too many times, try again in N seconds) | The PIN was wrong 10 times in a row. Enter it again after the shown time |
 | Forgot the Linux PIN | Reset with [Forgot PIN] on the Lock tab of the setup window, then reconnect Bitwarden or the sync folder ("Lost PIN" under "Linux" in section 2). Items never synced cannot be recovered |
 | The Linux keyring locked earlier than expected | Check the reason on the "마지막 잠김:" (last locked) line of `keyring.js status`. If it says "상주 프로그램이 강제 종료됨" (the resident process was killed), run `termux-wake-lock` on Termux and exclude Termux from battery optimization |
@@ -632,6 +718,7 @@ Detailed changes for each version and the actions needed when upgrading are reco
 
 | Version | Main changes |
 |---|---|
+| 3.4.0 | Added the macOS Touch ID lock (optional, off by default). Passwords are encrypted (`ks1:`) with a master key wrapped by a Secure Enclave key and unlocked with Touch ID. Lock tab in the setup window (time rules: after last use, maximum), `scripts/lock.sh status`, `lock`, `unlock`, immediate lock on sleep, screen lock and user switch, menu bar, exit code 6 while locked, one pull after unlocking, [Reset lock]. Not available on Macs without Secure Enclave |
 | 3.3.0 | Added the Linux PIN lock (optional, off by default): Lock tab in the setup window, `keyring.js unlock`, `lock`, `status`, exit code 6 while locked (sync included), PIN screen and rerun for commands run directly in a terminal, one pull after unlocking, [Forgot PIN] reset on the Lock tab, last lock reason in `status`. On Termux, Android Keystore is used when Termux:API is installed. Skill docs (SKILL.md, references) rewritten in English with the Korean sources (`*.ko.md`) kept alongside; the agent replies in the language asked for in the conversation or the language of the OS locale |
 | 3.2.0 | Save window and setup window shown in English depending on the system language (can be set with `AGENT_KEYRING_LANG`). Added the English manual (README.en.md) and updated the manual's screenshots |
 | 3.1.0 | Added the sync folder (for internal-network PCs without internet access; the user carries per-device encrypted files). Setup window changed to Bitwarden and Folder tabs. Conflict resolution now based on original modification time. Long passwords exceeding Bitwarden's field limit are split when stored. Notes field in the save window made five lines tall |

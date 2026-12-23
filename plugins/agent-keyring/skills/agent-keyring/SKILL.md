@@ -49,7 +49,7 @@ Only when running a command that needs a secret value, read just the items that 
 This document is shared by agents that can run shell commands, such as Claude Code, Codex, Antigravity and Gemini CLI.
 The scripts are in `scripts/` of this skill folder (the folder containing this SKILL.md, Claude Code's Base directory) (`$D` below).
 Paths differ by installation method and version, so do not use a fixed path. Determine the OS with `uname` in a POSIX shell.
-- `Darwin`: macOS, `scripts/`
+- `Darwin`: macOS, `scripts/`. For the keyring lock (Touch ID), see `references/macos-lock.md`
 - `MINGW*`, `MSYS*`: Windows Git Bash, `scripts/windows/`. Treat it as Windows even if only PowerShell can run
 - `Linux` (including Termux): `node $D/linux/keyring.js <command>`. Commands and output are the same as on macOS. Read `references/linux.md` first (includes the Linux-only PIN lock)
 
@@ -80,7 +80,8 @@ For the requests and situations below, read the matching document in the skill f
 |---|---|
 | "셋업해줘" (set up), "Bitwarden 연결해줘" (connect Bitwarden), "폴더 동기화 연결해줘" (connect folder sync), "내부망 PC 연결" (connect internal-network PC), "동기화 설정" (sync settings), "동기화할 폴더 바꿔줘" (change folders to sync), sync stopped with `잠금 해제가 필요합니다` (unlock required) or `로그인에 실패했습니다` (login failed) | `references/setup.md` |
 | "동기화해줘" (sync), "Bitwarden 연결 해지해줘" (disconnect Bitwarden), "폴더 동기화 해지해줘" (disconnect folder sync), "동기화 폴더 상태" (sync folder status), lost sync password, output of sync, automatic sync or automatic pull (including folder lines and the device file list), list notice `Bitwarden 과 동기화하지 못했습니다` / `폴더와 동기화하지 못했습니다` (could not sync with Bitwarden / with the folder), migrating from 2.x (age, git) sync | `references/sync.md` |
-| "키링 잠금 켜줘" (turn on keyring lock), "키링 잠가줘" (lock the keyring), "키링 잠금 해제" (unlock the keyring), "잠금 상태" (lock status), "PIN 을 잊었어" (I forgot the PIN), a Linux command ended with exit code 6, `잠겨 있어 동기화를 건너뜀` (skipped sync because locked) or `N시간 뒤 잠김` (locks in N hours) on list standard error | "PIN lock" in `references/linux.md` |
+| macOS: "키링 잠금 켜줘" (turn on keyring lock), "키링 잠가줘" (lock the keyring), "키링 잠금 해제" (unlock the keyring), "잠금 상태" (lock status), "새 Mac 으로 옮겼어" (I moved to a new Mac), a command ended with exit code 6, `잠겨 있어 동기화를 건너뜀` (skipped sync because locked) on list standard error | `references/macos-lock.md` |
+| Linux: "키링 잠금 켜줘" (turn on keyring lock), "키링 잠가줘" (lock the keyring), "키링 잠금 해제" (unlock the keyring), "잠금 상태" (lock status), "PIN 을 잊었어" (I forgot the PIN), a Linux command ended with exit code 6, `잠겨 있어 동기화를 건너뜀` (skipped sync because locked) or `N시간 뒤 잠김` (locks in N hours) on list standard error | "PIN lock" in `references/linux.md` |
 | "업데이트 확인해줘" (check for updates), "스킬 업데이트해줘" (update the skill), cleaning up shell load lines, migrating items with old names or prefixes (`aisecrets/`, `env/`) | `references/maintenance.md` |
 | ".env 비밀 값 옮겨줘" (move .env secrets), "평문 비밀 정리해줘" (clean up plaintext secrets), noticing during a task that `.env`, `.netrc`, `.pgpass`, `~/.aws/credentials` or `~/.git-credentials` holds a secret in plaintext | `references/import.md` |
 
@@ -219,7 +220,11 @@ When the command ends, the variables disappear. If the next command needs them, 
    - Do not include items or fields that are not needed. There is no way to include all items
 3. Run one command in the OS- and tool-specific format below. For a missing item, a name that breaks the rules or an unknown field, the command is not run and it ends with exit code 44.
    If it was because the item is missing, follow "Save on demand" above.
-   Exit code 6 means the keyring is locked with a PIN (Linux, standard error `키링이 잠겨 있습니다. keyring.js unlock 으로 PIN 을 입력하십시오.` (the keyring is locked; enter the PIN with keyring.js unlock). Sync gives a `실패:` line containing the same message and exit code 6).
+   On macOS, exit code 6 means the keyring is locked with Touch ID and the unlock was not granted (standard error `키링이 잠겨 있습니다. Touch ID 로 잠금 해제를 승인한 뒤 다시 시도하십시오.` (the keyring is locked; approve the unlock with Touch ID, then try again). Causes: the Touch ID window was cancelled, no response for 60 seconds, or a session that cannot show the window, such as SSH).
+   Tell the user in one line, ask them to approve Touch ID, then run the same command once more (the window appears again). If they cancelled or it ends with 6 again, stop and tell them.
+   `$D/lock.sh status | lock | unlock` check the state, lock now, and open the unlock window. Do not run `unlock` unless the user asked for it. If a Touch ID window the user did not ask for appears, tell them not to approve it and to cancel.
+   Turning the lock on, off or resetting it is done by the user in the setup window. Details are in `references/macos-lock.md`.
+   On Linux, exit code 6 means the keyring is locked with a PIN (standard error `키링이 잠겨 있습니다. keyring.js unlock 으로 PIN 을 입력하십시오.` (the keyring is locked; enter the PIN with keyring.js unlock). Sync gives a `실패:` line containing the same message and exit code 6).
    A command the AI runs is not in a terminal, so it ends with 6 without an unlock screen. `save` and `import apply` also end with 6 before opening the save window or reading the source.
    Tell the user in one line and open the PIN screen with `node $D/linux/keyring.js unlock` (timeout 300000). Once unlocked (exit code 0), run the same command once more.
    If the user cancelled or it gives 6 again, stop and tell the user. If an unlock screen appears that the user did not ask for, tell them to cancel it

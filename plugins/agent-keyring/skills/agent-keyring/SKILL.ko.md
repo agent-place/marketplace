@@ -48,7 +48,7 @@ Bitwarden 을 연결하면 같은 항목이 Bitwarden 금고의 `keyring` 폴더
 이 문서는 Claude Code · Codex · Antigravity · Gemini CLI 등 셸 명령을 실행할 수 있는 에이전트가 함께 쓴다.
 스크립트는 이 스킬 폴더(이 SKILL.md 가 있는 폴더, Claude Code 의 Base directory)의 `scripts/` 에 있다 (아래 `$D`).
 설치 방식 · 버전마다 경로가 다르므로 고정 경로를 쓰지 않는다. OS 는 POSIX 셸에서 `uname` 으로 가른다.
-- `Darwin`: macOS, `scripts/`
+- `Darwin`: macOS, `scripts/`. 키링 잠금(Touch ID)은 `references/macos-lock.ko.md`
 - `MINGW*` · `MSYS*`: Windows Git Bash, `scripts/windows/`. PowerShell 로만 실행할 수 있어도 Windows 로 본다
 - `Linux`(Termux 포함): `node $D/linux/keyring.js <명령>`. 명령 · 출력은 macOS 와 같다. 먼저 `references/linux.ko.md` 를 읽는다(리눅스에만 있는 PIN 잠금 포함)
 
@@ -79,7 +79,8 @@ Windows 의 PowerShell 스크립트는 `powershell.exe -NoProfile -ExecutionPoli
 |---|---|
 | "셋업해줘", "Bitwarden 연결해줘", "폴더 동기화 연결해줘", "내부망 PC 연결", "동기화 설정", "동기화할 폴더 바꿔줘", 동기화가 "잠금 해제가 필요합니다" · "로그인에 실패했습니다" 로 멈춤 | `references/setup.ko.md` |
 | "동기화해줘", "Bitwarden 연결 해지해줘", "폴더 동기화 해지해줘", "동기화 폴더 상태", 동기화 암호 분실, 동기화 · 자동 동기화 · 자동 받기 출력(폴더 줄 · 기기 파일 목록 포함), 목록 알림 "Bitwarden 과 · 폴더와 동기화하지 못했습니다", 2.x(age · git) 동기화에서 옮기기 | `references/sync.ko.md` |
-| "키링 잠금 켜줘" · "키링 잠가줘" · "키링 잠금 해제" · "잠금 상태" · "PIN 을 잊었어", 리눅스 명령이 종료 코드 6 으로 끝남, 목록 표준 오류의 `잠겨 있어 동기화를 건너뜀` · `N시간 뒤 잠김` | `references/linux.ko.md` 의 "잠금(PIN)" |
+| macOS: "키링 잠금 켜줘" · "키링 잠가줘" · "키링 잠금 해제" · "잠금 상태" · "새 Mac 으로 옮겼어", 명령이 종료 코드 6 으로 끝남, 목록 표준 오류의 `잠겨 있어 동기화를 건너뜀` | `references/macos-lock.ko.md` |
+| 리눅스: "키링 잠금 켜줘" · "키링 잠가줘" · "키링 잠금 해제" · "잠금 상태" · "PIN 을 잊었어", 리눅스 명령이 종료 코드 6 으로 끝남, 목록 표준 오류의 `잠겨 있어 동기화를 건너뜀` · `N시간 뒤 잠김` | `references/linux.ko.md` 의 "잠금(PIN)" |
 | "업데이트 확인해줘" · "스킬 업데이트해줘", 셸 로드 줄 정리, 예전 이름 · 접두어(`aisecrets/` · `env/`) 항목 옮기기 | `references/maintenance.ko.md` |
 | ".env 비밀 값 옮겨줘", "평문 비밀 정리해줘", 작업 중 `.env` · `.netrc` · `.pgpass` · `~/.aws/credentials` · `~/.git-credentials` 에 비밀 값이 평문으로 있는 것을 봄 | `references/import.ko.md` |
 
@@ -218,7 +219,11 @@ node $D/linux/keyring.js list --site https://api.github.com/user --query "깃허
    - 필요 없는 항목 · 칸은 넣지 않는다. 전체 항목을 넣는 방법은 없다
 3. 아래 OS · 도구별 형식으로 명령 하나를 실행한다. 없는 항목 · 규칙에 맞지 않는 이름 · 모르는 칸이면 명령을 실행하지 않고 종료 코드 44 로 끝난다.
    항목이 없어서였으면 위 "필요할 때 저장" 을 따른다.
-   종료 코드 6 이면 키링이 PIN 으로 잠겨 있다(리눅스, 표준 오류 `키링이 잠겨 있습니다. keyring.js unlock 으로 PIN 을 입력하십시오.`. 동기화는 같은 문구를 담은 `실패:` 줄과 종료 코드 6).
+   macOS 에서 종료 코드 6 이면 키링이 Touch ID 로 잠겨 있고 잠금 해제를 받지 못한 것이다(표준 오류 `키링이 잠겨 있습니다. Touch ID 로 잠금 해제를 승인한 뒤 다시 시도하십시오.`. 취소 · 60초 무응답 · 창을 띄울 수 없는 SSH 세션).
+   사용자에게 한 줄로 알리고 Touch ID 승인을 부탁한 뒤 같은 명령을 한 번 다시 실행한다(창이 다시 뜬다). 취소했거나 다시 6 이면 멈추고 알린다.
+   `$D/lock.sh status | lock | unlock` 은 상태 확인 · 지금 잠그기 · 잠금 해제 창이다. 사용자가 요청하지 않았으면 `unlock` 을 실행하지 않고, 요청하지 않은 Touch ID 창이 보이면 승인하지 말고 취소하라고 안내한다.
+   잠금 켜기 · 끄기 · 초기화는 셋업 창에서 사용자가 한다. 자세한 내용은 `references/macos-lock.ko.md`.
+   리눅스에서 종료 코드 6 이면 키링이 PIN 으로 잠겨 있다(표준 오류 `키링이 잠겨 있습니다. keyring.js unlock 으로 PIN 을 입력하십시오.`. 동기화는 같은 문구를 담은 `실패:` 줄과 종료 코드 6).
    AI 가 실행한 명령은 터미널이 아니므로 잠금 해제 화면 없이 6 으로 끝난다. `save` · `import apply` 도 저장 창을 열거나 원본을 읽기 전에 6 으로 끝난다.
    사용자에게 한 줄로 알리고 `node $D/linux/keyring.js unlock` 으로 PIN 화면을 띄운다(timeout 300000). 잠금을 해제하면(종료 코드 0) 같은 명령을 한 번 다시 실행한다.
    취소했거나 다시 6 이면 멈추고 알린다. 사용자가 요청하지 않은 잠금 해제 화면이 보이면 취소하라고 안내한다
