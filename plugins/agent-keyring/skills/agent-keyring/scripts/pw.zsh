@@ -6,7 +6,7 @@
 #         조각이 KS_PW_CHUNK 바이트로 꽉 찼을 때만 다음 조각을 찾는다. 저장할 때 남은 예전 조각은 먼저 지운다
 #   잠금(Touch ID): keyring/KS_LOCK 항목이 있으면 값은 ks1: 로 봉인돼 있다. 읽을 때 mac/ksagent open 으로 열고, 쓸 때 seal 로 봉인한다.
 #         KS_LOCK 이 없으면 ksagent 를 실행하지 않고 ks1: 로 시작하는 값도 그대로 돌려준다. 값은 표준 입력 · 출력(파이프)으로만 주고받는다
-#         종료 코드: 6 잠금 해제를 받지 못함, 3 변조(ks_pw_read). 잠김 · 변조 문구는 ksagent 가 표준 오류로 낸다
+#         종료 코드: 6 잠금 해제를 받지 못함, 3 변조, 5 항목은 있지만 열지 못함(ks_pw_read, 예: 다른 Mac 에서 옮겨 온 잠금 설정). 잠김 · 변조 · 열기 실패 문구는 ksagent 가 표준 오류로 낸다
 #   시험용 환경 변수 KS_KEYCHAIN: 기본 키체인 대신 쓸 키체인 파일
 #   KS_NO_PROMPT=1: 잠겨 있어도 Touch ID 창을 띄우지 않고 종료 코드 6(자동 받기 · 자동 동기화가 시작한 동기화)
 typeset -gi KS_PW_CHUNK=1200
@@ -69,7 +69,7 @@ _ks_attr() {
 }
 
 # _ks_pw_open 서비스 계정 : REPLY 의 ks1: 값을 ksagent open 으로 열어 REPLY 에 넣는다. 사용자 · 사이트는 키체인 항목의 acct · gena 속성
-#   종료 코드: 0, 6 잠김, 3 변조, 1 그 밖의 실패(REPLY 는 비움)
+#   종료 코드: 0, 6 잠김, 3 변조, 1 항목 속성을 읽지 못함(없음), 5 항목은 있지만 열지 못함(ksagent 가 이유를 표준 오류로 냄). 실패하면 REPLY 는 비움
 _ks_pw_open() {
   local svc=$1 acct=$2 attrs user site out
   local -i rc
@@ -86,7 +86,7 @@ _ks_pw_open() {
     REPLY=
     unset out
     (( rc == 6 || rc == 3 )) && return $rc
-    return 1
+    return 5
   fi
   REPLY=${out%x}
   unset out
@@ -120,7 +120,7 @@ _ks_pw_part() {
 }
 
 # ks_pw_read 서비스 [계정] : 값을 REPLY 에 넣는다. 항목이 없으면 종료 코드 1
-#   잠금을 쓰고 값이 ks1: 이면 열어서 넣는다. 잠금 해제를 받지 못하면 종료 코드 6, 변조면 3
+#   잠금을 쓰고 값이 ks1: 이면 열어서 넣는다. 잠금 해제를 받지 못하면 종료 코드 6, 변조면 3, 그 밖에 열지 못하면 5(이유는 ksagent 가 표준 오류로 냄)
 ks_pw_read() {
   local svc=$1 acct=${2:-} text= hex= _ks_t _ks_v
   local -i i=2 n mixed=0

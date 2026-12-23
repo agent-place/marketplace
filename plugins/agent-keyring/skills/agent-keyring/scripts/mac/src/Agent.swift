@@ -87,8 +87,8 @@ enum IO {
         setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, socklen_t(MemoryLayout<Int32>.size))
     }
 
-    /// 줄바꿈까지 바이트를 모은다(줄바꿈 제외). max 초과 · 끊김 · 시간 초과면 nil
-    static func readLine(_ fd: Int32, max: Int) -> Data? {
+    /// 줄바꿈까지 바이트를 모은다(줄바꿈 제외). max 초과 · 끊김 · 시간 초과면 nil(max 초과면 tooLarge = true)
+    static func readLine(_ fd: Int32, max: Int, tooLarge: inout Bool) -> Data? {
         var buf = Data()
         var chunk = [UInt8](repeating: 0, count: 65536)
         while true {
@@ -97,8 +97,11 @@ enum IO {
             if n == 0 { return nil }
             let start = buf.count
             buf.append(chunk, count: n)
-            if buf.count > max { return nil }
-            if let i = buf[start...].firstIndex(of: 10) { return buf.prefix(upTo: i) }
+            if let i = buf[start...].firstIndex(of: 10) {
+                if i - buf.startIndex > max { tooLarge = true; return nil }
+                return buf.prefix(upTo: i)
+            }
+            if buf.count > max { tooLarge = true; return nil }
         }
     }
 
@@ -253,7 +256,7 @@ final class AgentServer: NSObject {
 
     func status() -> [String: Any] {
         ["ok": true, "unlockedAt": unlockedAt, "lastUsed": lastUsed, "idleSec": idleSec, "maxSec": limit(),
-         "expiresAt": deadline(), "nonce": nonce, "pid": Int(getpid()), "recent": recent]
+         "maxAt": unlockedAt + limit(), "expiresAt": deadline(), "nonce": nonce, "pid": Int(getpid()), "recent": recent]
     }
 
     func note(_ op: String, _ names: [String], proc: String) {
@@ -314,7 +317,13 @@ final class AgentServer: NSObject {
     /// 연결 하나: 요청 한 줄 -> 응답 한 줄
     func onConn(_ fd: Int32) {
         IO.prepare(fd, timeout: 10)
-        guard let line = IO.readLine(fd, max: Agent.maxReq) else { close(fd); return }
+        var tooLarge = false
+        guard let line = IO.readLine(fd, max: Agent.maxReq, tooLarge: &tooLarge) else {
+            // 너무 큰 요청은 끊지 않고 거부를 답한다(클라이언트가 잠김으로 보지 않게)
+            if tooLarge { _ = IO.writeAll(fd, Data("{\"error\":\"too large\",\"ok\":false}\n".utf8)) }
+            close(fd)
+            return
+        }
         let proc = Proc.peerName(fd, selfPath: selfPath)
         let req = try? JSONSerialization.jsonObject(with: line)
         #if KS_TEST
@@ -412,8 +421,9 @@ final class AgentServer: NSObject {
 
     func watchEvents() {
         let ws = NSWorkspace.shared.notificationCenter
+        // 잠자기는 알림 처리기가 돌아오기 전에 mk 를 지우도록 q.sync(돌아오지 않고 끝난다)
         observers.append(ws.addObserver(forName: NSWorkspace.willSleepNotification, object: nil, queue: nil) { [unowned self] _ in
-            self.q.async { self.finish("sleep") }
+            self.q.sync { self.finish("sleep") }
         })
         observers.append(ws.addObserver(forName: NSWorkspace.sessionDidResignActiveNotification, object: nil, queue: nil) { [unowned self] _ in
             self.q.async { self.finish("switch") }

@@ -8,6 +8,7 @@ func L(_ ko: String, _ en: String) -> String { Wrap.korean() ? ko : en }
 /// 마스터 키 감싸기. se 는 Secure Enclave(Touch ID), test 는 시험 빌드 전용.
 enum UnlockError: Error {
     case denied          // 취소 · 시간 초과 · 화면 없음 -> 종료 코드 6
+    case keyLost         // 이 Mac 에서 잠금 키를 쓸 수 없음(다른 Mac 에서 옮겨 온 설정) -> 종료 코드 1, keyLostMessage
     case failed(String)  // 그 밖의 오류 -> 종료 코드 1
 }
 
@@ -23,6 +24,11 @@ enum Wrap {
     static var lockedMessage: String {
         L("키링이 잠겨 있습니다. Touch ID 로 잠금 해제를 승인한 뒤 다시 시도하십시오.",
           "The keyring is locked. Approve the unlock with Touch ID, then try again.")
+    }
+    /// 잠금 키를 쓸 수 없을 때(종료 코드 1)의 표준 오류 문구. 셋업 창 잠금 탭의 안내(lockKeyLost)와 같은 뜻
+    static var keyLostMessage: String {
+        L("이 Mac 에서 잠금 키를 쓸 수 없습니다(다른 Mac 에서 옮겨 온 설정). 셋업 창 잠금 탭의 [잠금 초기화] 로 다시 설정하십시오.",
+          "The lock key cannot be used on this Mac (settings moved from another Mac). Set it up again with [Reset lock] on the Lock tab of the setup window.")
     }
     static let kekInfo = Data("agent-keyring/lock-kek-se".utf8)
 
@@ -44,13 +50,15 @@ enum Wrap {
     /// Touch ID 창 사유. 응답 언어를 따른다
     static func defaultReason() -> String { L("에이전트 키링 잠금 해제", "Unlock agent keyring") }
 
-    /// 키체인 KS_LOCK 에서 읽은 LockFile 로 감싼 마스터 키를 푼다(Task 3 의 unlock · 암묵 잠금 해제가 부른다).
+    /// 키체인 KS_LOCK 에서 읽은 LockFile 로 감싼 마스터 키를 푼다(unlock · 암묵 잠금 해제 · enable 의 확인 · settings 가 부른다).
+    /// se 는 먼저 창 없이 키를 구성해 보고, 이 Mac 에서 쓸 수 없는 키(다른 Mac 에서 옮겨 온 설정)면 Touch ID 창 없이 keyLost.
     /// 배포 빌드는 kind "test" 를 거부한다.
     static func unwrap(lock: LockFile, reason: String = defaultReason(), timeout: TimeInterval = 60) throws -> SymmetricKey {
         let w: KeyWrap
         switch lock.kind {
         case "se":
             guard let se = lock.se.flatMap({ Data(base64Encoded: $0) }) else { throw UnlockError.failed("se 키 조각 오류") }
+            try SEWrap.ensureUsable(se)
             w = SEWrap(se: se)
         #if KS_TEST
         case "test":
@@ -127,6 +135,20 @@ enum Wrap {
 struct SEWrap: KeyWrap {
     let se: Data
 
+    /// 이 Mac 의 Secure Enclave 로 키를 구성할 수 있는지 창 없이 확인한다(check 와 같은 방법). 못 쓰면 keyLost.
+    /// 창을 띄울 수 없다는 오류(화면 잠김 등)는 keyLost 가 아니라 denied(종료 코드 6)
+    static func ensureUsable(_ se: Data) throws {
+        guard SecureEnclave.isAvailable else { throw UnlockError.keyLost }
+        let ctx = LAContext()
+        ctx.interactionNotAllowed = true
+        do {
+            _ = try SecureEnclave.P256.KeyAgreement.PrivateKey(dataRepresentation: se, authenticationContext: ctx)
+        } catch {
+            if case .denied = Wrap.mapError(error) { throw UnlockError.denied }
+            throw UnlockError.keyLost
+        }
+    }
+
     /// 새 SE 키. 키체인에 저장하지 않고 dataRepresentation 만 돌려준다(창 없음).
     static func create() throws -> (se: Data, pub: Data) {
         guard SecureEnclave.isAvailable else { throw UnlockError.failed("Secure Enclave 없음") }
@@ -182,9 +204,11 @@ struct SEWrap: KeyWrap {
 struct TestWrap: KeyWrap {
     var dir: String { Wrap.confDir() }
 
-    func key() throws -> SymmetricKey {
+    /// 키 파일. create 가 아니면(풀기) 없을 때 만들지 않고 keyLost(SE 키를 다른 Mac 으로 옮긴 경우와 같은 문구)
+    func key(create: Bool = true) throws -> SymmetricKey {
         let path = dir + "/test-wrap.key"
         if let d = FileManager.default.contents(atPath: path), d.count == 32 { return SymmetricKey(data: d) }
+        guard create else { throw UnlockError.keyLost }
         try FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         let k = Data((0..<32).map { _ in UInt8.random(in: 0...255) })
         guard FileManager.default.createFile(atPath: path, contents: k, attributes: [.posixPermissions: 0o600]) else {
@@ -202,6 +226,8 @@ struct TestWrap: KeyWrap {
     func unwrap(_ w: Wrapped, reason: String, timeout: TimeInterval) throws -> SymmetricKey {
         let fm = FileManager.default
         let d = dir
+        // 키를 쓸 수 없으면 창(풀기 기록) 없이 끝낸다(SEWrap.ensureUsable 과 같음)
+        guard fm.fileExists(atPath: d + "/test-wrap.key") else { throw UnlockError.keyLost }
         let line = "prompt \(Int(Date().timeIntervalSince1970)) \(reason)\n"
         if let h = FileHandle(forWritingAtPath: d + "/test-prompts.log") ?? {
             fm.createFile(atPath: d + "/test-prompts.log", contents: nil, attributes: [.posixPermissions: 0o600])
@@ -212,7 +238,7 @@ struct TestWrap: KeyWrap {
         if fm.fileExists(atPath: d + "/test-deny") || fm.fileExists(atPath: d + "/test-nogui") { throw UnlockError.denied }
         guard let boxB = Data(base64Encoded: w.box) else { throw UnlockError.failed("감싼 값 형식 오류") }
         let hang = fm.fileExists(atPath: d + "/test-hang")
-        let k = try key()
+        let k = try key(create: false)
         return try Wrap.run(timeout: timeout, onTimeout: {}) {
             if hang { Thread.sleep(forTimeInterval: 3600) }
             let mk = try AES.GCM.open(AES.GCM.SealedBox(combined: boxB), using: k)
@@ -231,6 +257,7 @@ func testWrap(_ a: [String]) -> Never {
     func finish(_ e: Error) -> Never {
         switch Wrap.mapError(e) {
         case .denied: fail(Wrap.lockedMessage, 6)
+        case .keyLost: fail(Wrap.keyLostMessage, 1)
         case .failed(let m): fail("오류: \(m)", 1)
         }
     }

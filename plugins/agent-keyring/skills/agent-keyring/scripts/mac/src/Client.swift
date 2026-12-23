@@ -24,6 +24,7 @@ enum Client {
         default:
             switch Wrap.mapError(e) {
             case .denied: lockedExit
+            case .keyLost: fail(Wrap.keyLostMessage, 1)
             case .failed(let m): fail(L("오류: ", "Error: ") + m, 1)
             }
         }
@@ -31,7 +32,10 @@ enum Client {
 
     // MARK: 소켓
 
-    /// 요청 JSON 한 줄을 보내고 응답 한 줄을 받는다. 상주 프로그램이 없거나 응답이 이상하면 nil
+    static var tooLargeMessage: String { L("요청이 너무 큽니다 (최대 4MB)", "The request is too large (4 MB at most)") }
+
+    /// 요청 JSON 한 줄을 보내고 응답 한 줄을 받는다. 상주 프로그램이 없거나 응답이 이상하면 nil.
+    /// 소켓의 상대가 다른 사용자(uid)의 프로세스면 보내지 않고 종료 코드 1로 끝낸다
     static func roundTrip(_ body: Data) -> Data? {
         let fd = socket(AF_UNIX, SOCK_STREAM, 0)
         guard fd >= 0 else { return nil }
@@ -39,6 +43,12 @@ enum Client {
         _ = fcntl(fd, F_SETFD, FD_CLOEXEC)
         IO.prepare(fd, timeout: 10)
         guard (IO.withAddr(Agent.sockPath) { connect(fd, $0, $1) } ?? -1) == 0 else { return nil }
+        var uid: uid_t = 0, gid: gid_t = 0
+        guard getpeereid(fd, &uid, &gid) == 0 else { return nil }
+        if uid != getuid() {
+            fail(L("다른 사용자의 잠금 소켓이라 쓰지 않습니다: \(Agent.sockPath)",
+                   "Refusing a lock socket owned by another user: \(Agent.sockPath)"), 1)
+        }
         var d = body; d.append(10)
         guard IO.writeAll(fd, d), let res = IO.readAll(fd, max: 256 * 1024 * 1024), res.last == 10 else { return nil }
         return res.dropLast()
@@ -194,6 +204,8 @@ enum Client {
     /// 요청을 보낸다. 상주 프로그램이 없으면 암묵 잠금 해제 뒤 한 번 더 보낸다
     static func send(_ req: [String: Any], prompt: Bool) throws -> Data {
         let body = IO.json(req)
+        // 상주 프로그램은 4MB 를 넘는 요청을 받지 않는다(끊긴 연결을 잠김으로 보지 않게 먼저 거부)
+        if body.count >= Agent.maxReq { throw ClientError.failed(tooLargeMessage, 1) }
         if let d = roundTrip(body) { return d }
         try ensureOpen(prompt: prompt)
         if let d = roundTrip(body) { return d }
@@ -201,7 +213,9 @@ enum Client {
     }
 
     static func parse(_ d: Data) throws -> [String: Any] {
-        guard let o = try? JSONSerialization.jsonObject(with: d) as? [String: Any], o["ok"] as? Bool == true else {
+        let o = try? JSONSerialization.jsonObject(with: d) as? [String: Any]
+        guard let o = o, o["ok"] as? Bool == true else {
+            if o?["error"] as? String == "too large" { throw ClientError.failed(tooLargeMessage, 1) }
             throw ClientError.failed(L("상주 프로그램이 요청을 거부했습니다", "The lock agent rejected the request"), 1)
         }
         return o
@@ -283,10 +297,10 @@ enum Client {
     /// 창을 띄우지 않는다. 항상 0
     static func cmdStatus() -> Never {
         var res: [String: Any] = ["state": "off", "unlockedAt": NSNull(), "lastUsed": NSNull(), "idleSec": NSNull(),
-                                  "maxSec": NSNull(), "expiresAt": NSNull(), "recent": [Any](), "last": NSNull()]
+                                  "maxSec": NSNull(), "maxAt": NSNull(), "expiresAt": NSNull(), "recent": [Any](), "last": NSNull()]
         if let s = ping() {
             res["state"] = "open"
-            for k in ["unlockedAt", "lastUsed", "idleSec", "maxSec", "expiresAt", "recent"] { res[k] = s[k] ?? NSNull() }
+            for k in ["unlockedAt", "lastUsed", "idleSec", "maxSec", "maxAt", "expiresAt", "recent"] { res[k] = s[k] ?? NSNull() }
         } else {
             switch readLock() {
             case .absent: break
@@ -315,7 +329,9 @@ enum Client {
         do { try ensureOpen(prompt: true); exit(0) } catch { finish(error) }
     }
 
-    /// 표준 입력 {idleSec, maxSec[, kind]} -> 새 KS_LOCK JSON. 키체인에는 쓰지 않는다(bw.js 가 쓴다)
+    /// 표준 입력 {idleSec, maxSec[, kind]} -> 새 KS_LOCK JSON. 키체인에는 쓰지 않는다(bw.js 가 쓴다).
+    /// 감싼 뒤 한 번 풀어(Touch ID 창 하나) 같은 마스터 키가 나오는지 확인하고 나서 상주 프로그램을 시작하고 출력한다.
+    /// 승인을 받지 못하면 6, 풀린 키가 다르면 1. 어느 쪽이든 아무것도 출력 · 시작하지 않는다(bw.js 는 항목을 봉인하지 않음)
     static func cmdEnable() -> Never {
         guard let o = try? JSONSerialization.jsonObject(with: readStdin()) as? [String: Any],
               let idle = o["idleSec"] as? Int, let maxS = o["maxSec"] as? Int,
@@ -342,6 +358,13 @@ enum Client {
             }
             lock.mac = Vault.settingsMac(mk: mk, idleSec: idle, maxSec: maxS, kind: lock.kind)
             let data = try lock.encode()
+            // 잠금 해제가 되는지 먼저 확인한다(되지 않는 잠금으로 항목을 봉인하지 않게)
+            let back = try Wrap.unwrap(lock: lock)
+            let same = back.withUnsafeBytes { b in mk.withUnsafeBytes { a in Data(a) == Data(b) } }
+            guard same, lock.macValid(mk: back) else {
+                throw ClientError.failed(L("잠금 키를 확인하지 못했습니다(감싼 키를 풀면 다른 값). 잠금을 켜지 않았습니다",
+                                           "Could not verify the lock key (unwrapping gave a different key). The lock was not turned on"), 1)
+            }
             try start(mk: mk, idleSec: idle, maxSec: maxS)
             var d = data; d.append(10)
             FileHandle.standardOutput.write(d)

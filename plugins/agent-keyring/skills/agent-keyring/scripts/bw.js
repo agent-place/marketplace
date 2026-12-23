@@ -21,10 +21,11 @@
 // 키링 잠금(Touch ID): 키체인에 keyring/KS_LOCK 이 있으면 KS_LOCK 을 뺀 값은 ks1: 로 봉인돼 있다. mac/ksagent 로 열고 봉인한다(값은 표준 입력 · 출력으로만).
 //   KS_LOCK 이 없으면 ksagent 를 실행하지 않고 ks1: 로 시작하는 값도 그대로 쓴다. ks1: 값은 Bitwarden 과 폴더 파일로 보내지 않는다(assertPlain).
 //   KS_NO_PROMPT=1 이면 잠겨 있을 때 Touch ID 창 없이 종료 코드 6(자동 받기 · 자동 동기화가 시작한 동기화)
-//   osascript -l JavaScript bw.js lock-enable    표준 입력 JSON {idleSec, maxSec}. ksagent enable -> KS_LOCK 저장 -> 평문 항목 전부 봉인(키체인 한 번에, 셋업 창 잠금 탭이 부름)
+//   osascript -l JavaScript bw.js lock-enable    표준 입력 JSON {idleSec, maxSec}. ksagent enable(Touch ID 로 잠금 해제를 한 번 확인) -> KS_LOCK 저장 -> 평문 항목 전부 봉인(키체인 한 번에, 셋업 창 잠금 탭이 부름)
 //   osascript -l JavaScript bw.js lock-disable   모두 열어 평문으로 쓴 뒤 KS_LOCK 삭제(잠겨 있으면 Touch ID)
 //   osascript -l JavaScript bw.js lock-settings  표준 입력 JSON {idleSec, maxSec}. ksagent settings(Touch ID)가 새 설정으로 상주 프로그램을 시작한 뒤에 KS_LOCK 저장
 //   osascript -l JavaScript bw.js lock-reseal    남은 평문 항목 봉인(sync.sh --after-unlock). osascript -l JavaScript bw.js lock-status: 상태 줄(lock.sh status)
+//   잠금 초기화(lockReset)는 명령이 없다. 셋업 창 잠금 탭의 [잠금 초기화]만 부른다(리눅스 PIN 분실과 같음)
 // 종료 코드: 0 성공, 1 실패, 2 네트워크(오프라인), 4 Bitwarden 잠금 해제 필요, 5 마스터 암호 틀림, 6 키링 잠금 해제(Touch ID)를 받지 못함
 // 시험용 환경 변수: KS_CONF_DIR(설정 폴더), KS_KEYCHAIN(키체인 파일), KS_BW_CACERT(자체 서명 서버의 인증서),
 //   KS_SETUP_TAB(셋업 창의 처음 탭 bitwarden | folder | lock), KS_SETUP_SCRIPT(셋업 창을 띄우지 않고 단계 JSON 실행, setupScriptStep),
@@ -723,14 +724,48 @@ function openMany(rows) {
       idx.push(i);
     }
   });
-  if (!idx.length) {
-    return { values, tampered: [] };
-  }
-  const res = agentRequest('open', idx.map((i) => ({ name: rows[i].name, user: rows[i].user || '', site: rows[i].site || '', value: rows[i].value })));
-  idx.forEach((i, k) => {
-    values[i] = res.tampered.indexOf(rows[i].name) >= 0 ? null : res.values[k];
+  const tampered = [];
+  agentBatches(idx.map((i) => ({ i, item: { name: rows[i].name, user: rows[i].user || '', site: rows[i].site || '', value: rows[i].value } }))).forEach((batch) => {
+    const res = agentRequest('open', batch.map((b) => b.item));
+    batch.forEach((b, k) => {
+      values[b.i] = res.tampered.indexOf(b.item.name) >= 0 ? null : res.values[k];
+    });
+    res.tampered.forEach((n) => {
+      if (tampered.indexOf(n) < 0) {
+        tampered.push(n);
+      }
+    });
   });
-  return { values, tampered: res.tampered };
+  return { values, tampered };
+}
+
+// 요청 하나의 크기 한도. 상주 프로그램은 4MB 를 넘는 요청을 받지 않으므로 넉넉히 1MB(JSON 길이의 3배로 어림) · 100개씩 나눈다
+const AGENT_BATCH_BYTES = 1024 * 1024;
+const AGENT_BATCH_ITEMS = 100;
+
+/**
+ * request 묶음으로 나눈다. 각 원소의 item(요청에 넣을 객체)의 JSON 길이로 크기를 어림한다
+ * @param {Array<{item: Object}>} list
+ * @return {Array<Array<{item: Object}>>}
+ */
+function agentBatches(list) {
+  const out = [];
+  let cur = [];
+  let bytes = 0;
+  list.forEach((x) => {
+    const n = JSON.stringify(x.item).length * 3;
+    if (cur.length && (cur.length >= AGENT_BATCH_ITEMS || bytes + n > AGENT_BATCH_BYTES)) {
+      out.push(cur);
+      cur = [];
+      bytes = 0;
+    }
+    cur.push(x);
+    bytes += n;
+  });
+  if (cur.length) {
+    out.push(cur);
+  }
+  return out;
 }
 
 /** ks1: 값 하나를 연다. 변조면 KsError 1 */
@@ -1849,10 +1884,11 @@ function kcKsNames() {
  */
 function lockTargets() {
   const rows = kcRows();
+  const fake = (env('KS_TEST_UNREADABLE') || '').split(',');
   const list = [];
   const unreadable = [];
   Object.keys(rows).sort().forEach((n) => {
-    const pw = kcPassword(rows[n].svc);
+    const pw = fake.indexOf(n) >= 0 ? null : kcPassword(rows[n].svc);
     if (pw === null) {
       unreadable.push(n);
     } else {
@@ -1870,12 +1906,12 @@ function lockTargets() {
   return { list, unreadable };
 }
 
-/** 항목 목록을 request 100개씩으로 봉인해 저장한다. 사용자 · 사이트 · 메모는 그대로. 쓰지 못한 이름을 돌려준다 */
+/** 항목 목록을 request 묶음(agentBatches)으로 봉인해 저장한다. 사용자 · 사이트 · 메모는 그대로. 쓰지 못한 이름을 돌려준다 */
 function sealTargets(list) {
   const failed = [];
-  for (let i = 0; i < list.length; i += 100) {
-    const batch = list.slice(i, i + 100);
-    const res = agentRequest('seal', batch.map((t) => ({ name: t.name, user: t.user || '', site: t.ks ? '' : t.site || '', pw: t.pw })));
+  agentBatches(list.map((t) => ({ t, item: { name: t.name, user: t.user || '', site: t.ks ? '' : t.site || '', pw: t.pw } }))).forEach((b) => {
+    const batch = b.map((x) => x.t);
+    const res = agentRequest('seal', b.map((x) => x.item));
     batch.forEach((t, k) => {
       const v = res.values[k];
       if (!isSealed(v)) {
@@ -1886,7 +1922,7 @@ function sealTargets(list) {
         failed.push(t.name);
       }
     });
-  }
+  });
   return failed;
 }
 
@@ -1917,8 +1953,15 @@ function ledgerFollow(list) {
   }
 }
 
-/** 봉인되지 않은 항목을 봉인한다(force 면 ks1: 로 시작하는 평문도 — 켜기 직전에는 모든 값이 평문). 잠금을 쓰고 열려 있어야 한다 */
+/**
+ * 봉인되지 않은 항목을 봉인한다(force 면 ks1: 로 시작하는 평문도 — 켜기 직전에는 모든 값이 평문). 잠금을 쓰고 열려 있어야 한다.
+ * sync.lock 안에서 부른다. 기다리는 동안 다른 프로세스가 잠금을 껐을 수 있으므로 KS_LOCK 을 다시 확인하고, 없으면 아무것도 하지 않는다
+ */
 function sealPlainItems(force) {
+  LOCK_ON = null;
+  if (!lockOn()) {
+    return { count: 0, failed: [], unreadable: [] };
+  }
   const t = lockTargets();
   // 평문이 우연히 ks1: 로 시작하는 항목을 먼저 봉인한다(도중에 멈춰도 남는 것은 보통 값)
   const todo = t.list.filter((x) => force || !isSealed(x.pw)).sort((a, b) => Number(isSealed(b.pw)) - Number(isSealed(a.pw)));
@@ -1940,13 +1983,21 @@ function lockProblemLines(r) {
   return lines;
 }
 
-/** lock-enable(셋업 창은 input 을 직접 넘김): ksagent enable -> KS_LOCK 저장(실패하면 lock 후 중단) -> 평문 항목 전부 봉인 */
+/**
+ * lock-enable(셋업 창은 input 을 직접 넘김): sync.lock 안에서 KS_LOCK 재확인 -> ksagent enable(Touch ID 로 잠금 해제 확인, 거부면 6 으로 아무것도 바꾸지 않음)
+ * -> KS_LOCK 저장(실패하면 lock 후 중단) -> 평문 항목 전부 봉인
+ */
 function lockEnable(input0) {
   const input = input0 || lockInput();
   if (kcExists(LOCK_ITEM)) {
     throw new KsError('이미 잠금을 쓰고 있습니다', 1);
   }
   const res = withSyncLock(60, () => {
+    // 기다리는 동안 다른 프로세스가 켰을 수 있다
+    LOCK_ON = null;
+    if (kcExists(LOCK_ITEM)) {
+      throw new KsError('이미 잠금을 쓰고 있습니다', 1);
+    }
     const lockJson = agent(['enable'], JSON.stringify(input), true).trim();
     try {
       kcWrite(LOCK_ITEM, '', lockJson);
@@ -1972,7 +2023,7 @@ function lockEnable(input0) {
   return line;
 }
 
-/** lock-disable: 모두 연다(잠겨 있으면 Touch ID) -> 모두 연 뒤에 평문으로 쓴다 -> KS_LOCK 삭제(실패하면 오류) -> ksagent lock */
+/** lock-disable: 잠금 해제(잠겨 있으면 Touch ID) -> sync.lock 안에서 KS_LOCK 재확인 -> 모두 연 뒤에 평문으로 쓴다 -> KS_LOCK 삭제(실패하면 오류) -> ksagent lock */
 function lockDisable() {
   if (!kcExists(LOCK_ITEM)) {
     throw new KsError('잠금을 쓰지 않습니다', 1);
@@ -1980,6 +2031,11 @@ function lockDisable() {
   LOCK_ON = true;
   ensureUnlocked();
   const res = withSyncLock(60, () => {
+    // 기다리는 동안 다른 프로세스가 껐거나 초기화했을 수 있다
+    LOCK_ON = null;
+    if (!lockOn()) {
+      throw new KsError('잠금을 쓰지 않습니다', 1);
+    }
     const t = lockTargets();
     if (t.unreadable.length) {
       throw new KsError(`값을 읽지 못한 항목이 있어 잠금을 끌 수 없습니다: ${t.unreadable.join(', ')} (키체인 접근 확인 뒤 다시 실행하십시오)`, 1);
@@ -2013,12 +2069,13 @@ function lockDisable() {
       throw new KsError(`잠금 설정을 지우지 못했습니다: ${PREFIX}${LOCK_ITEM} (값은 평문으로 저장됨, 다시 실행하십시오)`, 1);
     }
     LOCK_ON = false;
+    // sync.lock 을 놓기 전에 상주 프로그램을 끝낸다(놓은 뒤 다른 프로세스가 열린 상주 프로그램으로 봉인하지 않게)
+    agent(['lock'], undefined, true);
     return sealed.length;
   });
   if (!res) {
     throw syncBusy();
   }
-  agent(['lock'], undefined, true);
   return `잠금을 껐습니다: 항목 ${res.value}개 평문으로 되돌림`;
 }
 
@@ -2051,7 +2108,7 @@ function lockSettings(input0) {
   return line;
 }
 
-/** lock-reseal: 남은 평문 항목을 봉인한다. 잠금을 쓰지 않으면 아무것도 하지 않는다. 잠겨 있으면 KsError 6(KS_NO_PROMPT=1 이면 창 없음) */
+/** lock-reseal: 남은 평문 항목을 봉인한다. 잠금을 쓰지 않으면(sync.lock 을 잡은 뒤 다시 확인) 아무것도 하지 않는다. 잠겨 있으면 KsError 6(KS_NO_PROMPT=1 이면 창 없음) */
 function lockReseal() {
   if (!lockOn()) {
     return '';
@@ -2102,19 +2159,23 @@ function lockStatus() {
     return lines.join('\n');
   }
   const idle = st.idleSec > 0 ? `마지막 사용 후 ${durText(st.idleSec)} 뒤 잠김, ` : '';
-  lines.push(`잠금: 열림, ${idle}최대 ${shortTime(st.expiresAt * 1000)}까지`);
+  // 최대 시각은 잠금 해제 시각 + 최대 시간(maxAt). 예전 ksagent 응답에 없으면 다음 잠김 시각
+  const maxAt = typeof st.maxAt === 'number' ? st.maxAt : st.expiresAt;
+  lines.push(`잠금: 열림, ${idle}최대 ${shortTime(maxAt * 1000)}까지`);
   (Array.isArray(st.recent) ? st.recent : []).slice(-5).reverse().forEach((e) => {
     lines.push(`최근 요청: ${e.op} ${e.name} ${shortTime(e.at * 1000)}`);
   });
   const left = st.expiresAt - Math.floor(Date.now() / 1000);
-  if (left > 0 && left <= 86400) {
-    lines.push(`${Math.max(1, Math.ceil(left / 3600))}시간 뒤 잠김`);
+  if (left > 0 && left < 3600) {
+    lines.push(`${Math.max(1, Math.ceil(left / 60))}분 뒤 잠김`);
+  } else if (left > 0 && left <= 86400) {
+    lines.push(`${Math.ceil(left / 3600)}시간 뒤 잠김`);
   }
   return lines.join('\n');
 }
 
 /**
- * lock-reset: 잠금 초기화(Secure Enclave 키를 잃은 경우, 예: 새 Mac 으로 옮김). 셋업 창에서만 부른다(lock.sh 에는 없음).
+ * 잠금 초기화(Secure Enclave 키를 잃은 경우, 예: 새 Mac 으로 옮김). 셋업 창 잠금 탭의 [잠금 초기화]에서만 부른다(bw.js · lock.sh 명령 없음).
  * Touch ID · 마스터 키 없이 동작한다: ksagent open · unlock 을 부르지 않고, 봉인 값은 열지 않은 채(키체인 원본의 ks1: 접두어만 보고) 지운다.
  * 리눅스 lockstore.resetLost 와 같은 순서다.
  *   0. 동기화 잠금(sync.lock)을 잡는다. 이미 있으면 거부한다(해지 뒤 기준 상태를 다시 쓰지 못하게). 모든 경로에서 놓는다
@@ -3805,7 +3866,7 @@ function lockTabState() {
 /**
  * 잠금 탭 [저장]. 시간 칸은 일 · 시 · 분(숫자, 비우면 0)이고 묶음마다 합계 30일까지다. 최대 유지를 비우면 30일.
  * 사용 안 함이고 여섯 칸이 모두 비었으면 idleD 칸 오류. 그 밖에 비워 둔 칸은 0 이다(사용 중이고 모두 비우면 리눅스와 같이 마지막 사용 후 0 = 안 씀, 최대 30일로 바꿈).
- * 사용 안 함이면 lock-enable(Touch ID 창은 ksagent 가 띄움), 사용 중이면 lock-settings. 칸이 정해진 실패는 e.field(idleD · maxD)
+ * 사용 안 함이면 lock-enable(ksagent enable 이 잠금 해제를 확인하는 Touch ID 창을 띄움), 사용 중이면 lock-settings(Touch ID). 칸이 정해진 실패는 e.field(idleD · maxD)
  * 시험 단계(KS_SETUP_SCRIPT)의 lockKind 는 ksagent 시험 빌드의 감싸기 종류(배포 ksagent 는 test 를 거부)
  * @return {string} 결과 줄
  */
@@ -4130,7 +4191,7 @@ function askSync(app, state, error) {
   const lockNotes = [
     wrapNote(tr('합계 최대 30일'), $.NSColor.secondaryLabelColor),
     wrapNote(tr('권장 예시: 마지막 사용 후 15분, 최대 4시간'), $.NSColor.secondaryLabelColor),
-    wrapNote(tr('잠금을 켜면 값을 쓸 때 Touch ID(또는 Apple Watch · 로그인 암호)로 승인합니다.'), $.NSColor.secondaryLabelColor),
+    wrapNote(tr('잠금을 켜면 잠금 해제 때 Touch ID(또는 Apple Watch · 로그인 암호)로 승인합니다. 잠금을 해제한 동안은 승인 없이 값을 씁니다.'), $.NSColor.secondaryLabelColor),
     wrapNote(tr('요청하지 않은 잠금 해제 창은 취소하십시오.'), $.NSColor.secondaryLabelColor),
   ];
   const lockHeight = warnHeight + 6 + row * 2 + 4 + lockNotes.reduce((h, n) => h + noteHeight(n) + 2, 0);
@@ -4187,8 +4248,8 @@ function askSync(app, state, error) {
   let top = formY + formHeight;
   let note = null;
   if (error.text) {
-    // 실패 사유는 다른 코드가 한글로 낸 문장이라 창에 보일 때 바꾼다
-    note = $.NSTextField.wrappingLabelWithString(tr(error.text));
+    // 실패 사유는 다른 코드가 한글로 낸 문장이라 창에 보일 때 줄마다 바꾼다(켜기 · 설정 변경의 실패 줄 등 여러 줄)
+    note = $.NSTextField.wrappingLabelWithString(error.text.split('\n').map((l) => tr(l)).join('\n'));
     note.font = $.NSFont.systemFontOfSize($.NSFont.smallSystemFontSize);
     note.textColor = $.NSColor.systemRedColor;
     const noteHeight = Math.ceil(note.cell.cellSizeForBounds($.NSMakeRect(0, 0, width, 10000)).height);
@@ -4745,9 +4806,6 @@ function main(argv) {
   if (cmd === 'lock-status') {
     return lockStatus();
   }
-  if (cmd === 'lock-reset' && !rest.length) {
-    return lockReset();
-  }
   if (cmd === 'unlock') {
     return cmdUnlock();
   }
@@ -4788,7 +4846,7 @@ function main(argv) {
   if (cmd === 'folder-vectors' && rest.length === 1) {
     return cmdFolderVectors(rest[0]);
   }
-  throw new KsError('사용: bw.js setup | folders | disconnect | unlock | sync | pull | status | lock-enable | lock-disable | lock-settings | lock-reseal | lock-status | lock-reset | folder-connect | folder-disconnect [--remove-file] | folder-status [--fresh]', 2);
+  throw new KsError('사용: bw.js setup | folders | disconnect | unlock | sync | pull | status | lock-enable | lock-disable | lock-settings | lock-reseal | lock-status | folder-connect | folder-disconnect [--remove-file] | folder-status [--fresh]', 2);
 }
 
 /**

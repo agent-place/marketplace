@@ -199,7 +199,8 @@ Ask the agent "키링 잠금 켜줘" (turn on the keyring lock), or open the set
 | Limit | Each group totals 30 days or less. When setting up the lock for the first time, fill in at least one time field |
 
 - Recommended example: 15 minutes after last use, 4 hours maximum
-- [Save]: when the lock is not in use, turns it on and encrypts every plaintext item in the keychain. When it is in use, changes only the times. Changing settings needs Touch ID approval
+- [Save]: when the lock is not in use, turns it on and encrypts every plaintext item in the keychain. When it is in use, changes only the times. Turning the lock on and changing settings need Touch ID approval
+- When turning the lock on, it first checks once with Touch ID that unlocking works, before encrypting anything. If not approved, nothing changes
 - [Turn off]: turns every value back into plaintext and stops using the lock. A confirmation screen comes first
 - [Reset lock]: resets when Touch ID cannot unlock (see "Lock reset" below)
 - "Settings…" in the menu bar also opens the Lock tab
@@ -221,7 +222,7 @@ Ask the agent "키링 잠금 켜줘" (turn on the keyring lock), or open the set
 
 **Exit code 6**
 
-- When the unlock is not granted (Touch ID cancelled, no response for 60 seconds, an SSH session that cannot show the window, a background run), the command prints "키링이 잠겨 있습니다. Touch ID 로 잠금 해제를 승인한 뒤 다시 시도하십시오." (the keyring is locked; approve the unlock with Touch ID, then try again) and exits with code 6
+- When the unlock is not granted (Touch ID cancelled, no response for 60 seconds, an SSH session that cannot show the window, a background run), the command prints "키링이 잠겨 있습니다. Touch ID 로 잠금 해제를 승인한 뒤 다시 시도하십시오." (the keyring is locked; approve the unlock with Touch ID, then try again) and exits with code 6. On an English OS it prints "The keyring is locked. Approve the unlock with Touch ID, then try again."
 - The agent tells you, asks you to approve Touch ID, and runs the same command once more after approval
 - If a Touch ID window you did not ask for appears, cancel it instead of approving. Other programs can show a window that looks the same
 
@@ -233,6 +234,7 @@ Ask the agent "키링 잠금 켜줘" (turn on the keyring lock), or open the set
 **Moving to a new Mac**
 
 - The lock key cannot be taken out of the Secure Enclave, so it cannot move to another Mac. On a Mac where only the lock settings came along through a keychain restore or transfer, the Lock tab shows "이 Mac 에서 잠금 키를 쓸 수 없습니다" (the lock key cannot be used on this Mac) and encrypted items cannot be opened
+- On that Mac, a command that reads a value shows, without a Touch ID window, "The lock key cannot be used on this Mac (settings moved from another Mac). Set it up again with [Reset lock] on the Lock tab of the setup window." (in Korean on a Korean OS) and exits with code 1
 - Before moving, sync the items with Bitwarden or a sync folder. On the new Mac, run [Reset lock], connect sync again to receive the items, and turn the lock on again
 - You can also turn the lock off on the old Mac (items return to plaintext) and then move
 
@@ -261,6 +263,7 @@ Reset can only be run from [Reset lock] on the setup window's Lock tab. No comma
 - An item whose real password starts with `ks1:` cannot be told apart from an encrypted value, so it is not sent to Bitwarden or the sync folder ("암호화된 값은 보내지 않음: name" (not sending encrypted value: name)). Use that item on this Mac only
 - A Mac without Secure Enclave (an Intel Mac without a T2 chip) cannot use the lock. The Lock tab shows "이 Mac 은 Secure Enclave 가 없어 잠금을 사용할 수 없습니다." (this Mac has no Secure Enclave, so the lock cannot be used)
 - A session without a screen (SSH) cannot show a Touch ID window, so requesting a locked value ends with exit code 6
+- Screen lock and sleep lock the keyring at once. Unlocking locally and then using values over SSH works only while the Mac's screen stays unlocked
 - The real behavior of Touch ID, a closed lid, sleep, user switch, the menu bar, SSH and restart is not covered by the automated tests and is checked by a person
 
 ### Other agents (manual installation)
@@ -700,8 +703,8 @@ If the item does not exist or the spec is invalid, the script exits with code 44
 | Notice "같은 이름이 여럿이라 동기화하지 않은 항목" (items not synced because of duplicate names) | In the `keyring` folder of the Bitwarden app, keep only one item with that name |
 | The list shows "주소가 다른 후보" (candidates with a different address) | No item matches the target address. The agent asks whether to use a candidate item for that address. Save a matching item, or fix the candidate item's website |
 | A Linux command exits with code 6 and shows "키링이 잠겨 있습니다" (the keyring is locked) | The keyring is locked by the PIN lock. Enter the PIN with `keyring.js unlock`, then run the command again. For a cron job, connect over SSH or similar and unlock |
-| A macOS command exits with code 6 and shows "Touch ID 로 잠금 해제를 승인한 뒤" (approve the unlock with Touch ID) | The keyring is locked by the Touch ID lock and the unlock was not granted. Approve the Touch ID window and run the same command again. An SSH session cannot show the Touch ID window; unlock with `scripts/lock.sh unlock` in a local terminal on the Mac, then run the same command again |
-| The Lock tab shows "이 Mac 에서 잠금 키를 쓸 수 없습니다" (the lock key cannot be used on this Mac) | These are lock settings moved from another Mac. Run [Reset lock], then connect sync again (section 2 "macOS Touch ID lock") |
+| A macOS command exits with code 6 and shows "Touch ID 로 잠금 해제를 승인한 뒤" (approve the unlock with Touch ID) | The keyring is locked by the Touch ID lock and the unlock was not granted. Approve the Touch ID window and run the same command again. An SSH session cannot show the Touch ID window; unlock with `scripts/lock.sh unlock` in a local terminal on the Mac, then run the same command again. Screen lock and sleep lock the keyring at once, so this works only while the Mac's screen stays unlocked |
+| The Lock tab or a command's output (exit code 1) shows "이 Mac 에서 잠금 키를 쓸 수 없습니다" (the lock key cannot be used on this Mac) | These are lock settings moved from another Mac. Run [Reset lock], then connect sync again (section 2 "macOS Touch ID lock") |
 | The unlock screen shows "PIN 을 여러 번 틀려 N초 뒤에 다시 시도할 수 있습니다" (wrong PIN too many times, try again in N seconds) | The PIN was wrong 10 times in a row. Enter it again after the shown time |
 | Forgot the Linux PIN | Reset with [Forgot PIN] on the Lock tab of the setup window, then reconnect Bitwarden or the sync folder ("Lost PIN" under "Linux" in section 2). Items never synced cannot be recovered |
 | The Linux keyring locked earlier than expected | Check the reason on the "마지막 잠김:" (last locked) line of `keyring.js status`. If it says "상주 프로그램이 강제 종료됨" (the resident process was killed), run `termux-wake-lock` on Termux and exclude Termux from battery optimization |

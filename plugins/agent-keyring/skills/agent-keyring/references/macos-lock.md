@@ -18,7 +18,8 @@ User names, websites and memos are not encrypted. While locked, the list and `ge
   | Limit | Each group totals 30 days (2,592,000 seconds) or less. When turning the lock on, fill in at least one time field |
 
   - Recommended example: 15 minutes after last use, 4 hours maximum
-- [저장] (Save): when the lock is not in use, turns it on (encrypts every plaintext item in the keychain as `ks1:`); when it is in use, changes only the times. Changing settings needs Touch ID approval
+- [저장] (Save): when the lock is not in use, turns it on (encrypts every plaintext item in the keychain as `ks1:`); when it is in use, changes only the times. Turning on and changing settings need Touch ID approval
+  - When turning on, it first checks once with Touch ID that unlocking works, before encrypting anything. If not approved, nothing changes (items stay plaintext, the lock stays off)
 - [끄기] (Turn off): turns every value back into plaintext and turns the lock off. A confirmation window comes first. If locked, Touch ID approval is requested first
 - [잠금 초기화] (Reset lock): see "Lock reset" below
 - The AI does not choose the times or settings. The user enters them in the window. `lock.sh` cannot turn the lock on or off or change settings
@@ -26,7 +27,7 @@ User names, websites and memos are not encrypted. While locked, the list and `ge
 ## Unlocking and time rules
 - While the lock is in use, when a command that needs a value (`with-keyring.sh`, `save.sh`, `edit.sh`, `rename.sh`, `sync.sh`, `import.sh`, `migrate.sh`) meets a locked value, a Touch ID window opens automatically. The window reason is `에이전트 키링 잠금 해제` (`Unlock agent keyring` on an English OS)
   - If approved, the command continues. If Touch ID is unavailable (for example, the lid is closed), approve with Apple Watch or the login password
-  - If several commands request an unlock at the same time, only one window opens
+  - If several commands request an unlock at the same time, one window opens; once it is approved, the waiting commands continue without a window. If the window is cancelled, the waiting commands open their windows one after another
   - After approval, if sync is connected, one pull runs in the background (regardless of the interval, without making the command wait). Items that remain plaintext are encrypted again at that point
 - The time rules are N after last use and at most M after unlocking. The lock happens at whichever comes first
 - Immediate lock: sleep, screen lock, user switch (fast user switching), `지금 잠그기` (Lock Now), `lock.sh lock`. Restarting the Mac also locks it
@@ -35,10 +36,11 @@ User names, websites and memos are not encrypted. While locked, the list and `ge
 
 ## Exit code 6
 When the unlock is not granted, the command ends with exit code 6 and standard error `키링이 잠겨 있습니다. Touch ID 로 잠금 해제를 승인한 뒤 다시 시도하십시오.` (the keyring is locked; approve the unlock with Touch ID, then try again). The command is not run.
+On an English OS the same message comes in English: `The keyring is locked. Approve the unlock with Touch ID, then try again.`
 - Causes: the Touch ID window was cancelled, no response for 60 seconds, a session that cannot show the window (such as an SSH login), or a run that blocks the window, such as the background pull (`--no-prompt`)
 - What the AI does
   1. Tell the user in one line and ask them to approve Touch ID
-  2. After approval, run the same command once more. The window appears again. An SSH session cannot show the window, so tell the user to unlock with `lock.sh unlock` in a local terminal on the Mac (an unlocked state also applies to SSH commands)
+  2. After approval, run the same command once more. The window appears again. An SSH session cannot show the window, so tell the user to unlock with `lock.sh unlock` in a local terminal on the Mac (an unlocked state also applies to SSH commands). Screen lock and sleep lock the keyring at once, so this works only while the Mac's screen stays unlocked
   3. If they cancelled or it ends with 6 again, stop and tell them
 - If a Touch ID window the user did not ask for appears, tell them not to approve it and to cancel. Other programs can show a window that looks the same
 - `sync` ends with exit code 6. `save.sh` requests an unlock before opening the save window and ends with 6 if it is not granted. `import.sh` and `migrate.sh` stop on the spot when they meet 6 (items already handled stay as they are)
@@ -49,12 +51,12 @@ When the unlock is not granted, the command ends with exit code 6 and standard e
 
 | Command | Action |
 |---|---|
-| `$D/lock.sh status` | State lines (no secret values). `잠금: 사용 안 함` (lock not in use), `잠금: 잠김 (lock.sh unlock)` (locked), `잠금: 열림, ... 최대 MM-DD HH:MM까지` (unlocked, ... until MM-DD HH:MM at most) |
+| `$D/lock.sh status` | State lines (no secret values). `잠금: 사용 안 함` (lock not in use), `잠금: 잠김 (lock.sh unlock)` (locked), `잠금: 열림, ... 최대 MM-DD HH:MM까지` (unlocked, ... until MM-DD HH:MM at most; unlock time + maximum time) |
 | `$D/lock.sh lock` | Locks now. Exit code 0 even if already locked |
 | `$D/lock.sh unlock` | Opens the Touch ID window and unlocks. If already unlocked, 0 without a window. 6 if not granted |
 
 - While locked, `status` shows the last lock reason as `마지막 잠김: <reason> (time)` (last locked: reason). The reasons are `미사용 시간 초과` (idle time exceeded), `최대 시간 도달` (maximum time reached), `지금 잠그기` (Lock Now), `잠자기` (sleep), `화면 잠금` (screen lock), `사용자 전환` (user switch), `종료 신호` (termination signal) and `강제 종료됨` (killed)
-- While unlocked, it shows up to the 5 latest `최근 요청: <action> <name> <time>` (recent request) lines, and adds `N시간 뒤 잠김` (locks in N hours) when less than 1 day of the maximum time remains
+- While unlocked, it shows up to the 5 latest `최근 요청: <action> <name> <time>` (recent request) lines, and adds `N시간 뒤 잠김` (locks in N hours) when less than 1 day remains until the next lock (whichever of the two time rules comes first), or `N분 뒤 잠김` (locks in N minutes) when less than 1 hour remains
 - When the user says "키링 잠가줘" (lock the keyring), run `lock.sh lock`. When they say "잠금 상태" (lock status), run `lock.sh status`
 - Unless the user asked, the AI does not open an unlock window with `lock.sh unlock`. Retrying after exit code 6 also happens after telling the user
 
@@ -70,11 +72,12 @@ When the unlock is not granted, the command ends with exit code 6 and standard e
 ## Another Mac, and Macs without Secure Enclave
 - A Mac without Secure Enclave (an Intel Mac without a T2 chip) cannot use the lock. The Lock tab shows `이 Mac 은 Secure Enclave 가 없어 잠금을 사용할 수 없습니다.` (this Mac has no Secure Enclave, so the lock cannot be used) and disables [저장]
 - The lock key cannot be taken out of the Secure Enclave, so it cannot move to another Mac. On a new Mac where only `KS_LOCK` came along through a keychain restore or transfer, the Lock tab shows `이 Mac 에서 잠금 키를 쓸 수 없습니다(다른 Mac 에서 옮겨 온 설정). [잠금 초기화] 로 다시 설정하십시오.` (the lock key cannot be used on this Mac; settings moved from another Mac; set it up again with [Reset lock]) and disables [저장]. Encrypted items cannot be opened in this state
+- On that Mac, a command that reads a value ends without a Touch ID window, with exit code 1 and `이 Mac 에서 잠금 키를 쓸 수 없습니다(다른 Mac 에서 옮겨 온 설정). 셋업 창 잠금 탭의 [잠금 초기화] 로 다시 설정하십시오.` (on an English OS: `The lock key cannot be used on this Mac (settings moved from another Mac). Set it up again with [Reset lock] on the Lock tab of the setup window.`). `with-keyring.sh` also ends with 1, not 44. The AI does not run it again and passes the message on as is
 - When moving to a new Mac: sync items on the old Mac with Bitwarden or a sync folder; on the new Mac do [잠금 초기화], connect sync again to receive the items, then turn the lock on again
 - Alternatively, turn the lock off on the old Mac (items return to plaintext) and then move
 
 ## Lock reset
-A recovery path for states that Touch ID cannot unlock (settings moved from another Mac, a lost Secure Enclave key, and so on). It runs only from [잠금 초기화] on the setup window's Lock tab. `lock.sh` has no command for it (the AI does not run it).
+A recovery path for states that Touch ID cannot unlock (settings moved from another Mac, a lost Secure Enclave key, and so on). It runs only from [잠금 초기화] on the setup window's Lock tab. `lock.sh` and `bw.js` have no command for it (the AI does not run it).
 - Confirmation window: it says that all encrypted items on this Mac, the Bitwarden and folder connection info and the lock settings are deleted and the lock is turned off
 - It works without Touch ID. It can run while locked, and no Touch ID window appears
 - If a sync is in progress (`sync.lock`), it refuses and deletes nothing. Message: `동기화가 진행 중입니다(<설정 폴더>/sync.lock). 진행 중인 동기화가 없으면 이 폴더를 지운 뒤 다시 실행하십시오.` (a sync is in progress; if none is running, delete this folder and run again)
@@ -97,6 +100,6 @@ A recovery path for states that Touch ID cannot unlock (settings moved from anot
 - When the lock is turned on, a verification value (HMAC) made with the master key is attached to the settings (time rules). An attempt to lengthen the time limit by editing the settings is rejected as tampering. Swapping an item's user or website is also rejected as tampering
 - `ks1:` values are not uploaded to Bitwarden and are not written to the sync folder file. Sync exchanges plaintext while unlocked
 - A real password that starts with `ks1:` cannot be told apart from an encrypted value. It is refused for upload and folder writes (`암호화된 값은 보내지 않음: NAME`, not sending encrypted value). Use that item on this Mac only. Lock reset also treats it as an encrypted item and deletes it
-- A session without a screen (SSH) cannot show a Touch ID window. Requesting a locked value ends with exit code 6. An SSH command run while the lock is unlocked opens the value
+- A session without a screen (SSH) cannot show a Touch ID window. Requesting a locked value ends with exit code 6. An SSH command run while the lock is unlocked opens the value, but only while the Mac's screen stays unlocked, because screen lock and sleep lock the keyring at once
 - A Mac without Secure Enclave cannot use the lock (above)
 - Hands-on checks: Touch ID, a closed lid, sleep, user switch, the menu bar, SSH, restart and settings from another Mac are checked by a person. The automated tests use the test build's mock wrapping (Secure Enclave and Touch ID are not used in automated tests)
