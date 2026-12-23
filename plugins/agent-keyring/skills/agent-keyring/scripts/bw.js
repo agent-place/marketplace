@@ -27,7 +27,7 @@
 //   osascript -l JavaScript bw.js lock-reseal    남은 평문 항목 봉인(sync.sh --after-unlock). osascript -l JavaScript bw.js lock-status: 상태 줄(lock.sh status)
 // 종료 코드: 0 성공, 1 실패, 2 네트워크(오프라인), 4 Bitwarden 잠금 해제 필요, 5 마스터 암호 틀림, 6 키링 잠금 해제(Touch ID)를 받지 못함
 // 시험용 환경 변수: KS_CONF_DIR(설정 폴더), KS_KEYCHAIN(키체인 파일), KS_BW_CACERT(자체 서명 서버의 인증서),
-//   KS_SETUP_TAB(셋업 창의 처음 탭 bitwarden | folder), KS_SETUP_SCRIPT(셋업 창을 띄우지 않고 단계 JSON 실행, setupScriptStep),
+//   KS_SETUP_TAB(셋업 창의 처음 탭 bitwarden | folder | lock), KS_SETUP_SCRIPT(셋업 창을 띄우지 않고 단계 JSON 실행, setupScriptStep),
 //   KS_TEST_LIST_FAIL(1 이면 키체인 목록 읽기가 실패한 것으로), KS_TEST_UNREADABLE(쉼표로 나눈 이름. 목록에는 있지만 값을 읽지 못한 것으로)
 ObjC.import('Foundation');
 ObjC.import('stdlib');
@@ -1940,9 +1940,9 @@ function lockProblemLines(r) {
   return lines;
 }
 
-/** lock-enable: ksagent enable -> KS_LOCK 저장(실패하면 lock 후 중단) -> 평문 항목 전부 봉인 */
-function lockEnable() {
-  const input = lockInput();
+/** lock-enable(셋업 창은 input 을 직접 넘김): ksagent enable -> KS_LOCK 저장(실패하면 lock 후 중단) -> 평문 항목 전부 봉인 */
+function lockEnable(input0) {
+  const input = input0 || lockInput();
   if (kcExists(LOCK_ITEM)) {
     throw new KsError('이미 잠금을 쓰고 있습니다', 1);
   }
@@ -2023,8 +2023,8 @@ function lockDisable() {
 }
 
 /** lock-settings: ksagent settings(Touch ID, 새 설정으로 상주 프로그램 시작) 뒤에 KS_LOCK 저장(리눅스 R12). 시작에 실패하면 예전 KS_LOCK 그대로 */
-function lockSettings() {
-  const input = lockInput();
+function lockSettings(input0) {
+  const input = input0 || lockInput();
   if (!kcExists(LOCK_ITEM)) {
     throw new KsError('잠금을 쓰지 않습니다', 1);
   }
@@ -3639,7 +3639,7 @@ function updateConfig(fn) {
  * [저장]은 지금 탭만 처리한다(한쪽이 실패했을 때 결과 설명이 복잡해지지 않게 두 탭을 한 번에 저장하지 않음).
  * 값은 이 프로세스 안에서만 쓰고 출력하지 않는다(API 키 · 폴더 키는 키체인, 마스터 암호 · 동기화 암호는 버림).
  * 실패하면 이유를 창에 보여 주고(칸이 정해진 실패는 그 칸 이름을 빨갛게) 다시 받는다.
- * 시험용 환경 변수: KS_SETUP_TAB(처음 열 탭 bitwarden | folder), KS_SETUP_SCRIPT(창을 띄우지 않고 단계 JSON 을 실행, setupScriptStep)
+ * 시험용 환경 변수: KS_SETUP_TAB(처음 열 탭 bitwarden | folder | lock), KS_SETUP_SCRIPT(창을 띄우지 않고 단계 JSON 을 실행, setupScriptStep)
  */
 function cmdSetup() {
   ObjC.import('Cocoa');
@@ -3658,9 +3658,25 @@ function cmdSetup() {
     state.bitwarden.values = r.values.bitwarden;
     state.folder.values = r.values.folder;
     state.folder.confirm = r.values.confirmShown;
+    state.lock.values = r.values.lock;
     error = { text: '', field: '' };
     if (r.action === 'cancel') {
       throw new KsError('취소했습니다', 1);
+    }
+    if (r.action === 'reset' || (r.action === 'disconnect' && r.tab === 'lock')) {
+      // 잠금 끄기 · 잠금 초기화: 확인 창 뒤에 실행한다. 실패하면(잠김 등) 이유를 창에 보이고 다시 받는다
+      if (r.action === 'reset' ? confirmLockReset(app) : confirmLockOff(app)) {
+        try {
+          return r.action === 'reset' ? lockReset() : lockDisable();
+        } catch (e) {
+          if (!(e instanceof KsError)) {
+            throw e;
+          }
+          error = { text: e.message, field: '' };
+          refreshLockState(state);
+        }
+      }
+      continue;
     }
     if (r.action === 'disconnect') {
       if (r.tab === 'folder') {
@@ -3674,14 +3690,19 @@ function cmdSetup() {
       continue;
     }
     try {
-      return r.tab === 'folder' ? saveFolder(state) : saveBitwarden(app, state);
+      return r.tab === 'lock' ? saveLock(state) : r.tab === 'folder' ? saveFolder(state) : saveBitwarden(app, state);
     } catch (e) {
       if (!(e instanceof KsError)) {
         throw e;
       }
       error = { text: e.message, field: e.field || '' };
       // 다시 받을 암호 칸은 비운다(마스터 암호는 늘, 동기화 암호 · 암호 확인은 그 칸이 틀렸을 때)
-      if (r.tab === 'bitwarden') {
+      if (r.tab === 'lock') {
+        // 칸 검사 실패가 아니면(켜다 중단 등) 잠금 상태가 바뀌었을 수 있다
+        if (!e.field) {
+          refreshLockState(state);
+        }
+      } else if (r.tab === 'bitwarden') {
         state.bitwarden.values.pw = '';
       } else if (error.field === 'pass') {
         state.folder.values.pass = '';
@@ -3714,7 +3735,7 @@ function syncState() {
   const path = shown(f.path || expandHome(FOLDER_DEFAULT));
   const want = env('KS_SETUP_TAB');
   return {
-    tab: want === 'bitwarden' || want === 'folder' ? want : folderOn && !bwOn ? 'folder' : 'bitwarden',
+    tab: want === 'bitwarden' || want === 'folder' || want === 'lock' ? want : folderOn && !bwOn ? 'folder' : 'bitwarden',
     bitwarden: {
       connected: bwOn,
       hasSecret: Boolean(api && (lockOn() || api.pw)),
@@ -3727,7 +3748,108 @@ function syncState() {
       confirm: !st && folderNeedsConfirm(path),
       values: { path, name: (f.device && f.device.name) || hostName(), pass: '', confirm: '' },
     },
+    lock: lockTabState(),
   };
+}
+
+/** ksagent 를 인자 · 표준 입력으로 실행해 JSON 출력을 읽는다. 실행하지 못하거나 JSON 이 아니면 null (창을 여는 데 쓰므로 Touch ID 창이 뜨는 명령은 쓰지 않음: check · status 만) */
+function agentJson(args, input) {
+  try {
+    const r = exec([agentPath()].concat(args), input);
+    return r.code === 0 ? JSON.parse(r.out) : null;
+  } catch (e) {
+    return null;
+  }
+}
+
+/** 초를 일 · 시 · 분 칸 문자열로(0 인 칸은 빈 문자열) */
+function secToParts(sec) {
+  const s = Math.max(0, Math.floor(Number(sec) || 0));
+  const f = (n) => (n ? String(n) : '');
+  return { d: f(Math.floor(s / 86400)), h: f(Math.floor((s % 86400) / 3600)), m: f(Math.floor((s % 3600) / 60)) };
+}
+
+/**
+ * 잠금 탭의 처음 상태. 잠금을 쓰면 KS_LOCK 의 설정(평문)으로 시간 칸을 채운다(잠겨 있어도 읽을 수 있음, 설정이 손상됐으면 빈 칸).
+ * ksagent check(Secure Enclave 유무 · 키 사용 가능, 창 없음)와 status(열림 · 잠김)만 부른다
+ * @return {{connected: boolean, state: string, status: string, check: {se: boolean, keyUsable: boolean}, values: Object}}
+ */
+function lockTabState() {
+  LOCK_ON = null;
+  const on = lockOn();
+  let raw = null;
+  let cfg = null;
+  if (on) {
+    try {
+      raw = kcReadRaw(LOCK_ITEM);
+      cfg = JSON.parse(raw.pw);
+    } catch (e) {
+      cfg = null;
+    }
+  }
+  const check = agentJson(['check'], raw ? raw.pw : '') || { se: true, keyUsable: true };
+  const st = on ? (agentJson(['status']) || {}).state : 'off';
+  const state = !on ? 'off' : st === 'open' ? 'open' : 'locked';
+  const s = (cfg && cfg.settings) || {};
+  const idle = secToParts(s.idleSec);
+  const max = secToParts(s.maxSec);
+  return {
+    connected: on,
+    state,
+    status: state === 'off' ? tr('잠금 사용 안 함') : state === 'open' ? tr('잠금 사용 중 (열림)') : tr('잠금 사용 중 (잠김)'),
+    check: { se: check.se !== false, keyUsable: check.keyUsable !== false },
+    values: { idleD: idle.d, idleH: idle.h, idleM: idle.m, maxD: max.d, maxH: max.h, maxM: max.m },
+  };
+}
+
+/**
+ * 잠금 탭 [저장]. 시간 칸은 일 · 시 · 분(숫자, 비우면 0)이고 묶음마다 합계 30일까지다. 최대 유지를 비우면 30일.
+ * 사용 안 함이고 여섯 칸이 모두 비었으면 idleD 칸 오류. 그 밖에 비워 둔 칸은 0 이다(사용 중이고 모두 비우면 리눅스와 같이 마지막 사용 후 0 = 안 씀, 최대 30일로 바꿈).
+ * 사용 안 함이면 lock-enable(Touch ID 창은 ksagent 가 띄움), 사용 중이면 lock-settings. 칸이 정해진 실패는 e.field(idleD · maxD)
+ * 시험 단계(KS_SETUP_SCRIPT)의 lockKind 는 ksagent 시험 빌드의 감싸기 종류(배포 ksagent 는 test 를 거부)
+ * @return {string} 결과 줄
+ */
+function saveLock(state) {
+  const v = state.lock.values;
+  const keys = ['idleD', 'idleH', 'idleM', 'maxD', 'maxH', 'maxM'];
+  const times = {};
+  keys.forEach((k) => {
+    times[k] = String(v[k] || '').trim();
+  });
+  if (!state.lock.connected && keys.every((k) => !times[k])) {
+    throw setupError('시간을 입력하십시오', 'idleD');
+  }
+  const seconds = (group) => {
+    let sec = 0;
+    [86400, 3600, 60].forEach((unit, i) => {
+      const x = times[group + 'DHM'[i]];
+      if (x === '') {
+        return;
+      }
+      if (!/^\d+$/.test(x)) {
+        throw setupError('숫자만 입력하십시오', group + 'D');
+      }
+      sec += Number(x) * unit;
+    });
+    return sec;
+  };
+  const idleSec = seconds('idle');
+  const maxSec = seconds('max');
+  if (idleSec > LOCK_MAX_SEC || maxSec > LOCK_MAX_SEC) {
+    throw setupError('최대 30일입니다', idleSec > LOCK_MAX_SEC ? 'idleD' : 'maxD');
+  }
+  const input = { idleSec, maxSec: maxSec || LOCK_MAX_SEC };
+  if (KS_SETUP_SCRIPT && KS_SETUP_STEP && KS_SETUP_STEP.lockKind) {
+    input.kind = KS_SETUP_STEP.lockKind;
+  }
+  return state.lock.connected ? lockSettings(input) : lockEnable(input);
+}
+
+/** 창을 연 채 잠금 동작이 끝난 뒤(실패 포함) 잠금 탭 상태를 다시 읽는다. 사용자가 입력한 칸 값은 유지 */
+function refreshLockState(state) {
+  const typed = state.lock.values;
+  state.lock = lockTabState();
+  state.lock.values = typed;
 }
 
 /** Bitwarden 탭 상태 줄: 마지막 동기화 시각(bitwarden/base.json) */
@@ -3909,7 +4031,7 @@ function askSync(app, state, error) {
   const row = 30;
   const linkRow = 26;
   const width = labelWidth + inputWidth + eyeWidth;
-  const formHeight = row * 4 + linkRow;
+  const baseHeight = row * 4 + linkRow;
   // 한 줄 입력칸: 줄바꿈하지 않고 가로로 밀어 보인다
   const oneLine = (input) => {
     input.usesSingleLineMode = true;
@@ -3965,7 +4087,7 @@ function askSync(app, state, error) {
     };
   };
   // Bitwarden 칸 묶음: 링크 줄 아래 네 칸
-  const bwView = $.NSView.alloc.initWithFrame($.NSMakeRect(0, 0, width, formHeight));
+  const bwView = $.NSView.alloc.initWithFrame($.NSMakeRect(0, 0, width, baseHeight));
   const bwFields = [
     { key: 'server', label: tr('서버 주소') },
     { key: 'id', label: 'client_id' },
@@ -3983,7 +4105,7 @@ function askSync(app, state, error) {
   link.frame = $.NSMakeRect(Math.min(labelWidth - 4, width - linkWidth), row * bwFields.length + 2, linkWidth, 20);
   bwView.addSubview(link);
   // 폴더 칸 묶음: Bitwarden 칸과 같은 줄 위치. 암호 확인 칸은 따로 묶어 숨긴다
-  const fdView = $.NSView.alloc.initWithFrame($.NSMakeRect(0, 0, width, formHeight));
+  const fdView = $.NSView.alloc.initWithFrame($.NSMakeRect(0, 0, width, baseHeight));
   addField(fdView, { key: 'path', label: tr('폴더') }, row * 3, 10, inputWidth + eyeWidth - pickWidth - 6);
   const pick = $.NSButton.buttonWithTitleTargetAction(tr('선택...'), KS_SETUP_CONTROLLER, 'chooseFolder:');
   pick.frame = $.NSMakeRect(width - pickWidth, row * 3 - 2, pickWidth, 28);
@@ -3993,11 +4115,67 @@ function askSync(app, state, error) {
   const confirmRow = $.NSView.alloc.initWithFrame($.NSMakeRect(0, 0, width, 24));
   addField(confirmRow, { key: 'confirm', label: tr('암호 확인'), secure: true }, 0, 13);
   fdView.addSubview(confirmRow);
+  // 잠금 칸 묶음: 위에서부터 경고(Secure Enclave 없음 · 키 사용 불가, 있을 때만), 마지막 사용 후 · 최대 유지(일 · 시간 · 분 칸), 안내 줄
+  const small = $.NSFont.systemFontOfSize($.NSFont.smallSystemFontSize);
+  const wrapNote = (text, color) => {
+    const n = $.NSTextField.wrappingLabelWithString(text);
+    n.font = small;
+    n.textColor = color;
+    return n;
+  };
+  const noteHeight = (n) => Math.ceil(Number(n.cell.cellSizeForBounds($.NSMakeRect(0, 0, width, 10000)).height));
+  const lockWarn = wrapNote(lockNoSe(), $.NSColor.systemRedColor);
+  // 경고는 둘 가운데 긴 쪽 높이를 늘 잡아 둔다(창 크기가 바뀌지 않게)
+  const warnHeight = Math.max(noteHeight(lockWarn), noteHeight(wrapNote(lockKeyLost(), $.NSColor.systemRedColor)));
+  const lockNotes = [
+    wrapNote(tr('합계 최대 30일'), $.NSColor.secondaryLabelColor),
+    wrapNote(tr('권장 예시: 마지막 사용 후 15분, 최대 4시간'), $.NSColor.secondaryLabelColor),
+    wrapNote(tr('잠금을 켜면 값을 쓸 때 Touch ID(또는 Apple Watch · 로그인 암호)로 승인합니다.'), $.NSColor.secondaryLabelColor),
+    wrapNote(tr('요청하지 않은 잠금 해제 창은 취소하십시오.'), $.NSColor.secondaryLabelColor),
+  ];
+  const lockHeight = warnHeight + 6 + row * 2 + 4 + lockNotes.reduce((h, n) => h + noteHeight(n) + 2, 0);
+  const formHeight = Math.max(baseHeight, lockHeight);
+  const lockView = $.NSView.alloc.initWithFrame($.NSMakeRect(0, 0, width, formHeight));
+  let lockTop = formHeight;
+  lockWarn.frame = $.NSMakeRect(0, lockTop - warnHeight, width, warnHeight);
+  lockView.addSubview(lockWarn);
+  lockTop -= warnHeight + 6;
+  // 시간 한 줄: 이름 칸 뒤에 일 · 시간 · 분 입력 칸과 단위
+  const unitWidth = uiLang() === 'en' ? 62 : 40;
+  const addTimeRow = (label, keys) => {
+    const top = lockTop - row;
+    const name = $.NSTextField.labelWithString(label);
+    name.frame = $.NSMakeRect(0, top + 3, labelWidth - 8, 18);
+    lockView.addSubview(name);
+    labels[keys[0]] = name;
+    [tr('일'), tr('시간'), tr('분')].forEach((unit, i) => {
+      const x = labelWidth + i * (54 + 4 + unitWidth + 12);
+      const f = $.NSTextField.alloc.initWithFrame($.NSMakeRect(x, top, 54, 24));
+      oneLine(f);
+      f.alignment = $.NSTextAlignmentRight;
+      lockView.addSubview(f);
+      inputs[keys[i]] = { focus: f, get: () => f.stringValue.js, set: (v) => { f.stringValue = v; } };
+      const u = $.NSTextField.labelWithString(unit);
+      u.frame = $.NSMakeRect(x + 58, top + 3, unitWidth, 18);
+      lockView.addSubview(u);
+    });
+    lockTop -= row;
+  };
+  addTimeRow(tr('마지막 사용 후'), ['idleD', 'idleH', 'idleM']);
+  addTimeRow(tr('최대 유지'), ['maxD', 'maxH', 'maxM']);
+  lockTop -= 4;
+  lockNotes.forEach((n) => {
+    const h = noteHeight(n);
+    n.frame = $.NSMakeRect(0, lockTop - h, width, h);
+    lockView.addSubview(n);
+    lockTop -= h + 2;
+  });
   // 칸 값
   Object.keys(state.bitwarden.values).forEach((k) => inputs[k].set(state.bitwarden.values[k]));
   Object.keys(state.folder.values).forEach((k) => inputs[k].set(state.folder.values[k]));
+  Object.keys(state.lock.values).forEach((k) => inputs[k].set(state.lock.values[k]));
   // Tab 순서: 탭마다 칸끼리 돈다(숨은 칸은 건너뜀)
-  const order = { bitwarden: ['server', 'id', 'secret', 'pw'], folder: ['path', 'name', 'pass', 'confirm'] };
+  const order = { bitwarden: ['server', 'id', 'secret', 'pw'], folder: ['path', 'name', 'pass', 'confirm'], lock: ['idleD', 'idleH', 'idleM', 'maxD', 'maxH', 'maxM'] };
   Object.keys(order).forEach((t) => order[t].forEach((k, i, a) => {
     inputs[k].focus.nextKeyView = inputs[a[(i + 1) % a.length]].focus;
   }));
@@ -4020,9 +4198,10 @@ function askSync(app, state, error) {
   if (error.field && labels[error.field]) {
     labels[error.field].textColor = $.NSColor.systemRedColor;
   }
-  const seg = $.NSSegmentedControl.segmentedControlWithLabelsTrackingModeTargetAction($(['Bitwarden', tr('폴더')]), $.NSSegmentSwitchTrackingSelectOne, KS_SETUP_CONTROLLER, 'tabChanged:');
+  const seg = $.NSSegmentedControl.segmentedControlWithLabelsTrackingModeTargetAction($(['Bitwarden', tr('폴더'), tr('잠금')]), $.NSSegmentSwitchTrackingSelectOne, KS_SETUP_CONTROLLER, 'tabChanged:');
   seg.setWidthForSegment(110, 0);
   seg.setWidthForSegment(110, 1);
+  seg.setWidthForSegment(110, 2);
   seg.sizeToFit;
   const segWidth = Number(seg.frame.size.width);
   seg.frame = $.NSMakeRect(pad + Math.round((width - segWidth) / 2), top + 14, segWidth, Number(seg.frame.size.height));
@@ -4030,8 +4209,9 @@ function askSync(app, state, error) {
   const win = $.NSPanel.alloc.initWithContentRectStyleMaskBackingDefer(
     $.NSMakeRect(0, 0, width + pad * 2, top + 16), $.NSWindowStyleMaskTitled, $.NSBackingStoreBuffered, false);
   win.title = tr('키링 동기화');
-  [bwView, fdView].forEach((v) => {
-    v.setFrameOrigin($.NSMakePoint(pad, formY));
+  // 칸 묶음은 모두 칸 영역 위쪽에 붙인다(잠금 묶음이 가장 높을 수 있음)
+  [bwView, fdView, lockView].forEach((v) => {
+    v.setFrameOrigin($.NSMakePoint(pad, formY + formHeight - Number(v.frame.size.height)));
     win.contentView.addSubview(v);
   });
   win.contentView.addSubview(seg);
@@ -4058,19 +4238,26 @@ function askSync(app, state, error) {
   // 지금 탭의 연결을 끊는다(확인 창을 한 번 더 띄움). 잘못 누르지 않게 저장 버튼과 떨어진 왼쪽에 둔다
   const off = addButton(tr('해지'), 'setupDisconnect:', '');
   off.button.frame = $.NSMakeRect(pad, pad, off.width, buttonHeight);
+  // 잠금 탭의 왼쪽 버튼(잠금을 쓸 때만): 끄기(확인 뒤 모두 평문으로), 잠금 초기화(키를 잃은 경우)
+  const lockOff = addButton(tr('끄기'), 'setupDisconnect:', '');
+  lockOff.button.frame = $.NSMakeRect(pad, pad, lockOff.width, buttonHeight);
+  const lockResetBtn = addButton(tr('잠금 초기화'), 'setupReset:', '');
+  lockResetBtn.button.frame = $.NSMakeRect(pad + lockOff.width + 8, pad, lockResetBtn.width, buttonHeight);
   KS_SYNC_UI = {
-    win, seg, status, note, inputs, labels, confirmRow,
-    groups: { bitwarden: bwView, folder: fdView },
-    statusText: { bitwarden: state.bitwarden.status, folder: state.folder.status },
-    connected: { bitwarden: state.bitwarden.connected, folder: state.folder.connected },
+    win, seg, status, note, inputs, labels, confirmRow, lockWarn, okButton: ok.button,
+    lockOn: state.lock.connected, lockBlocked: false,
+    groups: { bitwarden: bwView, folder: fdView, lock: lockView },
+    statusText: { bitwarden: state.bitwarden.status, folder: state.folder.status, lock: state.lock.status },
+    connected: { bitwarden: state.bitwarden.connected, folder: state.folder.connected, lock: state.lock.connected },
     order,
     errorTab: state.tab,
     errorField: error.field && labels[error.field] ? error.field : '',
-    buttons: [['API 키 링크', link], ['선택...', pick], ['해지', off.button], ['닫기', cancel.button], ['저장', ok.button]],
+    buttons: [['API 키 링크', link], ['선택...', pick], ['해지', off.button], ['끄기', lockOff.button], ['잠금 초기화', lockResetBtn.button], ['닫기', cancel.button], ['저장', ok.button]],
     tab: state.tab,
     confirmShown: false,
   };
   syncSetConfirm(Boolean(state.folder.confirm));
+  lockApplyCheck(state.lock.check);
   syncShowTab(state.tab);
   win.initialFirstResponder = inputs[syncFirstField(state.tab)].focus;
   let answer;
@@ -4087,9 +4274,10 @@ function askSync(app, state, error) {
   const values = {
     bitwarden: { server: value('server'), id: value('id'), secret: value('secret', true), pw: value('pw', true) },
     folder: { path: value('path'), name: value('name'), pass: value('pass', true), confirm: ui.confirmShown ? value('confirm', true) : '' },
+    lock: { idleD: value('idleD'), idleH: value('idleH'), idleM: value('idleM'), maxD: value('maxD'), maxH: value('maxH'), maxM: value('maxM') },
     confirmShown: ui.confirmShown,
   };
-  const action = answer === KS_SETUP_OK ? 'save' : answer === KS_SETUP_DISCONNECT ? 'disconnect' : 'cancel';
+  const action = answer === KS_SETUP_OK ? 'save' : answer === KS_SETUP_DISCONNECT ? 'disconnect' : answer === KS_SETUP_RESET ? 'reset' : 'cancel';
   return { tab: ui.tab, action, values };
 }
 
@@ -4097,11 +4285,17 @@ function askSync(app, state, error) {
 function syncShowTab(tab) {
   const ui = KS_SYNC_UI;
   ui.tab = tab;
-  ui.seg.selectedSegment = tab === 'folder' ? 1 : 0;
-  ui.groups.bitwarden.hidden = tab !== 'bitwarden';
-  ui.groups.folder.hidden = tab !== 'folder';
+  ui.seg.selectedSegment = KS_SETUP_TABS.indexOf(tab);
+  KS_SETUP_TABS.forEach((t) => {
+    ui.groups[t].hidden = tab !== t;
+  });
   ui.status.stringValue = ui.statusText[tab];
-  ui.buttons.find((b) => b[0] === '해지')[1].hidden = !ui.connected[tab];
+  // 해지는 Bitwarden · 폴더 탭, 끄기 · 잠금 초기화는 잠금 탭(잠금을 쓸 때만)
+  const lockTab = tab === 'lock';
+  ui.buttons.find((b) => b[0] === '해지')[1].hidden = lockTab || !ui.connected[tab];
+  ui.buttons.find((b) => b[0] === '끄기')[1].hidden = !(lockTab && ui.lockOn);
+  ui.buttons.find((b) => b[0] === '잠금 초기화')[1].hidden = !(lockTab && ui.lockOn);
+  ui.okButton.enabled = !(lockTab && ui.lockBlocked);
   if (ui.note) {
     ui.note.hidden = tab !== ui.errorTab;
   }
@@ -4116,6 +4310,23 @@ function syncFirstField(tab) {
     return ui.errorField;
   }
   return keys.find((k) => ui.inputs[k].get().length === 0) || keys[keys.length - 1];
+}
+
+const KS_SETUP_TABS = ['bitwarden', 'folder', 'lock'];
+const lockNoSe = () => tr('이 Mac 은 Secure Enclave 가 없어 잠금을 사용할 수 없습니다.');
+const lockKeyLost = () => tr('이 Mac 에서 잠금 키를 쓸 수 없습니다(다른 Mac 에서 옮겨 온 설정). [잠금 초기화] 로 다시 설정하십시오.');
+
+/**
+ * ksagent check 결과를 잠금 탭에 반영한다. 잠금을 쓰지 않는데 Secure Enclave 가 없으면 안내를 보이고 [저장]을 막는다.
+ * 잠금을 쓰는데 키를 쓸 수 없으면(다른 Mac 에서 옮겨 온 설정 등) 초기화 안내를 보이고 [저장]을 막는다(설정 변경도 키가 필요)
+ */
+function lockApplyCheck(check) {
+  const ui = KS_SYNC_UI;
+  const text = ui.lockOn ? (check.keyUsable ? '' : lockKeyLost()) : check.se ? '' : lockNoSe();
+  ui.lockBlocked = Boolean(text);
+  ui.lockWarn.stringValue = text;
+  ui.lockWarn.hidden = !text;
+  ui.okButton.enabled = !(ui.tab === 'lock' && ui.lockBlocked);
 }
 
 /** 암호 확인 칸을 보이거나 숨긴다. 숨기면 값을 비운다 */
@@ -4139,6 +4350,7 @@ function syncDescribe() {
   const ui = KS_SYNC_UI;
   const vis = (v) => !v.isHiddenOrHasHiddenAncestor;
   const keys = Object.keys(ui.labels).filter((k) => vis(ui.labels[k]));
+  const lockTab = ui.tab === 'lock';
   const red = keys.filter((k) => ui.labels[k].textColor.isEqual($.NSColor.systemRedColor)).map((k) => ui.labels[k].stringValue.js);
   return [
     `제목=${ui.win.title.js}`,
@@ -4148,16 +4360,20 @@ function syncDescribe() {
     `상태=${ui.status.stringValue.js}`,
     `오류=${ui.note && vis(ui.note) ? ui.note.stringValue.js : '-'}`,
     `오류칸=${red.join(',') || '-'}`,
-    `커서=${ui.labels[syncFirstField(ui.tab)].stringValue.js}`,
+    `커서=${(ui.labels[syncFirstField(ui.tab)] || ui.labels[syncFirstField(ui.tab).slice(0, 4) + 'D']).stringValue.js}`,
     `폴더=${ui.inputs.path.get()}`,
     `기기=${ui.inputs.name.get()}`,
-  ].join(' | ');
+  ].concat(lockTab ? [
+    `시간=${['idleD', 'idleH', 'idleM', 'maxD', 'maxH', 'maxM'].map((k) => ui.inputs[k].get()).join('/')}`,
+    `경고=${vis(ui.lockWarn) ? ui.lockWarn.stringValue.js : '-'}`,
+    `저장가능=${ui.okButton.enabled ? '예' : '아니오'}`,
+  ] : []).join(' | ');
 }
 
 /**
  * 시험용(KS_SETUP_SCRIPT): 창을 띄우지 않고 단계 하나를 실행한다. 창 모습을 표준 오류에 "[창] 열림 ..." 으로 낸 뒤
  * 단계의 tab(탭 전환) · choose(선택... 으로 고른 폴더) · set(칸: 값)을 창 동작과 같은 함수로 적용하고 "[창] <action> ..." 으로 다시 낸다.
- * 단계: {tab?, choose?, set?, action: save | cancel | disconnect, confirm?: 해지 확인, removeFile?: 체크 상자}
+ * 단계: {tab?, choose?, set?, check?: {se, keyUsable}, lockKind?: 잠금 켜기의 시험 빌드 감싸기 종류, action: save | cancel | disconnect | reset, confirm?: 해지 · 끄기 · 초기화 확인, removeFile?: 체크 상자}
  * @return {number} 창을 닫는 결과(KS_SETUP_OK 등)
  */
 function setupScriptStep() {
@@ -4173,12 +4389,16 @@ function setupScriptStep() {
   if (step.choose) {
     syncPickFolder(step.choose);
   }
+  // 시험용: ksagent check 결과를 바꿔 반영(실제 Secure Enclave 가 없는 Mac 의 화면)
+  if (step.check) {
+    lockApplyCheck(Object.assign({ se: true, keyUsable: true }, step.check));
+  }
   Object.keys(step.set || {}).forEach((k) => KS_SYNC_UI.inputs[k].set(step.set[k]));
   warn(`[창] ${step.action} ${syncDescribe()}`);
   if (step.snapshot) {
     syncSnapshot(step.snapshot);
   }
-  return { save: KS_SETUP_OK, disconnect: KS_SETUP_DISCONNECT }[step.action] || KS_SETUP_CANCEL;
+  return { save: KS_SETUP_OK, disconnect: KS_SETUP_DISCONNECT, reset: KS_SETUP_RESET }[step.action] || KS_SETUP_CANCEL;
 }
 
 /** 시험용(단계의 snapshot): 창을 앞에 띄워 제목 막대를 포함한 창 그림을 밝은 모양 PNG 로 쓴다(화면이 잠겨 screencapture 를 쓸 수 없을 때 설명서 그림용) */
@@ -4207,6 +4427,7 @@ function syncSnapshot(path) {
 const KS_SETUP_CANCEL = 0;
 const KS_SETUP_OK = 1;
 const KS_SETUP_DISCONNECT = 2;
+const KS_SETUP_RESET = 3;
 let KS_SETUP_PAIRS = {};
 let KS_SETUP_SERVER_INPUT = null;
 let KS_SETUP_CONTROLLER = null;
@@ -4262,7 +4483,7 @@ function setupController() {
       'tabChanged:': {
         types: ['void', ['id']],
         implementation: (sender) => {
-          syncShowTab(Number(sender.selectedSegment) === 1 ? 'folder' : 'bitwarden');
+          syncShowTab(KS_SETUP_TABS[Number(sender.selectedSegment)] || 'bitwarden');
         },
       },
       // 폴더 선택 창. 폴더 칸의 경로(없으면 홈 폴더)에서 시작한다
@@ -4285,6 +4506,7 @@ function setupController() {
       'setupSave:': endSetup(KS_SETUP_OK),
       'setupCancel:': endSetup(KS_SETUP_CANCEL),
       'setupDisconnect:': endSetup(KS_SETUP_DISCONNECT),
+      'setupReset:': endSetup(KS_SETUP_RESET),
     },
   });
   KS_SETUP_CONTROLLER = $.KSBwSetupController.alloc.init;
@@ -4411,6 +4633,42 @@ function confirmDisconnect(app) {
   alert.alertStyle = $.NSAlertStyleWarning;
   if (KS_SETUP_SCRIPT) {
     warn(`[해지 확인] ${alert.messageText.js}`);
+    return Boolean(KS_SETUP_STEP && KS_SETUP_STEP.confirm);
+  }
+  app.activateIgnoringOtherApps(true);
+  return Number(alert.runModal) === Number($.NSAlertFirstButtonReturn);
+}
+
+/** 잠금 끄기 확인 창 */
+function confirmLockOff(app) {
+  const alert = $.NSAlert.alloc.init;
+  alert.messageText = tr('잠금을 끌까요?');
+  alert.informativeText = tr('모든 항목을 평문으로 되돌리고 잠금을 끕니다.');
+  alert.addButtonWithTitle(tr('끄기'));
+  alert.addButtonWithTitle(tr('취소'));
+  alert.alertStyle = $.NSAlertStyleWarning;
+  if (KS_SETUP_SCRIPT) {
+    warn(`[끄기 확인] ${alert.messageText.js} | ${alert.informativeText.js}`);
+    return Boolean(KS_SETUP_STEP && KS_SETUP_STEP.confirm);
+  }
+  app.activateIgnoringOtherApps(true);
+  return Number(alert.runModal) === Number($.NSAlertFirstButtonReturn);
+}
+
+/** 잠금 초기화 확인 창: 삭제 범위(암호화된 항목, Bitwarden · 폴더 연결 정보, 잠금 설정)와 되살릴 수 없음을 보인다 */
+function confirmLockReset(app) {
+  const alert = $.NSAlert.alloc.init;
+  alert.messageText = tr('잠금을 초기화할까요?');
+  alert.informativeText = [
+    tr('이 Mac 의 암호화된 항목, Bitwarden · 폴더 연결 정보, 잠금 설정을 모두 지우고 잠금을 끕니다.'),
+    tr('동기화하지 않은 항목은 되살릴 수 없습니다.'),
+    tr('초기화한 뒤 셋업에서 Bitwarden 이나 폴더를 다시 연결해 항목을 받으십시오.'),
+  ].join('\n');
+  alert.addButtonWithTitle(tr('초기화'));
+  alert.addButtonWithTitle(tr('취소'));
+  alert.alertStyle = $.NSAlertStyleCritical;
+  if (KS_SETUP_SCRIPT) {
+    warn(`[초기화 확인] ${alert.messageText.js} | ${alert.informativeText.js.replace(/\n/g, ' / ')}`);
     return Boolean(KS_SETUP_STEP && KS_SETUP_STEP.confirm);
   }
   app.activateIgnoringOtherApps(true);
