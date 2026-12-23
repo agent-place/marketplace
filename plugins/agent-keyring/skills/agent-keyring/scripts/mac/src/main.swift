@@ -60,6 +60,7 @@ case "test-settings":
     exit(0)
 case "test-menu":
     guard let r = Client.call(["op": "test-menu"]), let t = r["titles"] as? [String] else { fail("상주 프로그램 없음", 1) }
+    if args.dropFirst().first == "--icon" { print(r["icon"] as? String ?? ""); exit(0) }
     for x in t { print(x) }
     exit(0)
 #endif

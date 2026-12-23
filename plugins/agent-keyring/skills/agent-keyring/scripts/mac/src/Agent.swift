@@ -301,7 +301,7 @@ final class AgentServer: NSObject {
             memset_s(mk.baseAddress!, 32, 0, 32)
             locked = true
             Agent.writeExit(reason)
-            DispatchQueue.main.async { [weak self] in self?.menuBar?.refresh() }
+            DispatchQueue.main.async { [weak self] in self?.menuBar?.update() }
         }
         schedule()
     }
@@ -372,7 +372,7 @@ final class AgentServer: NSObject {
             locked = false
             Agent.writeExit("running")
             schedule()
-            DispatchQueue.main.async { [weak self] in self?.menuBar?.refresh() }
+            DispatchQueue.main.async { [weak self] in self?.menuBar?.update() }
             return .ok
         }
     }
@@ -487,8 +487,9 @@ final class AgentServer: NSObject {
             return
         }
         if let r = req as? [String: Any], r["op"] as? String == "test-menu" {
-            let titles: [String] = DispatchQueue.main.sync { self.menuBar?.refresh(); return self.menuBar?.titles() ?? [] }
-            var d = IO.json(["ok": true, "titles": titles]); d.append(10)
+            let titles: [String] = DispatchQueue.main.sync { self.menuBar?.update(); return self.menuBar?.titles() ?? [] }
+            let icon: String = DispatchQueue.main.sync { self.menuBar?.iconName ?? "" }
+            var d = IO.json(["ok": true, "titles": titles, "icon": icon]); d.append(10)
             _ = IO.writeAll(fd, d)
             close(fd)
             return
