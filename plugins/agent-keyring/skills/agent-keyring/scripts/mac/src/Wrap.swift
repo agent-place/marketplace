@@ -2,6 +2,9 @@ import Foundation
 import CryptoKit
 import LocalAuthentication
 
+/// 응답 언어에 맞는 문구(한국어 원문, 영문)
+func L(_ ko: String, _ en: String) -> String { Wrap.korean() ? ko : en }
+
 /// 마스터 키 감싸기. se 는 Secure Enclave(Touch ID), test 는 시험 빌드 전용.
 enum UnlockError: Error {
     case denied          // 취소 · 시간 초과 · 화면 없음 -> 종료 코드 6
@@ -16,7 +19,11 @@ protocol KeyWrap {
 }
 
 enum Wrap {
-    static let lockedMessage = "키링이 잠겨 있습니다. Touch ID 로 잠금 해제를 승인한 뒤 다시 시도하십시오."
+    /// 잠금 해제를 받지 못했을 때(종료 코드 6)의 표준 오류 문구. 응답 언어를 따른다
+    static var lockedMessage: String {
+        L("키링이 잠겨 있습니다. Touch ID 로 잠금 해제를 승인한 뒤 다시 시도하십시오.",
+          "The keyring is locked. Approve the unlock with Touch ID, then try again.")
+    }
     static let kekInfo = Data("agent-keyring/lock-kek-se".utf8)
 
     /// 설정 폴더: KS_CONF_DIR, 없으면 ${XDG_CONFIG_HOME:-$HOME/.config}/agent-keyring
@@ -27,12 +34,15 @@ enum Wrap {
         return (env["HOME"] ?? NSHomeDirectory()) + "/.config/agent-keyring"
     }
 
-    /// Touch ID 창 사유. AGENT_KEYRING_LANG, 없으면 OS 언어
-    static func defaultReason() -> String {
+    /// 응답 언어가 한국어인지. AGENT_KEYRING_LANG, 없으면 OS 언어(ko 로 시작하면 한국어, 그 밖은 영문)
+    static func korean() -> Bool {
         let env = ProcessInfo.processInfo.environment
         let lang = (env["AGENT_KEYRING_LANG"].flatMap { $0.isEmpty ? nil : $0 }) ?? Locale.preferredLanguages.first ?? "en"
-        return lang.lowercased().hasPrefix("ko") ? "에이전트 키링 잠금 해제" : "Unlock agent keyring"
+        return lang.lowercased().hasPrefix("ko")
     }
+
+    /// Touch ID 창 사유. 응답 언어를 따른다
+    static func defaultReason() -> String { L("에이전트 키링 잠금 해제", "Unlock agent keyring") }
 
     /// 키체인 KS_LOCK 에서 읽은 LockFile 로 감싼 마스터 키를 푼다(Task 3 의 unlock · 암묵 잠금 해제가 부른다).
     /// 배포 빌드는 kind "test" 를 거부한다.

@@ -1,0 +1,457 @@
+import Foundation
+import AppKit
+import CryptoKit
+
+// 잠금 상주 프로그램(ksagent serve). 마스터 키(mk)를 메모리에만 두고 유닉스 소켓으로 값 열기 · 봉인을 처리한다.
+// 리눅스 linux/lib/agent.js 와 같은 규칙을 따른다.
+//  - 프로토콜: 연결마다 JSON 요청 한 줄 -> JSON 응답 한 줄. 바이트를 모아 한 번에 해석한다(다바이트 문자 보존).
+//  - 시작 구간(소켓 확인 -> 지움 -> listen)은 agent.lock 폴더로 직렬화한다(10초 지나면 오래된 잠금으로 보고 가져옴).
+//  - 소켓은 umask 0177 로 만든 뒤 chmod 0600. 내가 만든 소켓 파일(inode)만 지운다.
+//  - 시간 규칙은 요청 직전과 최대 1분 간격으로 검사한다. 잠자기 · 사용자 전환 · 화면 잠금 · 신호 · lock 명령은 즉시 잠근다.
+//  - 마지막 종료 원인은 agent-exit.json({reason, at}, 0600)에 남긴다. running 은 실행 중(상주 프로그램이 없는데 이 값이면 강제 종료).
+
+enum Agent {
+    static let recentMax = 20
+    static let maxReq = 4 * 1024 * 1024
+    static let lockStaleSec = 10
+    static let lockWaitSec: TimeInterval = 5
+    static let exitReasons: Set<String> = ["running", "idle", "max", "lock", "signal", "sleep", "switch", "screen"]
+
+    static var sockPath: String { Wrap.confDir() + "/agent.sock" }
+    static var exitFile: String { Wrap.confDir() + "/agent-exit.json" }
+    static var startLock: String { Wrap.confDir() + "/agent.lock" }
+
+    static func now() -> Int { Int(Date().timeIntervalSince1970) }
+
+    static func ensureConfDir() {
+        try? FileManager.default.createDirectory(atPath: Wrap.confDir(), withIntermediateDirectories: true,
+                                                 attributes: [.posixPermissions: 0o700])
+    }
+
+    /// 마지막 종료 원인. 없거나 읽을 수 없으면 nil
+    static func lastExit() -> (reason: String, at: Int)? {
+        guard let d = FileManager.default.contents(atPath: exitFile),
+              let o = try? JSONSerialization.jsonObject(with: d) as? [String: Any],
+              let r = o["reason"] as? String, exitReasons.contains(r),
+              let at = o["at"] as? Int else { return nil }
+        return (r, at)
+    }
+
+    /// 종료 원인 기록(임시 파일에 0600 으로 쓴 뒤 이름 바꾸기). 정보 제공용이라 실패는 무시한다
+    static func writeExit(_ reason: String) {
+        let tmp = exitFile + ".tmp"
+        let body = Data("{\"reason\":\"\(reason)\",\"at\":\(now())}".utf8)
+        unlink(tmp)
+        let fd = open(tmp, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0o600)
+        guard fd >= 0 else { return }
+        let ok = IO.writeAll(fd, body)
+        close(fd)
+        if ok { rename(tmp, exitFile) } else { unlink(tmp) }
+    }
+}
+
+/// 소켓 · 파일 기술자 입출력
+enum IO {
+    /// path 의 sockaddr_un 으로 body 를 부른다. 경로가 sun_path(104바이트)보다 길면 nil
+    static func withAddr<T>(_ path: String, _ body: (UnsafePointer<sockaddr>, socklen_t) -> T) -> T? {
+        var a = sockaddr_un()
+        let bytes = Array(path.utf8)
+        guard bytes.count < MemoryLayout.size(ofValue: a.sun_path) else { return nil }
+        a.sun_family = sa_family_t(AF_UNIX)
+        a.sun_len = UInt8(MemoryLayout<sockaddr_un>.size)
+        withUnsafeMutableBytes(of: &a.sun_path) { $0.copyBytes(from: bytes) }
+        return withUnsafePointer(to: &a) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { body($0, socklen_t(MemoryLayout<sockaddr_un>.size)) }
+        }
+    }
+
+    static func writeAll(_ fd: Int32, _ d: Data) -> Bool {
+        if d.isEmpty { return true }
+        return d.withUnsafeBytes { raw -> Bool in
+            var off = 0
+            while off < raw.count {
+                let n = write(fd, raw.baseAddress! + off, raw.count - off)
+                if n < 0 { if errno == EINTR { continue }; return false }
+                off += n
+            }
+            return true
+        }
+    }
+
+    /// 송수신 제한 시간과 SIGPIPE 막기
+    static func prepare(_ fd: Int32, timeout: Int) {
+        var tv = timeval(tv_sec: timeout, tv_usec: 0)
+        setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
+        setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
+        var one: Int32 = 1
+        setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, socklen_t(MemoryLayout<Int32>.size))
+    }
+
+    /// 줄바꿈까지 바이트를 모은다(줄바꿈 제외). max 초과 · 끊김 · 시간 초과면 nil
+    static func readLine(_ fd: Int32, max: Int) -> Data? {
+        var buf = Data()
+        var chunk = [UInt8](repeating: 0, count: 65536)
+        while true {
+            let n = read(fd, &chunk, chunk.count)
+            if n < 0 { if errno == EINTR { continue }; return nil }
+            if n == 0 { return nil }
+            let start = buf.count
+            buf.append(chunk, count: n)
+            if buf.count > max { return nil }
+            if let i = buf[start...].firstIndex(of: 10) { return buf.prefix(upTo: i) }
+        }
+    }
+
+    /// 끝(EOF)까지 읽는다. 오류 · 시간 초과면 nil
+    static func readAll(_ fd: Int32, max: Int) -> Data? {
+        var buf = Data()
+        var chunk = [UInt8](repeating: 0, count: 65536)
+        while true {
+            let n = read(fd, &chunk, chunk.count)
+            if n < 0 { if errno == EINTR { continue }; return nil }
+            if n == 0 { return buf }
+            buf.append(chunk, count: n)
+            if buf.count > max { return nil }
+        }
+    }
+
+    static func json(_ o: Any) -> Data {
+        (try? JSONSerialization.data(withJSONObject: o, options: [.sortedKeys, .withoutEscapingSlashes])) ?? Data("{}".utf8)
+    }
+}
+
+/// 프로세스 정보(LOCAL_PEERPID · proc_pidpath)
+enum Proc {
+    static func path(_ pid: pid_t) -> String? {
+        var buf = [CChar](repeating: 0, count: 4096)
+        guard proc_pidpath(pid, &buf, UInt32(buf.count)) > 0 else { return nil }
+        return String(cString: buf)
+    }
+
+    static func bsdInfo(_ pid: pid_t) -> proc_bsdinfo? {
+        var info = proc_bsdinfo()
+        let size = Int32(MemoryLayout<proc_bsdinfo>.size)
+        guard proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, size) == size else { return nil }
+        return info
+    }
+
+    /// 살아 있는 프로세스인지(좀비는 끝난 것으로 본다)
+    static func alive(_ pid: pid_t) -> Bool {
+        guard pid > 0, let i = bsdInfo(pid) else { return false }
+        return i.pbi_status != UInt32(SZOMB)
+    }
+
+    static func peerPid(_ fd: Int32) -> pid_t? {
+        var pid: pid_t = 0
+        var len = socklen_t(MemoryLayout<pid_t>.size)
+        guard getsockopt(fd, SOL_LOCAL, LOCAL_PEERPID, &pid, &len) == 0, pid > 0 else { return nil }
+        return pid
+    }
+
+    /// 요청한 프로세스의 실행 파일 이름. 이 ksagent 클라이언트 자신이면 그 부모(pw.zsh 의 zsh, bw.js 의 osascript 등)
+    static func peerName(_ fd: Int32, selfPath: String) -> String {
+        guard let pid = peerPid(fd), var p = path(pid) else { return "" }
+        if p == selfPath, let pp = bsdInfo(pid)?.pbi_ppid, pp > 1, let q = path(pid_t(pp)) { p = q }
+        return (p as NSString).lastPathComponent
+    }
+
+    /// 이 실행 파일의 실제 경로(심볼릭 링크를 푼 경로). 환경 변수로 바꾸지 않는다
+    static func selfPath() -> String {
+        var size: UInt32 = 0
+        _NSGetExecutablePath(nil, &size)
+        var buf = [CChar](repeating: 0, count: Int(size) + 1)
+        guard _NSGetExecutablePath(&buf, &size) == 0 else { return CommandLine.arguments[0] }
+        var real = [CChar](repeating: 0, count: Int(PATH_MAX))
+        guard realpath(buf, &real) != nil else { return String(cString: buf) }
+        return String(cString: real)
+    }
+}
+
+final class AgentServer: NSObject {
+    let q = DispatchQueue(label: "ksagent.state")
+    let mk: UnsafeMutableRawBufferPointer
+    let idleSec: Int
+    let maxSec: Int
+    let nonce: String
+    let selfPath = Proc.selfPath()
+    let sock = Agent.sockPath
+    var unlockedAt = Agent.now()
+    var lastUsed = Agent.now()
+    var recent: [[String: Any]] = []
+    var owned: ino_t = 0
+    var holdLock = false
+    var closing = false
+    var listenFd: Int32 = -1
+    var timer: DispatchSourceTimer?
+    var sources: [DispatchSourceSignal] = []
+    var observers: [NSObjectProtocol] = []
+
+    init(mk bytes: [UInt8], idleSec: Int, maxSec: Int, nonce: String) {
+        mk = UnsafeMutableRawBufferPointer.allocate(byteCount: 32, alignment: 16)
+        mlock(mk.baseAddress!, 32)
+        mk.copyBytes(from: bytes)
+        self.idleSec = idleSec > 0 ? idleSec : 0
+        self.maxSec = maxSec > 0 ? maxSec : 0
+        self.nonce = nonce
+    }
+
+    // MARK: 시간 규칙
+
+    func limit() -> Int { min(maxSec > 0 ? maxSec : Vault.maxSec, Vault.maxSec) }
+
+    func deadline() -> Int {
+        var d = unlockedAt + limit()
+        if idleSec > 0 { d = min(d, lastUsed + idleSec) }
+        return d
+    }
+
+    /// 만료됐으면 원인(max 가 먼저), 아니면 nil
+    func expiredReason() -> String? {
+        let now = Agent.now()
+        if now - unlockedAt > limit() { return "max" }
+        if idleSec > 0 && now - lastUsed > idleSec { return "idle" }
+        return nil
+    }
+
+    /// 만료 시각에 맞춰 깨어난다(최대 60초 간격). q 에서 부른다
+    func schedule() {
+        timer?.cancel()
+        let wait = max(0, min(60, deadline() - Agent.now() + 1))
+        let t = DispatchSource.makeTimerSource(queue: q)
+        t.schedule(deadline: .now() + .seconds(wait), leeway: .milliseconds(200))
+        t.setEventHandler { [unowned self] in
+            if let r = self.expiredReason() { self.finish(r) } else { self.schedule() }
+        }
+        t.resume()
+        timer = t
+    }
+
+    // MARK: 종료
+
+    /// mk 를 0 으로 덮고, 종료 원인을 남기고, 내가 만든 소켓 파일만 지운다. q 에서 부른다
+    func shutdown(_ reason: String?) {
+        if closing { return }
+        closing = true
+        memset_s(mk.baseAddress!, 32, 0, 32)
+        if owned != 0 {
+            if let r = reason { Agent.writeExit(r) }
+            var st = stat()
+            if lstat(sock, &st) == 0 && st.st_ino == owned { unlink(sock) }
+        }
+        if holdLock { rmdir(Agent.startLock); holdLock = false }
+        if listenFd >= 0 { close(listenFd); listenFd = -1 }
+    }
+
+    /// q 에서 부른다
+    func finish(_ reason: String?, code: Int32 = 0) -> Never {
+        shutdown(reason)
+        exit(code)
+    }
+
+    // MARK: 요청 처리 (q 에서)
+
+    func status() -> [String: Any] {
+        ["ok": true, "unlockedAt": unlockedAt, "lastUsed": lastUsed, "idleSec": idleSec, "maxSec": limit(),
+         "expiresAt": deadline(), "nonce": nonce, "pid": Int(getpid()), "recent": recent]
+    }
+
+    func note(_ op: String, _ names: [String], proc: String) {
+        let at = Agent.now()
+        lastUsed = at
+        for n in names {
+            recent.append(["op": op, "name": n, "proc": proc, "at": at])
+            if recent.count > Agent.recentMax { recent.removeFirst() }
+        }
+        schedule()
+    }
+
+    /// 응답과 종료 여부
+    func handle(_ req: Any?, proc: String) -> ([String: Any], Bool) {
+        let bad: [String: Any] = ["ok": false, "error": "bad request"]
+        guard let r = req as? [String: Any], let op = r["op"] as? String else { return (bad, false) }
+        switch op {
+        case "status":
+            return (status(), false)
+        case "lock":
+            shutdown("lock")
+            return (["ok": true], true)
+        case "open", "seal":
+            guard let items = r["items"] as? [Any] else { return (bad, false) }
+            let key = SymmetricKey(data: UnsafeRawBufferPointer(mk))
+            var values: [Any] = []
+            var tampered: [String] = []
+            var names: [String] = []
+            for x in items {
+                guard let it = x as? [String: Any], let name = it["name"] as? String else { return (bad, false) }
+                let user = (it["user"] as? String) ?? ""
+                let site = (it["site"] as? String) ?? ""
+                names.append(name)
+                if op == "seal" {
+                    guard let pw = it["pw"] as? String,
+                          let v = try? Vault.seal(mk: key, name: name, user: user, site: site, pw: pw) else { return (bad, false) }
+                    values.append(v)
+                } else {
+                    guard let v = it["value"] as? String else { return (bad, false) }
+                    if !Vault.isSealed(v) { values.append(v); continue }
+                    if let p = try? Vault.open(mk: key, name: name, user: user, site: site, value: v) {
+                        values.append(p)
+                    } else {
+                        values.append(NSNull())
+                        tampered.append(name)
+                    }
+                }
+            }
+            note(op, names, proc: proc)
+            var res: [String: Any] = ["ok": true, "values": values]
+            if !tampered.isEmpty { res["tampered"] = tampered }
+            return (res, false)
+        default:
+            return (["ok": false, "error": "unknown op"], false)
+        }
+    }
+
+    /// 연결 하나: 요청 한 줄 -> 응답 한 줄
+    func onConn(_ fd: Int32) {
+        IO.prepare(fd, timeout: 10)
+        guard let line = IO.readLine(fd, max: Agent.maxReq) else { close(fd); return }
+        let proc = Proc.peerName(fd, selfPath: selfPath)
+        let req = try? JSONSerialization.jsonObject(with: line)
+        // 만료됐으면 답하지 않고 정리한다(클라이언트는 연결 끊김으로 잠김 판정)
+        let out: (Data, Bool)? = q.sync {
+            if closing { return nil }
+            if let r = expiredReason() { shutdown(r); return (Data(), true) }
+            let (res, quit) = handle(req, proc: proc)
+            var d = IO.json(res); d.append(10)
+            return (d, quit)
+        }
+        guard let (data, quit) = out else { close(fd); return }
+        if !data.isEmpty { _ = IO.writeAll(fd, data) }
+        close(fd)
+        if quit { exit(0) }
+    }
+
+    // MARK: 시작
+
+    /// 시작 구간 잠금(agent.lock 폴더). 오래된 잠금은 가져온다
+    func takeLock() -> Bool {
+        let until = Date().addingTimeInterval(Agent.lockWaitSec)
+        while true {
+            if mkdir(Agent.startLock, 0o700) == 0 { holdLock = true; return true }
+            if errno != EEXIST { return false }
+            var st = stat()
+            if stat(Agent.startLock, &st) == 0 && Agent.now() - Int(st.st_mtimespec.tv_sec) > Agent.lockStaleSec {
+                rmdir(Agent.startLock)
+                continue
+            }
+            if Date() > until { return false }
+            usleep(20_000)
+        }
+    }
+
+    /// 소켓 파일이 이미 있으면 응답 여부를 본다. 응답하면 다른 상주 프로그램이 있으므로 false, 죽은 파일이면 지운다
+    func claimSocket() -> Bool {
+        var st = stat()
+        guard lstat(sock, &st) == 0 else { return true }
+        let fd = socket(AF_UNIX, SOCK_STREAM, 0)
+        guard fd >= 0 else { return false }
+        defer { close(fd) }
+        let rc = IO.withAddr(sock) { Darwin.connect(fd, $0, $1) } ?? -1
+        if rc == 0 { return false }
+        unlink(sock)
+        return true
+    }
+
+    func listenSocket() -> Bool {
+        let fd = socket(AF_UNIX, SOCK_STREAM, 0)
+        guard fd >= 0 else { return false }
+        _ = fcntl(fd, F_SETFD, FD_CLOEXEC)
+        let old = umask(0o177)
+        let rc = IO.withAddr(sock) { Darwin.bind(fd, $0, $1) } ?? -1
+        umask(old)
+        guard rc == 0 else { close(fd); return false }
+        chmod(sock, 0o600)
+        var st = stat()
+        guard lstat(sock, &st) == 0 else { close(fd); return false }
+        owned = st.st_ino
+        guard Darwin.listen(fd, 64) == 0 else { close(fd); return false }
+        listenFd = fd
+        return true
+    }
+
+    func acceptLoop() {
+        let lfd = listenFd
+        while true {
+            let c = Darwin.accept(lfd, nil, nil)
+            if c < 0 {
+                if errno == EINTR || errno == ECONNABORTED { continue }
+                return
+            }
+            _ = fcntl(c, F_SETFD, FD_CLOEXEC)
+            DispatchQueue.global().async { self.onConn(c) }
+        }
+    }
+
+    @objc func screenLocked(_ n: Notification) { q.async { self.finish("screen") } }
+
+    func watchEvents() {
+        let ws = NSWorkspace.shared.notificationCenter
+        observers.append(ws.addObserver(forName: NSWorkspace.willSleepNotification, object: nil, queue: nil) { [unowned self] _ in
+            self.q.async { self.finish("sleep") }
+        })
+        observers.append(ws.addObserver(forName: NSWorkspace.sessionDidResignActiveNotification, object: nil, queue: nil) { [unowned self] _ in
+            self.q.async { self.finish("switch") }
+        })
+        // AppKit 앱은 비활성일 때 분산 알림을 미루므로 즉시 받도록 등록한다
+        DistributedNotificationCenter.default().addObserver(self, selector: #selector(screenLocked(_:)),
+                                                            name: NSNotification.Name("com.apple.screenIsLocked"),
+                                                            object: nil, suspensionBehavior: .deliverImmediately)
+        for sig in [SIGTERM, SIGHUP, SIGINT] {
+            signal(sig, SIG_IGN)
+            let s = DispatchSource.makeSignalSource(signal: sig, queue: q)
+            s.setEventHandler { [unowned self] in self.finish("signal") }
+            s.resume()
+            sources.append(s)
+        }
+    }
+
+    /// 시작 구간을 거쳐 소켓을 열고 AppKit 실행 루프에 들어간다(돌아오지 않음)
+    func run() -> Never {
+        Agent.ensureConfDir()
+        guard takeLock() else { exit(1) }
+        // 소유 전 실패는 원인을 남기지 않는다(다른 상주 프로그램의 기록을 덮지 않게)
+        guard claimSocket(), listenSocket() else { shutdown(nil); exit(1) }
+        Agent.writeExit("running")
+        rmdir(Agent.startLock)
+        holdLock = false
+        watchEvents()
+        q.sync { schedule() }
+        let t = Thread { self.acceptLoop() }
+        t.start()
+        let app = NSApplication.shared
+        app.setActivationPolicy(.accessory)
+        app.run()
+        exit(0)
+    }
+
+    /// serve: 표준 입력 {mk:hex, idleSec, maxSec, nonce}
+    static func serve() -> Never {
+        var lim = rlimit(rlim_cur: 0, rlim_max: 0)
+        setrlimit(RLIMIT_CORE, &lim)
+        signal(SIGPIPE, SIG_IGN)
+        chdir("/")
+        var input = readStdin()
+        let line = input.split(separator: 10, maxSplits: 1, omittingEmptySubsequences: false).first ?? Data()
+        guard let o = try? JSONSerialization.jsonObject(with: Data(line)) as? [String: Any],
+              let h = o["mk"] as? String, h.count == 64,
+              h.allSatisfy({ "0123456789abcdef".contains($0) }),
+              let mk = Vault.fromHex(h), mk.count == 32 else { exit(2) }
+        let idle = (o["idleSec"] as? Int) ?? 0
+        let maxS = (o["maxSec"] as? Int) ?? 0
+        let nonce = (o["nonce"] as? String) ?? ""
+        var bytes = [UInt8](mk)
+        let s = AgentServer(mk: bytes, idleSec: idle, maxSec: maxS, nonce: nonce)
+        for i in bytes.indices { bytes[i] = 0 }
+        input.resetBytes(in: 0..<input.count)
+        s.run()
+    }
+}

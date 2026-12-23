@@ -1,7 +1,7 @@
 import Foundation
 import CryptoKit
 
-// ksagent 명령 분기. 뒤 작업이 open/seal/request/status/lock/unlock/serve/check/enable/settings 를 더한다.
+// ksagent 명령 분기. settings 는 뒤 작업(Task 6)이 더한다.
 
 func fail(_ msg: String, _ code: Int32) -> Never {
     FileHandle.standardError.write(Data((msg + "\n").utf8))
@@ -58,6 +58,22 @@ case "test-wrap":
 #endif
 case "check":
     print(Wrap.check(stdin: readStdin()))
+case "open":
+    Client.cmdOpen(Array(args.dropFirst()))
+case "seal":
+    Client.cmdSeal(Array(args.dropFirst()))
+case "request":
+    Client.cmdRequest(Array(args.dropFirst()))
+case "status":
+    Client.cmdStatus()
+case "lock":
+    Client.cmdLock()
+case "unlock":
+    Client.cmdUnlock()
+case "enable":
+    Client.cmdEnable()
+case "serve":
+    AgentServer.serve()
 default:
     fail("알 수 없는 명령: \(args.first ?? "")", 2)
 }

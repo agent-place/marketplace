@@ -1,0 +1,347 @@
+import Foundation
+import CryptoKit
+
+// 클라이언트 명령: open · seal · request · status · lock · unlock · enable.
+// 상주 프로그램이 없으면(소켓 없음 · 연결 거부 · 응답 없음) 잠긴 것으로 보고, --no-prompt 가 없으면 암묵 잠금 해제를 한다.
+//  1. KS_LOCK 을 읽는다  2. unlock.lock(flock)으로 직렬화한다(다른 클라이언트가 이미 열었으면 창을 띄우지 않음)
+//  3. Touch ID 로 마스터 키를 푼다  4. 설정 HMAC 을 확인한다  5. 상주 프로그램을 시작하고 요청을 이어 처리한다
+// 잠금 해제에 성공하면 zsh <scripts>/sync.sh --after-unlock 을 분리 실행한다(표준 입출력 /dev/null).
+
+enum ClientError: Error {
+    case locked
+    case failed(String, Int32)
+}
+
+enum Client {
+    static let startWait: TimeInterval = 15
+
+    static var lockedExit: Never { fail(Wrap.lockedMessage, 6) }
+
+    static func finish(_ e: Error) -> Never {
+        switch e {
+        case ClientError.locked: lockedExit
+        case ClientError.failed(let m, let c): fail(m, c)
+        default:
+            switch Wrap.mapError(e) {
+            case .denied: lockedExit
+            case .failed(let m): fail(L("오류: ", "Error: ") + m, 1)
+            }
+        }
+    }
+
+    // MARK: 소켓
+
+    /// 요청 JSON 한 줄을 보내고 응답 한 줄을 받는다. 상주 프로그램이 없거나 응답이 이상하면 nil
+    static func roundTrip(_ body: Data) -> Data? {
+        let fd = socket(AF_UNIX, SOCK_STREAM, 0)
+        guard fd >= 0 else { return nil }
+        defer { close(fd) }
+        _ = fcntl(fd, F_SETFD, FD_CLOEXEC)
+        IO.prepare(fd, timeout: 10)
+        guard (IO.withAddr(Agent.sockPath) { connect(fd, $0, $1) } ?? -1) == 0 else { return nil }
+        var d = body; d.append(10)
+        guard IO.writeAll(fd, d), let res = IO.readAll(fd, max: 256 * 1024 * 1024), res.last == 10 else { return nil }
+        return res.dropLast()
+    }
+
+    static func call(_ req: [String: Any]) -> [String: Any]? {
+        guard let d = roundTrip(IO.json(req)),
+              let o = try? JSONSerialization.jsonObject(with: d) as? [String: Any] else { return nil }
+        return o
+    }
+
+    /// 응답하는 상주 프로그램의 status(ok:true). 없으면 nil
+    static func ping() -> [String: Any]? {
+        guard let s = call(["op": "status"]), s["ok"] as? Bool == true else { return nil }
+        return s
+    }
+
+    // MARK: KS_LOCK
+
+    enum LockRead { case absent, found(LockFile), broken }
+
+    static func readLock() -> LockRead {
+        var args = ["find-generic-password", "-s", "keyring/KS_LOCK", "-w"]
+        if let kc = ProcessInfo.processInfo.environment["KS_KEYCHAIN"], !kc.isEmpty { args.append(kc) }
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/usr/bin/security")
+        p.arguments = args
+        let out = Pipe()
+        p.standardOutput = out
+        p.standardError = FileHandle.nullDevice
+        p.standardInput = FileHandle.nullDevice
+        do { try p.run() } catch { return .broken }
+        let d = out.fileHandleForReading.readDataToEndOfFile()
+        p.waitUntilExit()
+        if p.terminationStatus == 44 { return .absent } // errSecItemNotFound
+        guard p.terminationStatus == 0,
+              let s = String(data: d, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines),
+              let f = try? LockFile.decode(Data(s.utf8)) else { return .broken }
+        return .found(f)
+    }
+
+    // MARK: 상주 프로그램 시작
+
+    /// argv 를 새 세션(setsid)으로 분리 실행한다. stdin 에 줄 데이터를 넘기거나 /dev/null, stdout · stderr 는 /dev/null.
+    /// 열려 있는 다른 파일 기술자(unlock.lock 등)는 넘기지 않는다
+    @discardableResult
+    static func spawnDetached(_ argv: [String], stdin input: Data?) -> pid_t? {
+        var fds: [Int32] = [-1, -1]
+        if input != nil { guard pipe(&fds) == 0 else { return nil } }
+        var fa: posix_spawn_file_actions_t?
+        posix_spawn_file_actions_init(&fa)
+        defer { posix_spawn_file_actions_destroy(&fa) }
+        if input != nil {
+            posix_spawn_file_actions_adddup2(&fa, fds[0], 0)
+        } else {
+            posix_spawn_file_actions_addopen(&fa, 0, "/dev/null", O_RDONLY, 0)
+        }
+        posix_spawn_file_actions_addopen(&fa, 1, "/dev/null", O_WRONLY, 0)
+        posix_spawn_file_actions_addopen(&fa, 2, "/dev/null", O_WRONLY, 0)
+        var attr: posix_spawnattr_t?
+        posix_spawnattr_init(&attr)
+        defer { posix_spawnattr_destroy(&attr) }
+        var none = sigset_t(); sigemptyset(&none)
+        var all = sigset_t(); sigfillset(&all)
+        posix_spawnattr_setsigmask(&attr, &none)
+        posix_spawnattr_setsigdefault(&attr, &all)
+        posix_spawnattr_setflags(&attr, Int16(POSIX_SPAWN_SETSID | POSIX_SPAWN_CLOEXEC_DEFAULT | POSIX_SPAWN_SETSIGMASK | POSIX_SPAWN_SETSIGDEF))
+        let cargs: [UnsafeMutablePointer<CChar>?] = argv.map { strdup($0) } + [nil]
+        defer { cargs.forEach { free($0) } }
+        var pid: pid_t = 0
+        let rc = posix_spawn(&pid, argv[0], &fa, &attr, cargs, environ)
+        if input != nil { close(fds[0]) }
+        guard rc == 0 else { if input != nil { close(fds[1]) }; return nil }
+        if let d = input {
+            _ = IO.writeAll(fds[1], d)
+            close(fds[1])
+        }
+        return pid
+    }
+
+    /// 이미 응답하는 상주 프로그램이 있으면 lock 으로 끝낸 뒤 새로 띄우고, nonce 가 같은 응답을 15초까지 기다린다
+    static func start(mk: SymmetricKey, idleSec: Int, maxSec: Int) throws {
+        stopRunning()
+        Agent.ensureConfDir()
+        let nonce = Vault.hex(Data((0..<16).map { _ in UInt8.random(in: 0...255) }))
+        let hex = mk.withUnsafeBytes { Vault.hex(Data($0)) }
+        let line = Data("{\"mk\":\"\(hex)\",\"idleSec\":\(idleSec),\"maxSec\":\(maxSec),\"nonce\":\"\(nonce)\"}\n".utf8)
+        guard let pid = spawnDetached([Proc.selfPath(), "serve"], stdin: line) else {
+            throw ClientError.failed(L("잠금 상주 프로그램을 시작하지 못했습니다", "Could not start the lock agent"), 1)
+        }
+        let until = Date().addingTimeInterval(startWait)
+        var exited = false
+        while true {
+            if let s = ping(), s["nonce"] as? String == nonce { return }
+            if exited || Date() >= until { break }
+            var st: Int32 = 0
+            if waitpid(pid, &st, WNOHANG) == pid { exited = true; continue }
+            usleep(50_000)
+        }
+        throw ClientError.failed(L("잠금 상주 프로그램을 시작하지 못했습니다", "Could not start the lock agent"), 1)
+    }
+
+    /// 응답하는 상주 프로그램을 lock 으로 끝내고 프로세스가 사라질 때까지(최대 3초) 기다린다
+    static func stopRunning() {
+        guard let s = ping() else { return }
+        let pid = pid_t((s["pid"] as? Int) ?? 0)
+        _ = call(["op": "lock"])
+        let until = Date().addingTimeInterval(3)
+        while Date() < until && (Proc.alive(pid) || ping() != nil) { usleep(20_000) }
+    }
+
+    /// 잠금 해제 뒤 받기 · 남은 평문 봉인(sync.sh --after-unlock). 결과를 기다리지 않는다
+    static func afterUnlock() {
+        let scripts = ((Proc.selfPath() as NSString).deletingLastPathComponent as NSString).deletingLastPathComponent
+        let sync = scripts + "/sync.sh"
+        guard FileManager.default.fileExists(atPath: sync) else { return }
+        spawnDetached(["/bin/zsh", sync, "--after-unlock"], stdin: nil)
+    }
+
+    // MARK: 암묵 잠금 해제
+
+    /// 상주 프로그램이 응답하게 한다. 잠금 해제를 새로 했으면 true
+    @discardableResult
+    static func ensureOpen(prompt: Bool) throws -> Bool {
+        if ping() != nil { return false }
+        guard prompt else { throw ClientError.locked }
+        let lock: LockFile
+        switch readLock() {
+        case .absent: throw ClientError.failed(L("키링 잠금이 켜져 있지 않습니다", "The keyring lock is not enabled"), 1)
+        case .broken: throw ClientError.failed(L("잠금 설정(keyring/KS_LOCK)을 읽지 못했습니다", "Could not read the lock settings (keyring/KS_LOCK)"), 1)
+        case .found(let f): lock = f
+        }
+        Agent.ensureConfDir()
+        let lfd = Darwin.open(Wrap.confDir() + "/unlock.lock", O_RDWR | O_CREAT | O_CLOEXEC, 0o600)
+        guard lfd >= 0 else { throw ClientError.failed(L("unlock.lock 을 열지 못했습니다", "Could not open unlock.lock"), 1) }
+        defer { close(lfd) } // 닫으면 flock 도 풀린다
+        while flock(lfd, LOCK_EX) != 0 && errno == EINTR {}
+        // 기다리는 동안 다른 클라이언트가 열었으면 창을 띄우지 않는다
+        if ping() != nil { return false }
+        let mk = try Wrap.unwrap(lock: lock)
+        guard lock.macValid(mk: mk) else {
+            throw ClientError.failed(L("잠금 설정이 변조됨", "The lock settings were tampered with"), 1)
+        }
+        try start(mk: mk, idleSec: lock.settings.idleSec, maxSec: lock.settings.maxSec)
+        afterUnlock()
+        return true
+    }
+
+    /// 요청을 보낸다. 상주 프로그램이 없으면 암묵 잠금 해제 뒤 한 번 더 보낸다
+    static func send(_ req: [String: Any], prompt: Bool) throws -> Data {
+        let body = IO.json(req)
+        if let d = roundTrip(body) { return d }
+        try ensureOpen(prompt: prompt)
+        if let d = roundTrip(body) { return d }
+        throw ClientError.locked
+    }
+
+    static func parse(_ d: Data) throws -> [String: Any] {
+        guard let o = try? JSONSerialization.jsonObject(with: d) as? [String: Any], o["ok"] as? Bool == true else {
+            throw ClientError.failed(L("상주 프로그램이 요청을 거부했습니다", "The lock agent rejected the request"), 1)
+        }
+        return o
+    }
+
+    // MARK: 명령
+
+    /// NAME USER SITE [--no-prompt]
+    static func itemArgs(_ a: [String], _ cmd: String) -> (String, String, String, Bool) {
+        let prompt = !a.contains("--no-prompt")
+        let pos = a.filter { $0 != "--no-prompt" }
+        guard pos.count == 3 else { fail(L("사용법: ksagent \(cmd) NAME USER SITE [--no-prompt]", "Usage: ksagent \(cmd) NAME USER SITE [--no-prompt]"), 2) }
+        return (pos[0], pos[1], pos[2], prompt)
+    }
+
+    static func refuseTTY() {
+        if isatty(STDOUT_FILENO) != 0 {
+            fail(L("평문을 터미널에 쓰지 않습니다. 표준 출력을 파이프나 파일로 돌리십시오.",
+                   "Refusing to write plaintext to a terminal. Redirect standard output to a pipe or file."), 2)
+        }
+    }
+
+    static func out(_ s: String) -> Never {
+        FileHandle.standardOutput.write(Data(s.utf8))
+        exit(0)
+    }
+
+    static func cmdOpen(_ a: [String]) -> Never {
+        let (name, user, site, prompt) = itemArgs(a, "open")
+        refuseTTY()
+        guard var v = String(data: readStdin(), encoding: .utf8) else { fail(L("입력이 UTF-8 이 아닙니다", "Input is not UTF-8"), 1) }
+        while v.hasSuffix("\n") || v.hasSuffix("\r") { v.removeLast() }
+        if !Vault.isSealed(v) { out(v) }
+        do {
+            let o = try parse(send(["op": "open", "items": [["name": name, "user": user, "site": site, "value": v]]], prompt: prompt))
+            if let t = o["tampered"] as? [String], t.contains(name) {
+                fail(L("항목이 변조됨: keyring/\(name) (사용자 · 사이트가 바뀜)", "Item tampered: keyring/\(name) (user or site changed)"), 3)
+            }
+            guard let p = (o["values"] as? [Any])?.first as? String else { throw ClientError.failed("bad response", 1) }
+            out(p)
+        } catch { finish(error) }
+    }
+
+    static func cmdSeal(_ a: [String]) -> Never {
+        let (name, user, site, prompt) = itemArgs(a, "seal")
+        guard let pw = String(data: readStdin(), encoding: .utf8) else { fail(L("입력이 UTF-8 이 아닙니다", "Input is not UTF-8"), 1) }
+        do {
+            let o = try parse(send(["op": "seal", "items": [["name": name, "user": user, "site": site, "pw": pw]]], prompt: prompt))
+            guard let s = (o["values"] as? [Any])?.first as? String else { throw ClientError.failed("bad response", 1) }
+            out(s)
+        } catch { finish(error) }
+    }
+
+    /// 표준 입력 {op:"open"|"seal", items:[...]} -> 표준 출력 {ok:true, values:[...], tampered?:[...]}
+    static func cmdRequest(_ a: [String]) -> Never {
+        let prompt = !a.contains("--no-prompt")
+        refuseTTY()
+        guard let o = try? JSONSerialization.jsonObject(with: readStdin()) as? [String: Any],
+              let op = o["op"] as? String, op == "open" || op == "seal",
+              let items = o["items"] as? [[String: Any]] else {
+            fail(L("요청 형식 오류", "Malformed request"), 1)
+        }
+        // 봉인된 값이 없는 열기는 상주 프로그램 없이 그대로 돌려준다(평문 · ks1: 섞임)
+        if op == "open" && !items.contains(where: { ($0["value"] as? String).map(Vault.isSealed) ?? false }) {
+            let values = items.map { $0["value"] ?? NSNull() }
+            var d = IO.json(["ok": true, "values": values]); d.append(10)
+            FileHandle.standardOutput.write(d)
+            exit(0)
+        }
+        do {
+            var d = try send(["op": op, "items": items], prompt: prompt)
+            _ = try parse(d)
+            d.append(10)
+            FileHandle.standardOutput.write(d)
+            exit(0)
+        } catch { finish(error) }
+    }
+
+    /// 창을 띄우지 않는다. 항상 0
+    static func cmdStatus() -> Never {
+        var res: [String: Any] = ["state": "off", "unlockedAt": NSNull(), "lastUsed": NSNull(), "idleSec": NSNull(),
+                                  "maxSec": NSNull(), "expiresAt": NSNull(), "recent": [Any](), "last": NSNull()]
+        if let s = ping() {
+            res["state"] = "open"
+            for k in ["unlockedAt", "lastUsed", "idleSec", "maxSec", "expiresAt", "recent"] { res[k] = s[k] ?? NSNull() }
+        } else {
+            switch readLock() {
+            case .absent: break
+            case .found(let f):
+                res["state"] = "locked"
+                res["idleSec"] = f.settings.idleSec
+                res["maxSec"] = min(f.settings.maxSec > 0 ? f.settings.maxSec : Vault.maxSec, Vault.maxSec)
+            case .broken:
+                res["state"] = "locked"
+            }
+            if res["state"] as? String == "locked", let e = Agent.lastExit() {
+                res["last"] = ["reason": e.reason, "at": e.at]
+            }
+        }
+        var d = IO.json(res); d.append(10)
+        FileHandle.standardOutput.write(d)
+        exit(0)
+    }
+
+    static func cmdLock() -> Never {
+        stopRunning()
+        exit(0)
+    }
+
+    static func cmdUnlock() -> Never {
+        do { try ensureOpen(prompt: true); exit(0) } catch { finish(error) }
+    }
+
+    /// 표준 입력 {idleSec, maxSec[, kind]} -> 새 KS_LOCK JSON. 키체인에는 쓰지 않는다(bw.js 가 쓴다)
+    static func cmdEnable() -> Never {
+        guard let o = try? JSONSerialization.jsonObject(with: readStdin()) as? [String: Any],
+              let idle = o["idleSec"] as? Int, let maxS = o["maxSec"] as? Int,
+              idle >= 0, maxS >= 0, maxS <= Vault.maxSec else {
+            fail(L("입력 형식 오류: {idleSec, maxSec}(0 이상, maxSec 는 2592000 이하)",
+                   "Malformed input: {idleSec, maxSec} (0 or more, maxSec at most 2592000)"), 1)
+        }
+        let kind = (o["kind"] as? String) ?? "se"
+        do {
+            let mk = Vault.newMasterKey()
+            var lock: LockFile
+            switch kind {
+            case "se":
+                let (se, pub) = try SEWrap.create()
+                lock = LockFile(v: 1, kind: "se", se: se.base64EncodedString(), pub: pub.base64EncodedString(),
+                                wrap: try SEWrap.wrap(mk: mk, pub: pub), settings: .init(idleSec: idle, maxSec: maxS), mac: "")
+            #if KS_TEST
+            case "test":
+                lock = LockFile(v: 1, kind: "test", se: nil, pub: nil, wrap: try TestWrap().wrap(mk: mk),
+                                settings: .init(idleSec: idle, maxSec: maxS), mac: "")
+            #endif
+            default:
+                fail(L("지원하지 않는 잠금 종류: \(kind)", "Unsupported lock kind: \(kind)"), 1)
+            }
+            lock.mac = Vault.settingsMac(mk: mk, idleSec: idle, maxSec: maxS, kind: lock.kind)
+            let data = try lock.encode()
+            try start(mk: mk, idleSec: idle, maxSec: maxS)
+            var d = data; d.append(10)
+            FileHandle.standardOutput.write(d)
+            exit(0)
+        } catch { finish(error) }
+    }
+}
