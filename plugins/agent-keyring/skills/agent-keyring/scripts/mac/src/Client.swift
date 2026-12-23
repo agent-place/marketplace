@@ -348,4 +348,33 @@ enum Client {
             exit(0)
         } catch { finish(error) }
     }
+
+    /// 표준 입력 {lock:<KS_LOCK>, idleSec, maxSec} -> 새 KS_LOCK JSON(같은 감싸기, 새 설정과 HMAC).
+    /// Touch ID 로 마스터 키를 풀어 예전 HMAC 을 확인하고, 새 설정으로 상주 프로그램을 다시 시작한 뒤에 출력한다(키체인에는 쓰지 않음).
+    /// 받지 못하면 6, 입력 · 설정 변조는 1
+    static func cmdSettings() -> Never {
+        guard let o = try? JSONSerialization.jsonObject(with: readStdin()) as? [String: Any],
+              let lockObj = o["lock"] as? [String: Any],
+              let ld = try? JSONSerialization.data(withJSONObject: lockObj),
+              let old = try? LockFile.decode(ld),
+              let idle = o["idleSec"] as? Int, let maxS = o["maxSec"] as? Int,
+              idle >= 0, maxS >= 0, maxS <= Vault.maxSec else {
+            fail(L("입력 형식 오류: {lock, idleSec, maxSec}(0 이상, maxSec 는 2592000 이하)",
+                   "Malformed input: {lock, idleSec, maxSec} (0 or more, maxSec at most 2592000)"), 1)
+        }
+        do {
+            let mk = try Wrap.unwrap(lock: old)
+            guard old.macValid(mk: mk) else {
+                throw ClientError.failed(L("잠금 설정이 변조됨", "The lock settings were tampered with"), 1)
+            }
+            var next = old
+            next.settings = .init(idleSec: idle, maxSec: maxS)
+            next.mac = Vault.settingsMac(mk: mk, idleSec: idle, maxSec: maxS, kind: next.kind)
+            let data = try next.encode()
+            try start(mk: mk, idleSec: idle, maxSec: maxS)
+            var d = data; d.append(10)
+            FileHandle.standardOutput.write(d)
+            exit(0)
+        } catch { finish(error) }
+    }
 }

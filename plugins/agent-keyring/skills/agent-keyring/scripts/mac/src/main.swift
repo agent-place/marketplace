@@ -1,7 +1,7 @@
 import Foundation
 import CryptoKit
 
-// ksagent 명령 분기. settings 는 뒤 작업(Task 6)이 더한다.
+// ksagent 명령 분기.
 
 func fail(_ msg: String, _ code: Int32) -> Never {
     FileHandle.standardError.write(Data((msg + "\n").utf8))
@@ -79,6 +79,8 @@ case "unlock":
     Client.cmdUnlock()
 case "enable":
     Client.cmdEnable()
+case "settings":
+    Client.cmdSettings()
 case "serve":
     AgentServer.serve()
 default:

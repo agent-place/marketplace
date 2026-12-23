@@ -3,6 +3,8 @@
 # 동기화 폴더가 연결돼 있으면 폴더 받기 -> Bitwarden(연결돼 있으면) -> 폴더 쓰기 순서다. 2.x 의 age · git 동기화와 PC 승인은 3.0.0 부터 없다
 # 사용: sync.sh                    동기화. 결과를 화면과 설정 폴더의 last-sync.log 에 남기고 끝에 "== 결과: 종료 코드 N · <UTC 시각> ==" 줄을 붙인다
 #       sync.sh --notice           목록(kc.js list)이 부른다. 마지막 동기화가 실패했으면 [agent-keyring 알림] 줄을 낸다. 동기화는 시작하지 않는다
+#       sync.sh --after-unlock     잠금 해제 직후 ksagent 가 분리 실행한다. 남은 평문 항목을 봉인하고(bw.js lock-reseal), Bitwarden 이나 동기화 폴더가 연결돼 있으면
+#                                  주기와 관계없이 받기(동기화)를 한 번 한다. 출력은 설정 폴더의 pull.out 에만 남기고, Touch ID 창은 띄우지 않는다(KS_NO_PROMPT=1)
 #       sync.sh --pull list|miss   자동 동기화. 목록(list) · 찾는 항목이 없을 때(miss) 부른다. Bitwarden 이나 동기화 폴더가 연결돼 있고 자동 동기화를 끄지 않았을 때,
 #                                  동기화 폴더에 다른 기기 파일이 새로 들어왔으면(bw.js folder-status --fresh) 바로, Bitwarden 이 연결돼 있으면 마지막 동기화(또는 시작)가
 #                                  list 는 KS_PULL_EVERY 분(기본 1440, 하루), miss 는 KS_PULL_MISS 분(기본 60)보다 오래됐으면 받고 KS_PULL_WAIT 초(기본 15)까지 기다린다.
@@ -37,6 +39,24 @@ if [[ ${1:-} == --notice ]]; then
     grep -qE '"server"[[:space:]]*:' "$conf_dir/config.json" 2> /dev/null || what='폴더와'
     print -r -- "[agent-keyring 알림] $what 동기화하지 못했습니다 ($when): ${reason#실패: }"
   fi
+  exit 0
+fi
+
+# --after-unlock: 잠금 해제 뒤 재봉인과 받기 한 번. 출력은 pull.out 에만 남긴다(부른 쪽은 기다리지 않음)
+if [[ ${1:-} == --after-unlock ]]; then
+  mkdir -p "$conf_dir"
+  out=$conf_dir/pull.out
+  export KS_NO_PROMPT=1
+  {
+    osascript -l JavaScript "$dir/bw.js" lock-reseal
+    rc=$?
+    # 잠겨 있으면(6) 받지 않는다. 연결 · 자동 동기화 설정은 --pull 과 같이 본다(주기 확인만 하지 않음)
+    if (( rc != 6 )) && ! grep -qE '"autoSync"[[:space:]]*:[[:space:]]*false' "$conf_dir/config.json" 2> /dev/null \
+       && grep -qE '"(server|path)"[[:space:]]*:' "$conf_dir/config.json" 2> /dev/null; then
+      print '== 잠금 해제 뒤 받기 =='
+      zsh "${0:A}"
+    fi
+  } < /dev/null > "$out" 2>&1
   exit 0
 fi
 

@@ -21,6 +21,10 @@
 // 키링 잠금(Touch ID): 키체인에 keyring/KS_LOCK 이 있으면 KS_LOCK 을 뺀 값은 ks1: 로 봉인돼 있다. mac/ksagent 로 열고 봉인한다(값은 표준 입력 · 출력으로만).
 //   KS_LOCK 이 없으면 ksagent 를 실행하지 않고 ks1: 로 시작하는 값도 그대로 쓴다. ks1: 값은 Bitwarden 과 폴더 파일로 보내지 않는다(assertPlain).
 //   KS_NO_PROMPT=1 이면 잠겨 있을 때 Touch ID 창 없이 종료 코드 6(자동 받기 · 자동 동기화가 시작한 동기화)
+//   osascript -l JavaScript bw.js lock-enable    표준 입력 JSON {idleSec, maxSec}. ksagent enable -> KS_LOCK 저장 -> 평문 항목 전부 봉인(키체인 한 번에, 셋업 창 잠금 탭이 부름)
+//   osascript -l JavaScript bw.js lock-disable   모두 열어 평문으로 쓴 뒤 KS_LOCK 삭제(잠겨 있으면 Touch ID)
+//   osascript -l JavaScript bw.js lock-settings  표준 입력 JSON {idleSec, maxSec}. ksagent settings(Touch ID)가 새 설정으로 상주 프로그램을 시작한 뒤에 KS_LOCK 저장
+//   osascript -l JavaScript bw.js lock-reseal    남은 평문 항목 봉인(sync.sh --after-unlock). osascript -l JavaScript bw.js lock-status: 상태 줄(lock.sh status)
 // 종료 코드: 0 성공, 1 실패, 2 네트워크(오프라인), 4 Bitwarden 잠금 해제 필요, 5 마스터 암호 틀림, 6 키링 잠금 해제(Touch ID)를 받지 못함
 // 시험용 환경 변수: KS_CONF_DIR(설정 폴더), KS_KEYCHAIN(키체인 파일), KS_BW_CACERT(자체 서명 서버의 인증서),
 //   KS_SETUP_TAB(셋업 창의 처음 탭 bitwarden | folder), KS_SETUP_SCRIPT(셋업 창을 띄우지 않고 단계 JSON 실행, setupScriptStep),
@@ -609,10 +613,11 @@ function kcExists(name) {
  * @param {string} name
  * @param {string} user
  * @param {string} value
+ * @param {string} [storedValue] 저장 형태로 이미 만든 값(봉인 값 또는 풀어 쓸 평문). 있으면 잠금 상태와 관계없이 그대로 쓴다(lock-enable · lock-disable)
  */
-function kcWrite(name, user, value) {
-  const seal = name !== LOCK_ITEM && lockOn();
-  const stored = seal ? sealOne(name, user, '', value) : value;
+function kcWrite(name, user, value, storedValue) {
+  const seal = storedValue !== undefined ? isSealed(storedValue) : name !== LOCK_ITEM && lockOn();
+  const stored = storedValue !== undefined ? storedValue : seal ? sealOne(name, user, '', value) : value;
   // 봉인 값은 사이트(빈 값)에 묶이므로 -G 로 사이트를 비운다
   const line = `add-generic-password -U -a ${secQ(user)} -s ${secQ(PREFIX + name)} -l ${secQ(PREFIX + name)}${seal ? ' -G ""' : ''} -X "${hex(utf8(stored))}"${KEYCHAIN ? ' ' + secQ(KEYCHAIN) : ''}\n`;
   if (seal && len(utf8(line)) > KC_LINE_MAX) {
@@ -1675,6 +1680,11 @@ function localItems() {
       if (r.tampered.length) {
         throw tamperError(r.tampered[0]);
       }
+      // 문자열이 아닌 값(응답 이상)도 변조로 본다(openOne 과 같음)
+      const bad = names.find((n, i) => typeof r.values[i] !== 'string');
+      if (bad) {
+        throw tamperError(bad);
+      }
       names.forEach((n, i) => {
         items[n].pw = r.values[i];
       });
@@ -1698,16 +1708,17 @@ function kcDeleteParts(svc) {
 /**
  * 키체인 keyring/NAME 에 쓴다(2.x writeLocal 과 같음). 값은 security -i 의 표준 입력(-X hex)으로 넘기고, 긴 값은 조각으로 나눈다.
  * 예전 계정 · 예전 접두어 항목은 지운다. 다시 읽어 같아야 성공. 키링 잠금을 쓰면 값을 봉인해 쓴다(받지 못하면 KsError 6)
+ * storedValue 가 있으면 저장 형태로 이미 만든 값이라 그대로 쓴다(lock-enable · lock-disable)
  * @return {boolean}
  */
-function writeLocal(name, item, previous) {
+function writeLocal(name, item, previous, storedValue) {
   if ([item.user, item.site, item.memo].some((v) => /[\r\n]/.test(v || ''))) {
     return false;
   }
   const svc = PREFIX + name;
   const kc = KEYCHAIN ? ` ${secQ(KEYCHAIN)}` : '';
   // 잠금을 쓰면 봉인해 쓴다(사용자 · 사이트에 묶임)
-  const stored = lockOn() ? sealOne(name, item.user, item.site, item.pw) : (item.pw || '');
+  const stored = storedValue !== undefined ? storedValue : lockOn() ? sealOne(name, item.user, item.site, item.pw) : (item.pw || '');
   const h = hex(utf8(stored));
   // 빈 웹사이트 · 메모도 넘긴다. 빼면 add -U 가 이미 있는 항목의 예전 값을 그대로 둔다(Bitwarden 에서 지운 칸이 키체인에 남음)
   const first = `add-generic-password -U -a ${secQ(item.user || '')} -s ${secQ(svc)} -l ${secQ(svc)} -G ${secQ(item.site || '')} -j ${secQ(item.memo || '')}`;
@@ -1743,6 +1754,363 @@ function deleteLocal(name) {
     }
   });
   kcDeleteParts(PREFIX + name);
+}
+
+// ── 키링 잠금 켜기 · 끄기 · 설정 · 재봉인 · 상태(bw.js lock-*) ──
+// 리눅스 lockstore.js 의 순서와 같다. 표준 출력 · 오류 줄은 한글 그대로(위 규칙)
+
+const LOCK_MAX_SEC = 2592000;
+
+/** 초 -> "1일 4시간 30분"(0 인 부분은 뺌). 0 초는 '사용 안 함' */
+function durText(sec) {
+  let n = Math.floor(Number(sec) || 0);
+  if (n <= 0) {
+    return '사용 안 함';
+  }
+  const parts = [];
+  [['일', 86400], ['시간', 3600], ['분', 60]].forEach(([u, v]) => {
+    if (n >= v) {
+      parts.push(`${Math.floor(n / v)}${u}`);
+      n %= v;
+    }
+  });
+  return parts.length ? parts.join(' ') : '1분 미만';
+}
+
+/** 설정 요약 "마지막 사용 후 <기간>, 최대 <기간>" */
+const lockSettingsText = (idleSec, maxSec) => `마지막 사용 후 ${durText(idleSec)}, 최대 ${durText(maxSec)}`;
+
+/** 표준 입력 JSON {idleSec, maxSec[, kind]} 확인. maxSec 0(비움)은 30일 */
+function lockInput() {
+  let o = null;
+  try {
+    o = JSON.parse(stdin());
+  } catch (e) {
+    o = null;
+  }
+  const sec = (v, label) => {
+    if (typeof v !== 'number' || !Number.isInteger(v) || v < 0 || v > LOCK_MAX_SEC) {
+      throw new KsError(`${label}은(는) 0~${LOCK_MAX_SEC} 초의 정수여야 합니다`, 1);
+    }
+    return v;
+  };
+  if (!o || typeof o !== 'object') {
+    throw new KsError('입력 형식 오류: {idleSec, maxSec}', 1);
+  }
+  const idleSec = sec(o.idleSec, '마지막 사용 후 시간');
+  const maxSec = sec(o.maxSec, '최대 시간') || LOCK_MAX_SEC;
+  // kind 는 시험 빌드의 감싸기 종류를 고르는 전달용. 배포 ksagent 는 test 를 거부한다
+  return o.kind === undefined ? { idleSec, maxSec } : { idleSec, maxSec, kind: o.kind };
+}
+
+/** 설정 폴더의 sync.lock(sync.sh 와 같은 폴더 잠금)을 잡고 fn 을 실행한다. waitSec 초 안에 잡지 못하면 null */
+function withSyncLock(waitSec, fn) {
+  const fm = $.NSFileManager.defaultManager;
+  fm.createDirectoryAtPathWithIntermediateDirectoriesAttributesError(CONF_DIR, true, $({ NSFilePosixPermissions: 0o700 }), null);
+  const dir = `${CONF_DIR}/sync.lock`;
+  let got = false;
+  for (let i = 0; i <= waitSec * 5 && !got; i++) {
+    got = fm.createDirectoryAtPathWithIntermediateDirectoriesAttributesError(dir, false, $(), null);
+    if (!got && i < waitSec * 5) {
+      $.NSThread.sleepForTimeInterval(0.2);
+    }
+  }
+  if (!got) {
+    return null;
+  }
+  try {
+    return { value: fn() };
+  } finally {
+    fm.removeItemAtPathError(dir, null);
+  }
+}
+
+const syncBusy = () => new KsError(`다른 동기화가 진행 중입니다 (${CONF_DIR}/sync.lock). 끝난 뒤 다시 실행하십시오.`, 1);
+
+/** 키체인의 KS_ 비밀 항목 이름(KS_BW_API · KS_FOLDER_KEY 등, KS_LOCK 제외). dump-keychain 은 값을 읽지 않는다 */
+function kcKsNames() {
+  const r = exec(sec(['dump-keychain']));
+  if (r.code !== 0) {
+    throw new KsError(`키체인 항목 목록을 읽지 못했습니다 (security dump-keychain 종료 코드 ${r.code})`, 1);
+  }
+  const names = [];
+  r.out.split(/\n(?=keychain: )/).forEach((block) => {
+    const m = /^keyring\/(KS_[A-Z0-9_]+)$/.exec(kcAttr(block, 'svce'));
+    if (m && m[1] !== LOCK_ITEM && names.indexOf(m[1]) < 0) {
+      names.push(m[1]);
+    }
+  });
+  return names.sort();
+}
+
+/**
+ * 잠금이 다루는 키체인 항목 전부(일반 항목 + KS_ 비밀, KS_LOCK 제외). pw 는 키체인에 있는 그대로(봉인돼 있으면 ks1:)
+ * @return {{list: Array<{name: string, ks: boolean, user: string, site: string, memo: string, svc: string, mtime: string, row: ?Object, pw: string}>, unreadable: string[]}}
+ */
+function lockTargets() {
+  const rows = kcRows();
+  const list = [];
+  const unreadable = [];
+  Object.keys(rows).sort().forEach((n) => {
+    const pw = kcPassword(rows[n].svc);
+    if (pw === null) {
+      unreadable.push(n);
+    } else {
+      list.push({ name: n, ks: false, user: rows[n].user, site: rows[n].site, memo: rows[n].memo, svc: rows[n].svc, mtime: rows[n].mtime, row: rows[n], pw });
+    }
+  });
+  kcKsNames().forEach((n) => {
+    const it = kcReadRaw(n);
+    if (it) {
+      list.push({ name: n, ks: true, user: it.acct, site: it.site, memo: '', svc: PREFIX + n, mtime: '', row: null, pw: it.pw });
+    } else {
+      unreadable.push(n);
+    }
+  });
+  return { list, unreadable };
+}
+
+/** 항목 목록을 request 100개씩으로 봉인해 저장한다. 사용자 · 사이트 · 메모는 그대로. 쓰지 못한 이름을 돌려준다 */
+function sealTargets(list) {
+  const failed = [];
+  for (let i = 0; i < list.length; i += 100) {
+    const batch = list.slice(i, i + 100);
+    const res = agentRequest('seal', batch.map((t) => ({ name: t.name, user: t.user || '', site: t.ks ? '' : t.site || '', pw: t.pw })));
+    batch.forEach((t, k) => {
+      const v = res.values[k];
+      if (!isSealed(v)) {
+        failed.push(t.name);
+      } else if (t.ks) {
+        kcWrite(t.name, t.user, t.pw, v);
+      } else if (!writeLocal(t.name, { user: t.user, site: t.site, memo: t.memo, pw: t.pw }, t.row, v)) {
+        failed.push(t.name);
+      }
+    });
+  }
+  return failed;
+}
+
+/** 다시 쓴 항목의 키체인 mdat 가 바뀌므로, 기록부(orig.json)의 마지막 동기화 mdat 를 새 값으로 맞춘다(동기화가 로컬 수정으로 보지 않게) */
+function ledgerFollow(list) {
+  const before = {};
+  list.forEach((t) => {
+    if (!t.ks && t.mtime) {
+      before[t.name] = t.mtime;
+    }
+  });
+  const book = readLedger();
+  let rows = null;
+  try {
+    rows = kcRows();
+  } catch (e) {
+    return;
+  }
+  let changed = false;
+  Object.keys(before).forEach((n) => {
+    if (book[n] && book[n].mtime === before[n] && rows[n] && rows[n].mtime && rows[n].mtime !== before[n]) {
+      book[n].mtime = rows[n].mtime;
+      changed = true;
+    }
+  });
+  if (changed) {
+    writeLedger(book);
+  }
+}
+
+/** 봉인되지 않은 항목을 봉인한다(force 면 ks1: 로 시작하는 평문도 — 켜기 직전에는 모든 값이 평문). 잠금을 쓰고 열려 있어야 한다 */
+function sealPlainItems(force) {
+  const t = lockTargets();
+  // 평문이 우연히 ks1: 로 시작하는 항목을 먼저 봉인한다(도중에 멈춰도 남는 것은 보통 값)
+  const todo = t.list.filter((x) => force || !isSealed(x.pw)).sort((a, b) => Number(isSealed(b.pw)) - Number(isSealed(a.pw)));
+  const failed = todo.length ? sealTargets(todo) : [];
+  if (todo.length) {
+    ledgerFollow(todo);
+  }
+  return { count: todo.length - failed.length, failed, unreadable: t.unreadable };
+}
+
+function lockProblemLines(r) {
+  const lines = [];
+  if (r.failed.length) {
+    lines.push(`실패: 암호화하지 못한 항목: ${r.failed.join(', ')}`);
+  }
+  if (r.unreadable.length) {
+    lines.push(`실패: 값을 읽지 못해 암호화하지 못한 항목: ${r.unreadable.join(', ')}`);
+  }
+  return lines;
+}
+
+/** lock-enable: ksagent enable -> KS_LOCK 저장(실패하면 lock 후 중단) -> 평문 항목 전부 봉인 */
+function lockEnable() {
+  const input = lockInput();
+  if (kcExists(LOCK_ITEM)) {
+    throw new KsError('이미 잠금을 쓰고 있습니다', 1);
+  }
+  const res = withSyncLock(60, () => {
+    const lockJson = agent(['enable'], JSON.stringify(input), true).trim();
+    try {
+      kcWrite(LOCK_ITEM, '', lockJson);
+    } catch (e) {
+      try {
+        agent(['lock'], undefined, true);
+      } catch (e2) {
+        // 상주 프로그램을 끝내지 못해도 원래 오류를 낸다
+      }
+      throw e;
+    }
+    LOCK_ON = true;
+    return sealPlainItems(true);
+  });
+  if (!res) {
+    throw syncBusy();
+  }
+  const line = `잠금을 켰습니다: 항목 ${res.value.count}개 암호화, ${lockSettingsText(input.idleSec, input.maxSec)}`;
+  const problems = lockProblemLines(res.value);
+  if (problems.length) {
+    throw new KsError([line].concat(problems, ['잠금은 켜졌습니다. 잠금 해제 때 남은 항목을 다시 암호화합니다']).join('\n'), 1);
+  }
+  return line;
+}
+
+/** lock-disable: 모두 연다(잠겨 있으면 Touch ID) -> 모두 연 뒤에 평문으로 쓴다 -> KS_LOCK 삭제(실패하면 오류) -> ksagent lock */
+function lockDisable() {
+  if (!kcExists(LOCK_ITEM)) {
+    throw new KsError('잠금을 쓰지 않습니다', 1);
+  }
+  LOCK_ON = true;
+  ensureUnlocked();
+  const res = withSyncLock(60, () => {
+    const t = lockTargets();
+    if (t.unreadable.length) {
+      throw new KsError(`값을 읽지 못한 항목이 있어 잠금을 끌 수 없습니다: ${t.unreadable.join(', ')} (키체인 접근 확인 뒤 다시 실행하십시오)`, 1);
+    }
+    const sealed = t.list.filter((x) => isSealed(x.pw));
+    // 모두 푼 뒤에 쓴다(변조된 항목이 있으면 아무것도 바꾸지 않음)
+    const r = openMany(sealed.map((x) => ({ name: x.name, user: x.user, site: x.site, value: x.pw })));
+    if (r.tampered.length) {
+      throw tamperError(r.tampered[0]);
+    }
+    const bad = sealed.find((x, i) => typeof r.values[i] !== 'string');
+    if (bad) {
+      throw tamperError(bad.name);
+    }
+    const failed = [];
+    sealed.forEach((x, i) => {
+      if (x.ks) {
+        kcWrite(x.name, x.user, r.values[i], r.values[i]);
+      } else if (!writeLocal(x.name, { user: x.user, site: x.site, memo: x.memo, pw: r.values[i] }, x.row, r.values[i])) {
+        failed.push(x.name);
+      }
+    });
+    if (failed.length) {
+      throw new KsError(`평문으로 쓰지 못한 항목이 있어 잠금을 끄지 않습니다: ${failed.join(', ')} (잠금은 그대로 켜져 있음)`, 1);
+    }
+    ledgerFollow(sealed);
+    while (exec(sec(['delete-generic-password', '-s', PREFIX + LOCK_ITEM])).code === 0) {
+      // 같은 이름이 여러 개여도 모두 지움
+    }
+    if (kcExists(LOCK_ITEM)) {
+      throw new KsError(`잠금 설정을 지우지 못했습니다: ${PREFIX}${LOCK_ITEM} (값은 평문으로 저장됨, 다시 실행하십시오)`, 1);
+    }
+    LOCK_ON = false;
+    return sealed.length;
+  });
+  if (!res) {
+    throw syncBusy();
+  }
+  agent(['lock'], undefined, true);
+  return `잠금을 껐습니다: 항목 ${res.value}개 평문으로 되돌림`;
+}
+
+/** lock-settings: ksagent settings(Touch ID, 새 설정으로 상주 프로그램 시작) 뒤에 KS_LOCK 저장(리눅스 R12). 시작에 실패하면 예전 KS_LOCK 그대로 */
+function lockSettings() {
+  const input = lockInput();
+  if (!kcExists(LOCK_ITEM)) {
+    throw new KsError('잠금을 쓰지 않습니다', 1);
+  }
+  LOCK_ON = true;
+  const cur = kcReadRaw(LOCK_ITEM);
+  let lock = null;
+  try {
+    lock = JSON.parse(cur.pw);
+  } catch (e) {
+    lock = null;
+  }
+  if (!lock || typeof lock !== 'object') {
+    throw new KsError('잠금 설정(keyring/KS_LOCK)을 읽지 못했습니다', 1);
+  }
+  const body = { lock, idleSec: input.idleSec, maxSec: input.maxSec };
+  const next = agent(['settings'], JSON.stringify(body), true).trim();
+  kcWrite(LOCK_ITEM, cur.user, next);
+  const res = withSyncLock(60, () => sealPlainItems(false));
+  const line = `잠금 설정을 바꿨습니다: ${lockSettingsText(input.idleSec, input.maxSec)}`;
+  const problems = res ? lockProblemLines(res.value) : [];
+  if (problems.length) {
+    throw new KsError([line].concat(problems).join('\n'), 1);
+  }
+  return line;
+}
+
+/** lock-reseal: 남은 평문 항목을 봉인한다. 잠금을 쓰지 않으면 아무것도 하지 않는다. 잠겨 있으면 KsError 6(KS_NO_PROMPT=1 이면 창 없음) */
+function lockReseal() {
+  if (!lockOn()) {
+    return '';
+  }
+  const res = withSyncLock(60, () => sealPlainItems(false));
+  if (!res) {
+    return '동기화가 진행 중이라 남은 평문 항목 암호화를 건너뜀';
+  }
+  const problems = lockProblemLines(res.value);
+  if (problems.length) {
+    throw new KsError(problems.join('\n'), 1);
+  }
+  return res.value.count ? `남은 평문 항목 ${res.value.count}개를 암호화했습니다` : '';
+}
+
+const LOCK_REASON = {
+  idle: '미사용 시간 초과',
+  max: '최대 시간 도달',
+  lock: '지금 잠그기',
+  sleep: '잠자기',
+  screen: '화면 잠금',
+  switch: '사용자 전환',
+  signal: '종료 신호',
+  running: '강제 종료됨',
+};
+
+/** lock-status: 상태 줄들(비밀 값 없음) */
+function lockStatus() {
+  const r = exec([agentPath(), 'status']);
+  let st = null;
+  try {
+    st = JSON.parse(r.out);
+  } catch (e) {
+    st = null;
+  }
+  if (r.code !== 0 || !st) {
+    throw new KsError(`키링 잠금 상태를 읽지 못했습니다 (ksagent 종료 코드 ${r.code})`, 1);
+  }
+  const lines = [];
+  if (st.state === 'off') {
+    return '잠금: 사용 안 함';
+  }
+  if (st.state === 'locked') {
+    lines.push('잠금: 잠김 (lock.sh unlock)');
+    if (st.last && st.last.reason) {
+      lines.push(`마지막 잠김: ${LOCK_REASON[st.last.reason] || st.last.reason} (${shortTime(st.last.at * 1000)})`);
+    }
+    return lines.join('\n');
+  }
+  const idle = st.idleSec > 0 ? `마지막 사용 후 ${durText(st.idleSec)} 뒤 잠김, ` : '';
+  lines.push(`잠금: 열림, ${idle}최대 ${shortTime(st.expiresAt * 1000)}까지`);
+  (Array.isArray(st.recent) ? st.recent : []).slice(-5).reverse().forEach((e) => {
+    lines.push(`최근 요청: ${e.op} ${e.name} ${shortTime(e.at * 1000)}`);
+  });
+  const left = st.expiresAt - Math.floor(Date.now() / 1000);
+  if (left > 0 && left <= 86400) {
+    lines.push(`${Math.max(1, Math.ceil(left / 3600))}시간 뒤 잠김`);
+  }
+  return lines.join('\n');
 }
 
 // ── 동기화(키체인 <-> Bitwarden, 3방향 병합) ────────────────
@@ -3883,6 +4251,21 @@ function installEditMenu(app) {
 function main(argv) {
   const cmd = argv[0];
   const rest = argv.slice(1);
+  if (cmd === 'lock-enable') {
+    return lockEnable();
+  }
+  if (cmd === 'lock-disable') {
+    return lockDisable();
+  }
+  if (cmd === 'lock-settings') {
+    return lockSettings();
+  }
+  if (cmd === 'lock-reseal') {
+    return lockReseal();
+  }
+  if (cmd === 'lock-status') {
+    return lockStatus();
+  }
   if (cmd === 'unlock') {
     return cmdUnlock();
   }
@@ -3923,7 +4306,7 @@ function main(argv) {
   if (cmd === 'folder-vectors' && rest.length === 1) {
     return cmdFolderVectors(rest[0]);
   }
-  throw new KsError('사용: bw.js setup | folders | disconnect | unlock | sync | pull | status | folder-connect | folder-disconnect [--remove-file] | folder-status [--fresh]', 2);
+  throw new KsError('사용: bw.js setup | folders | disconnect | unlock | sync | pull | status | lock-enable | lock-disable | lock-settings | lock-reseal | lock-status | folder-connect | folder-disconnect [--remove-file] | folder-status [--fresh]', 2);
 }
 
 /**
