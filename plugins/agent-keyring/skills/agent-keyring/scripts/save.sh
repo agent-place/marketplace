@@ -3,6 +3,7 @@
 # 예전 접두어(aisecrets/ · env/) 항목이 있으면 그 값으로 채우고, 저장한 뒤 지운다(그 항목은 keyring/ 로 옮겨짐)
 # 사용: save.sh [keyring/NAME] [사용자 이름] [웹사이트] [메모]   (인자가 비면 기존 항목 값으로 채움. aisecrets/NAME · env/NAME 도 받음)
 # 출력: 저장한 제목 · 사용자 이름 · 웹사이트 · 메모와 암호 길이. 암호는 출력하지 않는다
+# 잠금(Touch ID)을 쓰고 잠겨 있으면 입력창을 띄우기 전에 잠금 해제를 받는다. 받지 못하면 종료 코드 6
 set -u
 dir=${0:A:h}
 source "$dir/autosync.zsh"
@@ -21,6 +22,11 @@ if [[ -n $name ]] && osascript -l JavaScript "$dir/kc.js" svc "$name" > /dev/nul
   [[ -z $site ]] && site=$(osascript -l JavaScript "$dir/kc.js" get "$name" site)
   [[ -z $memo ]] && memo=$(osascript -l JavaScript "$dir/kc.js" get "$name" memo)
 fi
+
+# 잠겨 있으면 입력창을 띄우기 전에 잠금 해제(입력한 값을 봉인해야 하므로). 잠김 문구는 ksagent 가 표준 오류로 낸다
+ks_lock_unlock
+rc=$?
+(( rc == 0 )) || exit $rc
 
 # 입력창 상단 셋업 버튼(종료 코드 3)을 누르면 셋업 창을 띄운 뒤, 넘겨받은 제목 · 사용자 이름 · 웹사이트 · 메모로 입력창을 다시 연다
 while true; do
@@ -77,7 +83,10 @@ old_user=$(ks_acct "$title")
 ks_pw_write "$title" "$user" "$site" "$memo" "$pw"
 rc=$?
 unset pw
-if (( rc == 2 )); then
+if (( rc == 6 )); then
+  # 잠김 문구는 ksagent 가 표준 오류로 냈다
+  exit 6
+elif (( rc == 2 )); then
   print "저장 실패: 명령 줄이 너무 김 (사용자 이름 · 웹사이트 · 메모를 줄임)"
   exit 1
 elif (( rc != 0 )); then

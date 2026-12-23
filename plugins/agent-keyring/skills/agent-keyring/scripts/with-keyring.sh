@@ -9,6 +9,7 @@
 #   with-keyring.sh GITHUB:PW sh -c 'curl -H "Authorization: Bearer $GITHUB_PW" https://api.github.com/user'
 #   변수를 인자 안에서 쓰려면 sh -c 로 감싼다 (바깥 셸이 먼저 풀지 않게 작은따옴표)
 # 종료 코드는 실행한 명령의 종료 코드. 없는 항목 · 규칙에 맞지 않는 이름 · 모르는 칸이면 명령을 실행하지 않고 종료 코드 44
+# 잠금(Touch ID)을 쓰면 암호를 열 때 잠금 해제를 요청한다. 받지 못하면 잠김 문구와 종료 코드 6, 항목이 변조됐으면 변조 문구와 종료 코드 1(명령은 실행하지 않음)
 # 항목이 없으면 자동 받기(sync.sh --pull miss)를 한 번 하고 다시 찾는다(자동 동기화가 켜져 있고 마지막 동기화 · 받기가 1시간보다 오래됐을 때)
 set -u
 dir=${0:A:h}
@@ -51,7 +52,12 @@ for spec in $specs; do
     case $f in
       USER) export "${name}_USER=$user" ;;
       PW)
-        ks_pw_read "$svc" "$user" || { print -u2 "읽기 실패: keyring/$name"; exit 44; }
+        ks_pw_read "$svc" "$user"
+        rc=$?
+        # 잠김(6) · 변조(3) 문구는 ksagent 가 표준 오류로 이미 냈다
+        (( rc == 6 )) && exit 6
+        (( rc == 3 )) && exit 1
+        (( rc == 0 )) || { print -u2 "읽기 실패: keyring/$name"; exit 44; }
         export "${name}_PW=$REPLY"
         unset REPLY
         ;;
@@ -66,5 +72,5 @@ for spec in $specs; do
     esac
   done
 done
-unset spec name fields f svc user v specs
+unset spec name fields f svc user v specs rc
 exec "$@"

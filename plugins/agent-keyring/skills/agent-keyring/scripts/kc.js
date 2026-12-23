@@ -7,6 +7,7 @@
 //                                                    자동 받기: 목록 전에 sync.sh --pull list (마지막 동기화가 하루보다 오래됐으면 받고 15초까지 기다림).
 //                                                    거른 목록은 이 PC 에서 먼저 찾아, 있으면 받기를 기다리지 않고 뒤에서 돌리고(KS_PULL_WAIT=0),
 //                                                    없으면 list(하루) · miss(1시간) 주기로 받기를 기다려 한 번 더 거른다. 결과는 표준 오류 "== 자동 받기 ==" 아래
+//                                                    키링 잠금(Touch ID)으로 잠겨 있으면 받지 않고(창 없음) 표준 오류에 "잠겨 있어 동기화를 건너뜀" 한 줄만 낸다
 //                                                    메모의 만료일이 지났거나 7일 안이면 [agent-keyring 알림] 만료 줄도 표준 오류로 덧붙인다
 //                                                    (KS_NOTICE=0 이면 하지 않음. 이름만 쓰는 내부 호출용)
 //   osascript -l JavaScript kc.js list [--site 주소] [--match 단어]
@@ -48,20 +49,31 @@ const sec = (args) => ['/usr/bin/security'].concat(args, KEYCHAIN ? [KEYCHAIN] :
 /**
  * 명령을 실행해 표준 출력과 종료 코드를 돌려준다. doShellScript 는 줄바꿈을 \r 로 바꾸므로 NSTask 를 쓴다
  * @param {string[]} args 실행 파일과 인자
- * @return {{out: string, code: number}}
+ * @param {boolean} [withErr] 표준 오류도 받는다(err). 없으면 버린다
+ * @return {{out: string, code: number, err?: string}}
  */
-function exec(args) {
+function exec(args, withErr) {
   const task = $.NSTask.alloc.init;
   task.launchPath = args[0];
   task.arguments = args.slice(1);
   const pipe = $.NSPipe.pipe;
+  const errPipe = withErr ? $.NSPipe.pipe : null;
   task.standardOutput = pipe;
-  task.standardError = $.NSFileHandle.fileHandleWithNullDevice;
+  task.standardError = withErr ? errPipe : $.NSFileHandle.fileHandleWithNullDevice;
   task.launch;
   const data = pipe.fileHandleForReading.readDataToEndOfFile;
+  // 표준 오류는 짧은 알림 줄만 받는다(sync.sh --pull). 표준 출력을 끝까지 읽은 뒤 읽는다
+  const errData = withErr ? errPipe.fileHandleForReading.readDataToEndOfFile : null;
   task.waitUntilExit;
-  const out = $.NSString.alloc.initWithDataEncoding(data, $.NSUTF8StringEncoding);
-  return { out: out.isNil() ? '' : out.js, code: task.terminationStatus };
+  const text = (d) => {
+    const v = $.NSString.alloc.initWithDataEncoding(d, $.NSUTF8StringEncoding);
+    return v.isNil() ? '' : v.js;
+  };
+  const res = { out: text(data), code: task.terminationStatus };
+  if (withErr) {
+    res.err = text(errData);
+  }
+  return res;
 }
 
 /**
@@ -130,6 +142,10 @@ function selfPath() {
   return ObjC.deepUnwrap($.NSProcessInfo.processInfo.arguments).find((a) => /(^|\/)kc\.js$/.test(a)) || '';
 }
 
+// sync.sh --pull 이 잠겨 있어 받지 않았을 때 표준 오류로 내는 줄. 한 실행에서 한 번만 알린다
+const PULL_LOCKED_LINE = '잠겨 있어 동기화를 건너뜀';
+let PULL_LOCKED = false;
+
 /**
  * 자동 받기(sync.sh --pull). 결과를 표준 오류로 낸다. KS_NOTICE=0 이면 하지 않는다
  * @param {string} mode list | miss
@@ -139,11 +155,17 @@ function selfPath() {
 function pull(mode, noWait) {
   try {
     const self = selfPath();
-    if (noticeOff() || !self) {
+    if (noticeOff() || !self || PULL_LOCKED) {
       return 0;
     }
     const sync = ['/bin/zsh', self.replace(/kc\.js$/, 'sync.sh'), '--pull', mode];
-    const res = exec(noWait ? ['/usr/bin/env', 'KS_PULL_WAIT=0'].concat(sync) : sync);
+    const res = exec(noWait ? ['/usr/bin/env', 'KS_PULL_WAIT=0'].concat(sync) : sync, true);
+    // 잠겨 있어 받지 않았으면(Touch ID 창 없음) 그 한 줄만 알리고, 이 실행에서는 다시 받으려 하지 않는다(거른 목록은 두 번 부름)
+    if (res.err.split('\n').indexOf(PULL_LOCKED_LINE) >= 0) {
+      PULL_LOCKED = true;
+      console.log(PULL_LOCKED_LINE);
+      return 0;
+    }
     if (res.out.trim()) {
       console.log(res.out.trim());
     }

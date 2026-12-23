@@ -18,7 +18,10 @@
 //   osascript -l JavaScript bw.js folder-disconnect [--remove-file]   연결 해지(폴더 키 · 병합 기준 · 설정의 폴더 경로). --remove-file 은 폴더의 이 PC 파일도 지운다
 //   osascript -l JavaScript bw.js folder-status [--fresh]   폴더 · 기기 · 파일 목록. --fresh 는 출력 없이 새로 들어온 다른 기기 파일이 있으면 0, 없으면 1(sync.sh --pull)
 //   sync 는 폴더가 연결돼 있으면 폴더 받기 -> Bitwarden(연결돼 있으면) -> 폴더 쓰기 순서로 한다. Bitwarden 없이 폴더만으로도 동작한다
-// 종료 코드: 0 성공, 1 실패, 2 네트워크(오프라인), 4 잠금 해제 필요, 5 마스터 암호 틀림
+// 키링 잠금(Touch ID): 키체인에 keyring/KS_LOCK 이 있으면 KS_LOCK 을 뺀 값은 ks1: 로 봉인돼 있다. mac/ksagent 로 열고 봉인한다(값은 표준 입력 · 출력으로만).
+//   KS_LOCK 이 없으면 ksagent 를 실행하지 않고 ks1: 로 시작하는 값도 그대로 쓴다. ks1: 값은 Bitwarden 과 폴더 파일로 보내지 않는다(assertPlain).
+//   KS_NO_PROMPT=1 이면 잠겨 있을 때 Touch ID 창 없이 종료 코드 6(자동 받기 · 자동 동기화가 시작한 동기화)
+// 종료 코드: 0 성공, 1 실패, 2 네트워크(오프라인), 4 Bitwarden 잠금 해제 필요, 5 마스터 암호 틀림, 6 키링 잠금 해제(Touch ID)를 받지 못함
 // 시험용 환경 변수: KS_CONF_DIR(설정 폴더), KS_KEYCHAIN(키체인 파일), KS_BW_CACERT(자체 서명 서버의 인증서),
 //   KS_SETUP_TAB(셋업 창의 처음 탭 bitwarden | folder), KS_SETUP_SCRIPT(셋업 창을 띄우지 않고 단계 JSON 실행, setupScriptStep),
 //   KS_TEST_LIST_FAIL(1 이면 키체인 목록 읽기가 실패한 것으로), KS_TEST_UNREADABLE(쉼표로 나눈 이름. 목록에는 있지만 값을 읽지 못한 것으로)
@@ -551,36 +554,223 @@ const sec = (args) => ['/usr/bin/security'].concat(args, KEYCHAIN ? [KEYCHAIN] :
 const secQ = (s) => `"${String(s).replace(/[\\"]/g, '\\$&')}"`;
 
 /**
- * 키체인 keyring/NAME 항목의 계정과 암호. 없으면 null
+ * 키체인 keyring/NAME 항목의 계정 · 암호(키체인에 있는 그대로, 봉인돼 있으면 ks1:) · 봉인에 묶인 사용자(acct) · 사이트(gena). 없으면 null
  * @param {string} name
- * @return {?{user: string, pw: string}}
+ * @return {?{user: string, pw: string, acct: string, site: string}}
  */
-function kcRead(name) {
+function kcReadRaw(name) {
   const r = exec(sec(['find-generic-password', '-s', PREFIX + name, '-g']));
   if (r.code !== 0) {
     return null;
   }
-  // -g 는 암호를 표준 오류로, 속성을 표준 출력으로 낸다. KS_ 항목 값은 ASCII(base64 · client_secret)라 평문 형식만 받는다
+  // -g 는 암호를 표준 오류로, 속성을 표준 출력으로 낸다. KS_ 항목 값은 ASCII(base64 · client_secret · ks1:)라 평문 형식만 받는다
   const pw = /^password: "(.*)"$/m.exec(r.err);
   const acct = /"acct"<blob>="(.*)"/.exec(r.out);
   if (!pw) {
     throw new KsError(`키체인 값을 읽지 못했습니다: ${PREFIX}${name}`, 1);
   }
-  return { user: acct ? acct[1] : '', pw: pw[1] };
+  return { user: acct ? acct[1] : '', pw: pw[1], acct: kcAttr(r.out, 'acct'), site: kcAttr(r.out, 'gena') };
 }
 
 /**
- * 키체인 keyring/NAME 항목 저장. 값은 security -i 의 표준 입력(-X hex)으로 넘겨 인자에 드러나지 않는다
+ * 키체인 keyring/NAME 항목의 계정과 암호. 없으면 null. 잠금을 쓰고 값이 ks1: 이면 열어서 돌려준다(잠겨 있으면 Touch ID, 받지 못하면 KsError 6)
+ * @param {string} name
+ * @return {?{user: string, pw: string}}
+ */
+function kcRead(name) {
+  const it = kcReadRaw(name);
+  if (!it) {
+    return null;
+  }
+  let pw = it.pw;
+  if (name !== LOCK_ITEM && isSealed(pw) && lockOn()) {
+    pw = openOne(name, it.acct, it.site, pw);
+  }
+  return { user: it.user, pw };
+}
+
+/**
+ * 키체인 keyring/NAME 항목의 계정 · 사이트(속성만, 값은 읽지 않음). 없으면 null
+ * @return {?{user: string, site: string}}
+ */
+function kcInfo(name) {
+  const r = exec(sec(['find-generic-password', '-s', PREFIX + name]));
+  return r.code === 0 ? { user: kcAttr(r.out, 'acct'), site: kcAttr(r.out, 'gena') } : null;
+}
+
+/** 키체인 keyring/NAME 항목이 있는지(값은 읽지 않음. 잠겨 있어도 Touch ID 창 없음) */
+function kcExists(name) {
+  return exec(sec(['find-generic-password', '-s', PREFIX + name])).code === 0;
+}
+
+/**
+ * 키체인 keyring/NAME 항목 저장. 값은 security -i 의 표준 입력(-X hex)으로 넘겨 인자에 드러나지 않는다.
+ * 잠금을 쓰면(KS_LOCK 자신은 빼고) 값을 봉인해 쓰고(사이트는 빈 값), 키체인에 쓴 봉인 값이 그대로인지 확인한다
  * @param {string} name
  * @param {string} user
  * @param {string} value
  */
 function kcWrite(name, user, value) {
-  const line = `add-generic-password -U -a ${secQ(user)} -s ${secQ(PREFIX + name)} -l ${secQ(PREFIX + name)} -X "${hex(utf8(value))}"${KEYCHAIN ? ' ' + secQ(KEYCHAIN) : ''}\n`;
+  const seal = name !== LOCK_ITEM && lockOn();
+  const stored = seal ? sealOne(name, user, '', value) : value;
+  // 봉인 값은 사이트(빈 값)에 묶이므로 -G 로 사이트를 비운다
+  const line = `add-generic-password -U -a ${secQ(user)} -s ${secQ(PREFIX + name)} -l ${secQ(PREFIX + name)}${seal ? ' -G ""' : ''} -X "${hex(utf8(stored))}"${KEYCHAIN ? ' ' + secQ(KEYCHAIN) : ''}\n`;
+  if (seal && len(utf8(line)) > KC_LINE_MAX) {
+    throw new KsError(`키체인에 저장하지 못했습니다: ${PREFIX}${name} (값이 너무 김)`, 1);
+  }
   exec(['/usr/bin/security', '-i'], line);
-  const back = kcRead(name);
-  if (!back || back.pw !== value) {
+  const back = kcReadRaw(name);
+  if (!back || back.pw !== stored) {
     throw new KsError(`키체인에 저장하지 못했습니다: ${PREFIX}${name}`, 1);
+  }
+}
+
+// ── 키링 잠금(Touch ID) ─────────────────────────────────────
+// keyring/KS_LOCK 이 있으면 KS_LOCK 을 뺀 값은 ks1: 로 봉인돼 있다. 열기 · 봉인은 mac/ksagent request 에 JSON 을 표준 입력으로 넘긴다
+// (값을 인자에 드러내지 않고, NSTask 가 인자의 한글을 자모 분리형으로 바꿔 봉인에 묶인 사용자 · 사이트가 달라지지 않게)
+
+const LOCK_ITEM = 'KS_LOCK';
+const SEAL_PREFIX = 'ks1:';
+// lockOn() 결과(한 프로세스에서 한 번만 확인)
+let LOCK_ON = null;
+
+/** 값이 봉인 형식(ks1:)인지 */
+const isSealed = (v) => typeof v === 'string' && v.startsWith(SEAL_PREFIX);
+
+/** 잠금을 쓰는지(keyring/KS_LOCK 항목이 있는지. 값은 읽지 않음) */
+function lockOn() {
+  if (LOCK_ON === null) {
+    LOCK_ON = kcExists(LOCK_ITEM);
+  }
+  return LOCK_ON;
+}
+
+/** 이 파일 옆의 mac/ksagent 절대 경로(환경 변수로 바꾸지 않음) */
+function agentPath() {
+  let d = selfDir();
+  if (!d.startsWith('/')) {
+    d = `${$.NSFileManager.defaultManager.currentDirectoryPath.js}/${d}`;
+  }
+  return `${d}/mac/ksagent`;
+}
+
+/** 잠금 · 변조 오류(동기화가 실패 줄로 바꾸지 않고 그대로 멈춤) */
+function lockError(message, code) {
+  const e = new KsError(message, code);
+  e.lock = true;
+  return e;
+}
+
+/** 항목 변조(사용자 · 사이트가 바뀌었거나 값이 손상됨). 종료 코드 1 */
+const tamperError = (name) => lockError(`항목이 변조됨: keyring/${name} (사용자 · 사이트가 바뀜)`, 1);
+
+/**
+ * ksagent 를 실행한다. 종료 코드 6(잠금 해제를 받지 못함)은 KsError 6, 3(변조)은 KsError 1. KS_NO_PROMPT=1 이면 --no-prompt(bare 가 아닐 때)
+ * @param {string[]} args
+ * @param {string} [input] 표준 입력
+ * @param {boolean} [bare] --no-prompt 를 붙이지 않는다(unlock)
+ * @return {string} 표준 출력
+ */
+function agent(args, input, bare) {
+  const r = exec([agentPath()].concat(args, !bare && env('KS_NO_PROMPT') === '1' ? ['--no-prompt'] : []), input);
+  const why = r.err.trim();
+  if (r.code === 6) {
+    throw lockError(why || '키링이 잠겨 있습니다. Touch ID 로 잠금 해제를 승인한 뒤 다시 시도하십시오.', 6);
+  }
+  if (r.code === 3) {
+    throw lockError(why || '항목이 변조됨', 1);
+  }
+  if (r.code !== 0) {
+    throw new KsError(`키링 잠금을 처리하지 못했습니다 (ksagent 종료 코드 ${r.code}${why ? `: ${why}` : ''})`, 1);
+  }
+  return r.out;
+}
+
+/**
+ * request 한 번. items 수만큼 values 를 돌려준다
+ * @return {{values: Array<?string>, tampered: string[]}}
+ */
+function agentRequest(op, items) {
+  let res = null;
+  try {
+    res = JSON.parse(agent(['request'], JSON.stringify({ op, items })));
+  } catch (e) {
+    if (e instanceof KsError) {
+      throw e;
+    }
+    res = null;
+  }
+  if (!res || res.ok !== true || !Array.isArray(res.values) || res.values.length !== items.length) {
+    throw new KsError('키링 잠금 상주 프로그램의 응답이 올바르지 않습니다', 1);
+  }
+  return { values: res.values, tampered: Array.isArray(res.tampered) ? res.tampered : [] };
+}
+
+/**
+ * 값들을 request 한 번으로 연다. rows = [{name, user, site, value}], ks1: 가 아닌 값은 그대로(ksagent 를 부르지 않음)
+ * @return {{values: Array<?string>, tampered: string[]}} 변조된 항목의 값은 null
+ */
+function openMany(rows) {
+  const values = rows.map((r) => r.value);
+  const idx = [];
+  rows.forEach((r, i) => {
+    if (isSealed(r.value)) {
+      idx.push(i);
+    }
+  });
+  if (!idx.length) {
+    return { values, tampered: [] };
+  }
+  const res = agentRequest('open', idx.map((i) => ({ name: rows[i].name, user: rows[i].user || '', site: rows[i].site || '', value: rows[i].value })));
+  idx.forEach((i, k) => {
+    values[i] = res.tampered.indexOf(rows[i].name) >= 0 ? null : res.values[k];
+  });
+  return { values, tampered: res.tampered };
+}
+
+/** ks1: 값 하나를 연다. 변조면 KsError 1 */
+function openOne(name, user, site, value) {
+  const r = openMany([{ name, user, site, value }]);
+  if (r.tampered.length || typeof r.values[0] !== 'string') {
+    throw tamperError(name);
+  }
+  return r.values[0];
+}
+
+/** 평문 값 하나를 봉인한다(ks1:) */
+function sealOne(name, user, site, pw) {
+  const v = agentRequest('seal', [{ name, user: user || '', site: site || '', pw: pw || '' }]).values[0];
+  if (!isSealed(v)) {
+    throw new KsError(`키링 잠금으로 봉인하지 못했습니다: ${PREFIX}${name}`, 1);
+  }
+  return v;
+}
+
+/** 잠금을 쓰고 잠겨 있으면 잠금 해제(Touch ID)를 받는다. 받지 못하면 KsError 6. 되돌리기 어려운 단계(폴더 키 교체) 전에 부른다 */
+function ensureUnlocked() {
+  if (!lockOn()) {
+    return;
+  }
+  if (env('KS_NO_PROMPT') === '1') {
+    // unlock 은 늘 창을 띄우므로 창 없이 상태만 본다
+    let st = null;
+    try {
+      st = JSON.parse(exec([agentPath(), 'status']).out).state;
+    } catch (e) {
+      st = null;
+    }
+    if (st !== 'open') {
+      throw lockError('키링이 잠겨 있습니다. Touch ID 로 잠금 해제를 승인한 뒤 다시 시도하십시오.', 6);
+    }
+    return;
+  }
+  agent(['unlock'], undefined, true);
+}
+
+/** 이미 봉인된 값(ks1:)은 Bitwarden · 폴더 파일로 보내지 않는다 */
+function assertPlain(name, pw) {
+  if (isSealed(pw)) {
+    throw new KsError(`암호화된 값은 보내지 않음: ${name}`, 1);
   }
 }
 
@@ -1296,6 +1486,8 @@ function putCipher(s, method, pathOnly, body) {
  * @return {boolean} 고쳤으면 true, 새로 만들었으면 false
  */
 function putItem(s, name, user, site, memo, pw) {
+  // 봉인된 값(ks1:)은 서버로 보내지 않는다(암호화하기 전에 확인)
+  assertPlain(name, pw);
   const now = new Date().toISOString();
   const old = s.items[name];
   ensureWritable(old, name);
@@ -1459,7 +1651,7 @@ function kcRows() {
 /**
  * 키체인의 키링 항목. items = {이름: {user, pw, site, memo, mtime, svc}}. keyring/ 와 예전 접두어(aisecrets/ · env/), 같은 이름이면 keyring/ 우선. KS_ 는 뺀다.
  * unreadable = 목록에는 있지만 암호를 읽지 못한 이름(잠긴 키체인 · 접근 거부 등). 동기화는 이 이름을 지운 것으로 보지 않고 건드리지 않는다.
- * 목록 자체를 읽지 못하면 KsError(kcRows)
+ * 목록 자체를 읽지 못하면 KsError(kcRows). 키링 잠금을 쓰면 ks1: 값을 열어 넣는다. 잠금 해제를 받지 못하면 KsError 6, 변조면 KsError 1(둘 다 lock 표시)
  * @return {{items: Object, unreadable: string[]}}
  */
 function localItems() {
@@ -1475,6 +1667,19 @@ function localItems() {
       unreadable.push(n);
     }
   });
+  // 잠금을 쓰면 ks1: 값을 request 한 번으로 연다(잠겨 있으면 Touch ID 한 번). 변조된 항목이 있으면 동기화를 멈춘다(값 없이 넘기지 않음)
+  if (lockOn()) {
+    const names = Object.keys(items).filter((n) => isSealed(items[n].pw));
+    if (names.length) {
+      const r = openMany(names.map((n) => ({ name: n, user: items[n].user, site: items[n].site, value: items[n].pw })));
+      if (r.tampered.length) {
+        throw tamperError(r.tampered[0]);
+      }
+      names.forEach((n, i) => {
+        items[n].pw = r.values[i];
+      });
+    }
+  }
   return { items, unreadable };
 }
 
@@ -1492,7 +1697,7 @@ function kcDeleteParts(svc) {
 
 /**
  * 키체인 keyring/NAME 에 쓴다(2.x writeLocal 과 같음). 값은 security -i 의 표준 입력(-X hex)으로 넘기고, 긴 값은 조각으로 나눈다.
- * 예전 계정 · 예전 접두어 항목은 지운다. 다시 읽어 같아야 성공
+ * 예전 계정 · 예전 접두어 항목은 지운다. 다시 읽어 같아야 성공. 키링 잠금을 쓰면 값을 봉인해 쓴다(받지 못하면 KsError 6)
  * @return {boolean}
  */
 function writeLocal(name, item, previous) {
@@ -1501,7 +1706,9 @@ function writeLocal(name, item, previous) {
   }
   const svc = PREFIX + name;
   const kc = KEYCHAIN ? ` ${secQ(KEYCHAIN)}` : '';
-  const h = hex(utf8(item.pw || ''));
+  // 잠금을 쓰면 봉인해 쓴다(사용자 · 사이트에 묶임)
+  const stored = lockOn() ? sealOne(name, item.user, item.site, item.pw) : (item.pw || '');
+  const h = hex(utf8(stored));
   // 빈 웹사이트 · 메모도 넘긴다. 빼면 add -U 가 이미 있는 항목의 예전 값을 그대로 둔다(Bitwarden 에서 지운 칸이 키체인에 남음)
   const first = `add-generic-password -U -a ${secQ(item.user || '')} -s ${secQ(svc)} -l ${secQ(svc)} -G ${secQ(item.site || '')} -j ${secQ(item.memo || '')}`;
   const size = KC_CHUNK * 2;
@@ -1525,7 +1732,7 @@ function writeLocal(name, item, previous) {
       // 예전 접두어에 남은 같은 이름은 지움(keyring/ 로 옮겨짐)
     }
   });
-  return kcPassword(svc) === (item.pw || '');
+  return kcPassword(svc) === stored;
 }
 
 /** 키체인의 키링 항목(모든 접두어 · 조각)을 지운다 */
@@ -1838,12 +2045,19 @@ function cmdSync() {
     try {
       st = folderState();
     } catch (e) {
+      // 키링 잠금 해제를 받지 못했거나 변조면 동기화하지 않고 그대로 멈춘다
+      if (e.lock) {
+        throw e;
+      }
       st = null;
     }
     let read;
     try {
       read = localItems();
     } catch (e) {
+      if (e.lock) {
+        throw e;
+      }
       lines.push(`실패: 키체인 항목 목록을 읽지 못해 동기화하지 않았습니다 (${e.message})`);
       printOut(lines.join('\n'));
       return 1;
@@ -1855,6 +2069,10 @@ function cmdSync() {
       try {
         fin = folderIn(book, local, unreadable);
       } catch (e) {
+        // 받은 값을 봉인하려다 잠금 해제를 받지 못했으면(자동 동기화 도중 잠김) 그대로 멈춘다
+        if (e.lock) {
+          throw e;
+        }
         fin = { error: e.message };
       }
     }
@@ -2110,12 +2328,16 @@ function folderScan(dir) {
 
 /**
  * 연결 상태. 설정의 폴더 경로 · 기기와 폴더 키가 모두 있을 때만
- * @return {{path: string, device: {id: string, name: string}, key: Uint8Array}|null}
+ * @param {boolean} [peek] 표시용. 키링 잠금을 쓰면 폴더 키를 열지 않고(잠겨 있어도 Touch ID 창 없음) 있는지만 본다. 이때 key 는 null
+ * @return {{path: string, device: {id: string, name: string}, key: ?Uint8Array}|null}
  */
-function folderState() {
+function folderState(peek) {
   const f = readJson(`${CONF_DIR}/config.json`, {}).folder || {};
   if (!f.path || !f.device || !f.device.id) {
     return null;
+  }
+  if (peek && lockOn()) {
+    return kcExists(FOLDER_KEY_ITEM) ? { path: f.path, device: { id: f.device.id, name: f.device.name || hostName() }, key: null } : null;
   }
   const it = kcRead(FOLDER_KEY_ITEM);
   if (!it || !it.pw) {
@@ -2361,9 +2583,12 @@ function folderConnect(o) {
     }
   }
   const kid = F.keyId(key);
+  // 키링 잠금을 쓰면 폴더 키를 바꾸기(지우고 봉인해 쓰기) 전에 잠금 해제를 받는다. 받지 못하면 아무것도 바꾸지 않고 종료 코드 6
+  ensureUnlocked();
   let prev = null;
   try {
-    prev = kcRead(FOLDER_KEY_ITEM);
+    // 계정(키 ID)만 본다(잠금을 쓰면 값을 열지 않음)
+    prev = lockOn() ? kcInfo(FOLDER_KEY_ITEM) : kcRead(FOLDER_KEY_ITEM);
   } catch (e) {
     prev = null;
   }
@@ -2639,6 +2864,11 @@ function folderOut(book, local, unreadable) {
     local, readOnly: readOnlyNames(book), origOf: (n) => F.effectiveOrig(local[n], book[n]), prev: own.body, hist: FOLDER_HIST, now, unreadable: held,
   });
   FOLDER_HIST = {};
+  // 쓸 내용(현재 값, 이전 값 기록)에 봉인된 값(ks1:)이 있으면 파일을 쓰지 않는다
+  Object.keys(body.items).forEach((n) => {
+    assertPlain(n, body.items[n].pw);
+    (body.items[n].hist || []).forEach((e) => assertPlain(n, e.pw));
+  });
   Object.keys(book).forEach((n) => {
     if (!local[n] && held.indexOf(n) < 0) {
       delete book[n];
@@ -2696,14 +2926,14 @@ function freshFiles() {
       return true;
     }
   });
-  // 폴더 키가 없으면 받아도 병합할 수 없다
-  return changed && Boolean(folderState());
+  // 폴더 키가 없으면 받아도 병합할 수 없다(있는지만 봄. 잠겨 있어도 Touch ID 창 없음)
+  return changed && Boolean(folderState(true));
 }
 
 /** folder-status 출력 줄 */
 function folderStatus() {
   const f = readJson(`${CONF_DIR}/config.json`, {}).folder || {};
-  const st = f.path ? folderState() : null;
+  const st = f.path ? folderState(true) : null;
   const lines = [
     `폴더: ${f.path ? shown(f.path) : '-'}`,
     `기기 이름: ${(f.device && f.device.name) || '-'}`,
@@ -2793,7 +3023,8 @@ function cmdFolderVectors(file) {
 function cmdStatus() {
   const conf = config();
   const v = readJson(VAULT, null);
-  const unlocked = Boolean(kcRead(KEY_ITEM));
+  // 있는지만 본다(키링 잠금으로 잠겨 있어도 Touch ID 창 없음)
+  const unlocked = kcExists(KEY_ITEM);
   let count = '-';
   if (v && unlocked) {
     const base = readJson(BASE, null);
@@ -2881,11 +3112,12 @@ function syncState() {
   const conf = readJson(`${CONF_DIR}/config.json`, {});
   const bw = conf.bitwarden || {};
   const f = conf.folder || {};
-  const api = kcRead(API_ITEM);
-  const bwOn = Boolean(api || kcRead(KEY_ITEM) || readJson(VAULT, null));
+  // 창을 여는 데는 값을 열지 않는다(키링 잠금으로 잠겨 있어도 Touch ID 창 없음). 잠금을 쓰면 API 키는 계정(client_id)만 읽는다
+  const api = lockOn() ? kcInfo(API_ITEM) : kcRead(API_ITEM);
+  const bwOn = Boolean(api || kcExists(KEY_ITEM) || readJson(VAULT, null));
   let st = null;
   try {
-    st = f.path ? folderState() : null;
+    st = f.path ? folderState(true) : null;
   } catch (e) {
     st = null;
   }
@@ -2896,7 +3128,7 @@ function syncState() {
     tab: want === 'bitwarden' || want === 'folder' ? want : folderOn && !bwOn ? 'folder' : 'bitwarden',
     bitwarden: {
       connected: bwOn,
-      hasSecret: Boolean(api && api.pw),
+      hasSecret: Boolean(api && (lockOn() || api.pw)),
       status: bwStatusText(bwOn),
       values: { server: bw.server || 'https://vault.bitwarden.com', id: api ? api.user : '', secret: '', pw: '' },
     },
@@ -3020,7 +3252,7 @@ function saveBitwarden(app, state) {
   const server = v.server.trim().replace(/\/+$/, '');
   if (!v.pw) {
     const bw0 = readJson(`${CONF_DIR}/config.json`, {}).bitwarden || {};
-    if (!(api0 && api0.user === v.id && bw0.server === server && kcRead(KEY_ITEM))) {
+    if (!(api0 && api0.user === v.id && bw0.server === server && kcExists(KEY_ITEM))) {
       throw setupError('마스터 암호를 입력하십시오', 'pw');
     }
     if (secret === api0.pw) {

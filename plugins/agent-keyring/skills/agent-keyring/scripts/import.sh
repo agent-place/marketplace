@@ -8,7 +8,7 @@
 #   import.sh [--file 파일]... apply [--remove-source (--backup | --no-backup)] 번호[=이름] ...
 #       고른 번호를 옮긴다. =이름 으로 제안 이름을 바꾼다. 같은 이름의 항목이 이미 있으면 건너뛴다
 #       --remove-source: 옮긴 값을 원본 파일에서 지운다(.env 는 그 줄을 주석으로 바꿈). 백업 여부(--backup · --no-backup)를 꼭 정한다
-# 종료 코드: 0 성공, 1 하나라도 실패 · 건너뜀, 2 사용법 오류
+# 종료 코드: 0 성공, 1 하나라도 실패 · 건너뜀, 2 사용법 오류, 6 잠금(Touch ID) 해제를 받지 못해 멈춤(그 앞까지 옮긴 값만 원본에서 지움)
 # windows/import.ps1 과 같은 규칙
 set -u
 dir=${0:A:h}
@@ -271,7 +271,7 @@ done
 if $remove && [[ -z $backup ]]; then print '--remove-source 는 --backup 또는 --no-backup 을 함께 줌'; unset c_val; exit 2; fi
 (( ${#sel} > 0 )) || { print '옮길 번호를 줌 (먼저 scan 으로 확인)'; unset c_val; exit 2; }
 
-failed=0 moved=0
+failed=0 moved=0 locked=0
 sep=$'\x1f'           # 연관 배열 첨자 안에서는 $'...' 가 풀리지 않아 변수로 씀
 typeset -A rm_lines   # "파일<sep>줄" -> 동작(comment:이름:변수 · delete · netrc)
 for s in $sel; do
@@ -283,7 +283,14 @@ for s in $sel; do
   if exists "$nm"; then print "건너뜀: $n (keyring/$nm 이 이미 있음. 다른 이름으로: $n=새이름)"; failed=1; continue; fi
   site=$c_site[n]
   (( $(print -rn -- "$site" | wc -c) > 256 )) && site=
-  if ks_pw_write "keyring/$nm" "${c_user[n]:-$USER}" "$site" "$c_memo[n]" "$c_val[n]"; then
+  ks_pw_write "keyring/$nm" "${c_user[n]:-$USER}" "$site" "$c_memo[n]" "$c_val[n]"
+  rc=$?
+  # 잠김 문구는 ksagent 가 표준 오류로 냈다. 남은 값도 봉인할 수 없으므로 멈춘다
+  if (( rc == 6 )); then
+    locked=1
+    break
+  fi
+  if (( rc == 0 )); then
     print "옮김: $(ks_short_path "$c_file[n]"):$c_line[n] -> keyring/$nm (길이 ${#c_val[n]})"
     moved=$(( moved + 1 ))
     case $c_rm[n] in
@@ -329,4 +336,5 @@ elif ! $remove && (( moved > 0 )); then
   print '원본 파일의 값은 그대로 남아 있음. 지우려면 --remove-source 로 다시 실행'
 fi
 (( moved > 0 )) && ks_autosync
+(( locked )) && exit 6
 exit $failed

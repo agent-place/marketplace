@@ -8,7 +8,9 @@
 #                                  list 는 KS_PULL_EVERY 분(기본 1440, 하루), miss 는 KS_PULL_MISS 분(기본 60)보다 오래됐으면 받고 KS_PULL_WAIT 초(기본 15)까지 기다린다.
 #                                  폴더만 연결된 PC 는 주기 받기를 하지 않는다(받을 것이 폴더 파일뿐이고, 폴더가 없을 때 받기를 시작하지 않기 위함).
 #                                  "== 자동 받기 ==" 아래에 결과를 낸다. 종료 코드: 0 받지 않음(출력 없음) · 3 끝남 · 4 시간 안에 끝나지 않아 뒤에서 계속
-# 종료 코드(동기화): 0 성공, 1 실패(일부 항목 포함), 2 오프라인, 4 잠금 해제 필요
+#                                  잠금(Touch ID)을 쓰고 잠겨 있으면 받지 않고 표준 오류에 "잠겨 있어 동기화를 건너뜀" 한 줄을 낸 뒤 종료 코드 0.
+#                                  자동 받기는 Touch ID 창을 띄우지 않는다(시작한 동기화에 KS_NO_PROMPT=1, 도중에 잠기면 그 동기화가 종료 코드 6)
+# 종료 코드(동기화): 0 성공, 1 실패(일부 항목 포함), 2 오프라인, 4 Bitwarden 잠금 해제 필요, 6 키링 잠금(Touch ID) 해제를 받지 못함
 set -u
 dir=${0:A:h}
 # KS_CONF_DIR: 시험용 설정 폴더(bw.js 와 같음)
@@ -48,6 +50,12 @@ if [[ ${1:-} == --pull ]]; then
   (( bw_on || folder_on )) || exit 0
   # 자동 동기화를 껐으면("autoSync": false) 자동 받기도 하지 않는다
   grep -qE '"autoSync"[[:space:]]*:[[:space:]]*false' "$conf_dir/config.json" 2> /dev/null && exit 0
+  # 잠겨 있으면 받지 않는다(받으려면 값을 열어야 함). 잠금을 쓰지 않으면 KS_LOCK 확인(속성만)만 하고 지나간다
+  source "$dir/pw.zsh"
+  if [[ $(ks_lock_state) == locked ]]; then
+    print -u2 '잠겨 있어 동기화를 건너뜀'
+    exit 0
+  fi
   [[ -d $conf_dir/sync.lock ]] && exit 0
   # 동기화 폴더에 다른 기기 파일이 새로 들어왔으면 주기와 관계없이 받는다(로컬 파일 확인만, 폴더가 없으면 받지 않음)
   fresh=0
@@ -71,7 +79,7 @@ if [[ ${1:-} == --pull ]]; then
   out=$conf_dir/pull.out
   rm -f "$out" "$out.done"
   # 출력은 파일로만 보내 부른 쪽(목록)이 끝나기를 기다리지 않게 한다
-  ( zsh "${0:A}" < /dev/null > "$out" 2>&1; print $? > "$out.done" ) < /dev/null > /dev/null 2>&1 &!
+  ( KS_NO_PROMPT=1 zsh "${0:A}" < /dev/null > "$out" 2>&1; print $? > "$out.done" ) < /dev/null > /dev/null 2>&1 &!
   wait_s=${KS_PULL_WAIT:-15}
   for (( i = 0; i < wait_s * 5; i++ )); do
     [[ -e $out.done ]] && break

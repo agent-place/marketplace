@@ -4,10 +4,93 @@
 #         password: "평문"   또는   password: 0x<HEX>  "..."
 #   나눠 저장: security -i 는 한 줄을 약 4KB 까지만 받으므로 값을 KS_PW_CHUNK 바이트씩 <서비스> · <서비스>~2 · ~3 … 에 나눠 담는다
 #         조각이 KS_PW_CHUNK 바이트로 꽉 찼을 때만 다음 조각을 찾는다. 저장할 때 남은 예전 조각은 먼저 지운다
+#   잠금(Touch ID): keyring/KS_LOCK 항목이 있으면 값은 ks1: 로 봉인돼 있다. 읽을 때 mac/ksagent open 으로 열고, 쓸 때 seal 로 봉인한다.
+#         KS_LOCK 이 없으면 ksagent 를 실행하지 않고 ks1: 로 시작하는 값도 그대로 돌려준다. 값은 표준 입력 · 출력(파이프)으로만 주고받는다
+#         종료 코드: 6 잠금 해제를 받지 못함, 3 변조(ks_pw_read). 잠김 · 변조 문구는 ksagent 가 표준 오류로 낸다
 #   시험용 환경 변수 KS_KEYCHAIN: 기본 키체인 대신 쓸 키체인 파일
+#   KS_NO_PROMPT=1: 잠겨 있어도 Touch ID 창을 띄우지 않고 종료 코드 6(자동 받기 · 자동 동기화가 시작한 동기화)
 typeset -gi KS_PW_CHUNK=1200
 # security -i 한 줄 최대 길이(실측 약 4,096바이트)보다 조금 작게
 typeset -gi KS_PW_LINE_MAX=4000
+# 잠금 상주 프로그램 클라이언트(이 파일 옆의 mac/ksagent). 경로는 환경 변수로 바꾸지 않는다
+typeset -g _ks_agent=${${(%):-%x}:A:h}/mac/ksagent
+# ks_lock_on 결과(빈 값 = 아직 확인 안 함). 한 프로세스에서 한 번만 확인한다
+typeset -g _ks_lock=
+
+# ks_lock_on : 잠금을 쓰면(keyring/KS_LOCK 항목이 있으면) 종료 코드 0. 값은 읽지 않는다(속성만)
+ks_lock_on() {
+  if [[ -z $_ks_lock ]]; then
+    if security find-generic-password -s keyring/KS_LOCK ${KS_KEYCHAIN:+"$KS_KEYCHAIN"} > /dev/null 2>&1; then
+      _ks_lock=1
+    else
+      _ks_lock=0
+    fi
+  fi
+  (( _ks_lock ))
+}
+
+# ks_lock_state : 잠금 상태 off | locked | open 을 출력한다(ksagent status, 창 없음)
+ks_lock_state() {
+  ks_lock_on || { print off; return 0; }
+  local st
+  st=$("$_ks_agent" status 2> /dev/null)
+  if [[ $st =~ '"state" *: *"open"' ]]; then
+    print open
+  else
+    print locked
+  fi
+}
+
+# ks_lock_unlock : 잠금을 쓰고 잠겨 있으면 잠금 해제(Touch ID)를 받는다. 종료 코드 0 열림(또는 잠금 안 씀), 6 받지 못함, 1 그 밖의 실패
+ks_lock_unlock() {
+  [[ $(ks_lock_state) == locked ]] || return 0
+  "$_ks_agent" unlock > /dev/null
+  local rc=$?
+  (( rc == 0 || rc == 6 )) && return $rc
+  return 1
+}
+
+# _ks_lock_name 서비스 : 봉인에 묶는 이름(접두어 keyring/ · aisecrets/ · env/ 를 뗀 이름)
+_ks_lock_name() {
+  print -rn -- "${1#(keyring|aisecrets|env)/}"
+}
+
+# _ks_attr 속성-출력 키 : security find-generic-password 출력에서 속성 하나(acct · gena …). 평문 · hex 두 형식을 읽는다. 없으면 빈 문자열
+_ks_attr() {
+  local pat="\"$2\"<blob>=" line
+  local -a m
+  m=("${(@M)${(@f)1}:#*$pat*}")
+  line=${m[1]:-}
+  line=${line#*$pat}
+  case $line in
+    0x*) line=${line#0x}; print -rn -- "${line%%[[:space:]]*}" | xxd -r -p ;;
+    \"*) line=${line#\"}; print -rn -- "${line%\"}" ;;
+  esac
+}
+
+# _ks_pw_open 서비스 계정 : REPLY 의 ks1: 값을 ksagent open 으로 열어 REPLY 에 넣는다. 사용자 · 사이트는 키체인 항목의 acct · gena 속성
+#   종료 코드: 0, 6 잠김, 3 변조, 1 그 밖의 실패(REPLY 는 비움)
+_ks_pw_open() {
+  local svc=$1 acct=$2 attrs user site out
+  local -i rc
+  local -a np
+  [[ ${KS_NO_PROMPT:-} == 1 ]] && np=(--no-prompt)
+  attrs=$(security find-generic-password ${acct:+-a} ${acct:+"$acct"} -s "$svc" ${KS_KEYCHAIN:+"$KS_KEYCHAIN"} 2> /dev/null) || { REPLY=; return 1; }
+  user=$(_ks_attr "$attrs" acct)
+  [[ -n $user ]] || user=$acct
+  site=$(_ks_attr "$attrs" gena)
+  # 명령 치환이 끝 줄바꿈을 지우지 않게 x 를 붙였다 뗀다
+  out=$(print -rn -- "$REPLY" | "$_ks_agent" open "$(_ks_lock_name "$svc")" "$user" "$site" $np; rc=$?; print -n x; exit $rc)
+  rc=$?
+  if (( rc != 0 )); then
+    REPLY=
+    unset out
+    (( rc == 6 || rc == 3 )) && return $rc
+    return 1
+  fi
+  REPLY=${out%x}
+  unset out
+}
 
 # 조각 하나를 읽어 호출한 함수의 _ks_t(text | hex) · _ks_v(평문 또는 hex) 에 넣는다. 없으면 종료 코드 1
 _ks_pw_part() {
@@ -37,6 +120,7 @@ _ks_pw_part() {
 }
 
 # ks_pw_read 서비스 [계정] : 값을 REPLY 에 넣는다. 항목이 없으면 종료 코드 1
+#   잠금을 쓰고 값이 ks1: 이면 열어서 넣는다. 잠금 해제를 받지 못하면 종료 코드 6, 변조면 3
 ks_pw_read() {
   local svc=$1 acct=${2:-} text= hex= _ks_t _ks_v
   local -i i=2 n mixed=0
@@ -65,6 +149,11 @@ ks_pw_read() {
   else
     REPLY=$text
   fi
+  unset text hex
+  if [[ $REPLY == ks1:* ]] && ks_lock_on; then
+    _ks_pw_open "$svc" "$acct" || return $?
+  fi
+  return 0
 }
 
 # ks_pw_delete_parts 서비스 : <서비스>~2 · ~3 … 조각을 모두 지운다
@@ -106,13 +195,25 @@ ks_acct() {
 # ks_pw_write 서비스 계정 웹사이트 메모 값 : 저장한 뒤 다시 읽어 같은 값이면 종료 코드 0
 #   계정 · 웹사이트 · 메모는 ks_q 로 감싸 " \ 도 그대로 저장한다. security -i 는 한 줄씩 읽으므로 줄바꿈이 있으면 쓰지 않고 종료 코드 3
 #   security -i 는 긴 줄을 잘라 실행하므로(값 · 키체인 경로가 잘린 채 저장됨) 줄마다 길이를 먼저 확인하고, 넘으면 아무것도 쓰지 않고 종료 코드 2
+#   잠금을 쓰면(KS_LOCK 자신은 빼고) 값을 ksagent seal 로 봉인해 쓰고, 다시 읽을 때 연 값으로 비교한다. 봉인하지 못하면 아무것도 쓰지 않고 종료 코드 6(잠김) · 1
 ks_pw_write() {
-  local svc=$1 acct=$2 site=$3 memo=$4 hex cmd kc= REPLY line qa qs
-  local -a cmds
-  local -i size=$(( KS_PW_CHUNK * 2 )) off i=2
+  local svc=$1 acct=$2 site=$3 memo=$4 hex cmd kc= REPLY line qa qs sealed=
+  local -a cmds np
+  local -i size=$(( KS_PW_CHUNK * 2 )) off i=2 rc
   [[ "$svc$acct$site$memo" == *[$'\r\n']* ]] && return 3
   [[ -n ${KS_KEYCHAIN:-} ]] && kc=" $(ks_q "$KS_KEYCHAIN")"
-  hex=$(print -rn -- "$5" | xxd -p | tr -d '\n')
+  if [[ $svc != keyring/KS_LOCK ]] && ks_lock_on; then
+    [[ ${KS_NO_PROMPT:-} == 1 ]] && np=(--no-prompt)
+    sealed=$(print -rn -- "$5" | "$_ks_agent" seal "$(_ks_lock_name "$svc")" "$acct" "$site" $np)
+    rc=$?
+    if (( rc != 0 )) || [[ $sealed != ks1:* ]]; then
+      (( rc == 6 )) && return 6
+      return 1
+    fi
+    hex=$(print -rn -- "$sealed" | xxd -p | tr -d '\n')
+  else
+    hex=$(print -rn -- "$5" | xxd -p | tr -d '\n')
+  fi
   qa=$(ks_q "$acct")
   cmd="add-generic-password -U -a $qa -s $(ks_q "$svc") -l $(ks_q "$svc")"
   # 빈 웹사이트 · 메모도 넘긴다. 빼면 add -U 가 이미 있는 항목의 예전 값을 그대로 둔다
@@ -130,6 +231,9 @@ ks_pw_write() {
   for line in $cmds; do
     print -r -- "$line" | security -i > /dev/null 2>&1
   done
-  unset cmds line
-  ks_pw_read "$svc" "$acct" && [[ $REPLY == "$5" ]]
+  unset cmds line sealed
+  ks_pw_read "$svc" "$acct"
+  rc=$?
+  (( rc == 6 )) && return 6
+  (( rc == 0 )) && [[ $REPLY == "$5" ]]
 }

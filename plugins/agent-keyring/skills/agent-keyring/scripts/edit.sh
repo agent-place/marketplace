@@ -3,7 +3,7 @@
 # 암호는 이 스크립트 안에서만 읽어 같은 값으로 다시 쓰고, 출력하지 않는다. 예전 접두어(aisecrets/ · env/) 항목이면 keyring/ 로 옮긴다
 # 사용: edit.sh NAME [--user 사용자 이름] [--site 웹사이트] [--memo 메모]   (접두어 없이 이름만. 빈 문자열을 주면 그 칸을 비움. 사용자 이름은 비울 수 없음)
 # 출력: 고친 칸과 저장한 제목 · 사용자 이름 · 웹사이트 · 메모, 암호 길이. 바뀐 칸이 없으면 "바뀐 칸 없음"
-# 종료 코드: 0 성공(바뀐 칸 없음 포함), 1 실패, 2 사용법 오류, 44 항목 없음
+# 종료 코드: 0 성공(바뀐 칸 없음 포함), 1 실패(항목 변조 포함), 2 사용법 오류, 6 잠금 해제를 받지 못함(Touch ID), 44 항목 없음
 set -u
 dir=${0:A:h}
 source "$dir/autosync.zsh"
@@ -54,13 +54,19 @@ if (( ! ${#changed} )) && [[ $old_svc == "$title" ]]; then
   exit 0
 fi
 
-ks_pw_read "$old_svc" "$old_user" || { print "암호를 읽지 못해 고치지 않음: $old_svc"; exit 1; }
+ks_pw_read "$old_svc" "$old_user"
+rc=$?
+# 잠김 · 변조 문구는 ksagent 가 표준 오류로 냈다
+(( rc == 6 )) && exit 6
+(( rc == 0 )) || { print "암호를 읽지 못해 고치지 않음: $old_svc"; exit 1; }
 # ks_pw_write 는 저장한 값을 다시 읽어 같을 때만 성공. 그 뒤에만 예전 계정 · 예전 접두어 항목을 지움
 ks_pw_write "$title" "$user" "$site" "$memo" "$REPLY"
 rc=$?
 pw_len=${#REPLY}
 unset REPLY
-if (( rc == 2 )); then
+if (( rc == 6 )); then
+  exit 6
+elif (( rc == 2 )); then
   print "고치지 못함: 명령 줄이 너무 김 (사용자 이름 · 웹사이트 · 메모를 줄임)"
   exit 1
 elif (( rc != 0 )); then
