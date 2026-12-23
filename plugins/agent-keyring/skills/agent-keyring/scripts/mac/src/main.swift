@@ -55,6 +55,13 @@ case "test-vault":
     testVault()
 case "test-wrap":
     testWrap(Array(args.dropFirst()))
+case "test-settings":
+    guard Client.call(["op": "test-settings"]) != nil else { fail("상주 프로그램 없음", 1) }
+    exit(0)
+case "test-menu":
+    guard let r = Client.call(["op": "test-menu"]), let t = r["titles"] as? [String] else { fail("상주 프로그램 없음", 1) }
+    for x in t { print(x) }
+    exit(0)
 #endif
 case "check":
     print(Wrap.check(stdin: readStdin()))

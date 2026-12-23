@@ -150,10 +150,14 @@ enum Client {
         while Date() < until && (Proc.alive(pid) || ping() != nil) { usleep(20_000) }
     }
 
+    /// scripts/ 폴더(실행 파일 폴더의 윗 단계)
+    static func scriptsDir() -> String {
+        ((Proc.selfPath() as NSString).deletingLastPathComponent as NSString).deletingLastPathComponent
+    }
+
     /// 잠금 해제 뒤 받기 · 남은 평문 봉인(sync.sh --after-unlock). 결과를 기다리지 않는다
     static func afterUnlock() {
-        let scripts = ((Proc.selfPath() as NSString).deletingLastPathComponent as NSString).deletingLastPathComponent
-        let sync = scripts + "/sync.sh"
+        let sync = scriptsDir() + "/sync.sh"
         guard FileManager.default.fileExists(atPath: sync) else { return }
         spawnDetached(["/bin/zsh", sync, "--after-unlock"], stdin: nil)
     }

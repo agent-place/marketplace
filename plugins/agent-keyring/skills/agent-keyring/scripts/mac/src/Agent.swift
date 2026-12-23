@@ -185,6 +185,7 @@ final class AgentServer: NSObject {
     var timer: DispatchSourceTimer?
     var sources: [DispatchSourceSignal] = []
     var observers: [NSObjectProtocol] = []
+    var menuBar: MenuBar?
 
     init(mk bytes: [UInt8], idleSec: Int, maxSec: Int, nonce: String) {
         mk = UnsafeMutableRawBufferPointer.allocate(byteCount: 32, alignment: 16)
@@ -316,6 +317,22 @@ final class AgentServer: NSObject {
         guard let line = IO.readLine(fd, max: Agent.maxReq) else { close(fd); return }
         let proc = Proc.peerName(fd, selfPath: selfPath)
         let req = try? JSONSerialization.jsonObject(with: line)
+        #if KS_TEST
+        // 시험 빌드 전용: 메뉴 항목 제목. q 를 잡지 않고 메인 스레드에서 읽는다
+        if let r = req as? [String: Any], r["op"] as? String == "test-settings" {
+            DispatchQueue.main.sync { self.menuBar?.openSettings() }
+            _ = IO.writeAll(fd, Data("{\"ok\":true}\n".utf8))
+            close(fd)
+            return
+        }
+        if let r = req as? [String: Any], r["op"] as? String == "test-menu" {
+            let titles: [String] = DispatchQueue.main.sync { self.menuBar?.refresh(); return self.menuBar?.titles() ?? [] }
+            var d = IO.json(["ok": true, "titles": titles]); d.append(10)
+            _ = IO.writeAll(fd, d)
+            close(fd)
+            return
+        }
+        #endif
         // 만료됐으면 답하지 않고 정리한다(클라이언트는 연결 끊김으로 잠김 판정)
         let out: (Data, Bool)? = q.sync {
             if closing { return nil }
@@ -429,6 +446,7 @@ final class AgentServer: NSObject {
         t.start()
         let app = NSApplication.shared
         app.setActivationPolicy(.accessory)
+        menuBar = MenuBar(server: self)
         app.run()
         exit(0)
     }
