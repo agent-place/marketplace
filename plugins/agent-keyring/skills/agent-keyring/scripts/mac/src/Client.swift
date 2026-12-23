@@ -1,8 +1,9 @@
 import Foundation
 import CryptoKit
 
-// 클라이언트 명령: open · seal · request · status · lock · unlock · enable.
+// 클라이언트 명령: open · seal · request · status · lock · quit · unlock · enable.
 // 상주 프로그램이 없으면(소켓 없음 · 연결 거부 · 응답 없음) 잠긴 것으로 보고, --no-prompt 가 없으면 암묵 잠금 해제를 한다.
+// 잠긴 상주 프로그램(status locked, open · seal 에 locked 응답)이 있으면 잠김(종료 코드 6)으로 끝낸다.
 //  1. KS_LOCK 을 읽는다  2. unlock.lock(flock)으로 직렬화한다(다른 클라이언트가 이미 열었으면 창을 띄우지 않음)
 //  3. Touch ID 로 마스터 키를 푼다  4. 설정 HMAC 을 확인한다  5. 상주 프로그램을 시작하고 요청을 이어 처리한다
 // 잠금 해제에 성공하면 zsh <scripts>/sync.sh --after-unlock 을 분리 실행한다(표준 입출력 /dev/null).
@@ -60,11 +61,14 @@ enum Client {
         return o
     }
 
-    /// 응답하는 상주 프로그램의 status(ok:true). 없으면 nil
+    /// 응답하는 상주 프로그램의 status(ok:true, 잠겨 있어도). 없으면 nil
     static func ping() -> [String: Any]? {
         guard let s = call(["op": "status"]), s["ok"] as? Bool == true else { return nil }
         return s
     }
+
+    /// 잠긴 상주 프로그램의 응답인지(status 의 locked, open · seal 의 locked)
+    static func isLocked(_ o: [String: Any]) -> Bool { o["locked"] as? Bool == true }
 
     // MARK: KS_LOCK
 
@@ -129,7 +133,7 @@ enum Client {
         return pid
     }
 
-    /// 이미 응답하는 상주 프로그램이 있으면 lock 으로 끝낸 뒤 새로 띄우고, nonce 가 같은 응답을 15초까지 기다린다
+    /// 이미 응답하는 상주 프로그램이 있으면 quit 으로 끝낸 뒤 새로 띄우고, nonce 가 같은 응답을 15초까지 기다린다
     static func start(mk: SymmetricKey, idleSec: Int, maxSec: Int) throws {
         stopRunning()
         Agent.ensureConfDir()
@@ -151,11 +155,12 @@ enum Client {
         throw ClientError.failed(L("잠금 상주 프로그램을 시작하지 못했습니다", "Could not start the lock agent"), 1)
     }
 
-    /// 응답하는 상주 프로그램을 lock 으로 끝내고 프로세스가 사라질 때까지(최대 3초) 기다린다
+    /// 응답하는 상주 프로그램을 quit 으로 끝내고 프로세스가 사라질 때까지(최대 3초) 기다린다.
+    /// quit 을 모르는 3.4.0 상주 프로그램(unknown op)은 lock 으로 끝낸다(3.4.0 의 lock 은 종료)
     static func stopRunning() {
         guard let s = ping() else { return }
         let pid = pid_t((s["pid"] as? Int) ?? 0)
-        _ = call(["op": "lock"])
+        if call(["op": "quit"])?["error"] as? String == "unknown op" { _ = call(["op": "lock"]) }
         let until = Date().addingTimeInterval(3)
         while Date() < until && (Proc.alive(pid) || ping() != nil) { usleep(20_000) }
     }
@@ -181,10 +186,13 @@ enum Client {
 
     // MARK: 암묵 잠금 해제
 
-    /// 상주 프로그램이 응답하게 한다. 잠금 해제를 새로 했으면 true
+    /// 풀린 상주 프로그램이 응답하게 한다. 잠금 해제를 새로 했으면 true. 잠긴 상주 프로그램이 있으면 잠김
     @discardableResult
     static func ensureOpen(prompt: Bool) throws -> Bool {
-        if ping() != nil { return false }
+        if let s = ping() {
+            if isLocked(s) { throw ClientError.locked }
+            return false
+        }
         guard prompt else { throw ClientError.locked }
         let lock: LockFile
         switch readLock() {
@@ -198,7 +206,10 @@ enum Client {
         defer { close(lfd) } // 닫으면 flock 도 풀린다
         while flock(lfd, LOCK_EX) != 0 && errno == EINTR {}
         // 기다리는 동안 다른 클라이언트가 열었으면 창을 띄우지 않는다
-        if ping() != nil { return false }
+        if let s = ping() {
+            if isLocked(s) { throw ClientError.locked }
+            return false
+        }
         let mk = try Wrap.unwrap(lock: lock)
         guard lock.macValid(mk: mk) else {
             throw ClientError.failed(L("잠금 설정이 변조됨", "The lock settings were tampered with"), 1)
@@ -222,6 +233,7 @@ enum Client {
     static func parse(_ d: Data) throws -> [String: Any] {
         let o = try? JSONSerialization.jsonObject(with: d) as? [String: Any]
         guard let o = o, o["ok"] as? Bool == true else {
+            if let o = o, isLocked(o) { throw ClientError.locked }
             if o?["error"] as? String == "too large" { throw ClientError.failed(tooLargeMessage, 1) }
             throw ClientError.failed(L("상주 프로그램이 요청을 거부했습니다", "The lock agent rejected the request"), 1)
         }
@@ -301,11 +313,17 @@ enum Client {
         } catch { finish(error) }
     }
 
-    /// 창을 띄우지 않는다. 항상 0
+    /// 창을 띄우지 않는다. 항상 0. 잠긴 상주 프로그램이면 locked 와 그 설정(idleSec · maxSec) · 마지막 잠김 원인
     static func cmdStatus() -> Never {
         var res: [String: Any] = ["state": "off", "unlockedAt": NSNull(), "lastUsed": NSNull(), "idleSec": NSNull(),
                                   "maxSec": NSNull(), "maxAt": NSNull(), "expiresAt": NSNull(), "recent": [Any](), "last": NSNull()]
-        if let s = ping() {
+        let s = ping()
+        if let s = s, isLocked(s) {
+            res["state"] = "locked"
+            res["idleSec"] = s["idleSec"] ?? NSNull()
+            res["maxSec"] = s["maxSec"] ?? NSNull()
+            if let e = Agent.lastExit() { res["last"] = ["reason": e.reason, "at": e.at] }
+        } else if let s = s {
             res["state"] = "open"
             for k in ["unlockedAt", "lastUsed", "idleSec", "maxSec", "maxAt", "expiresAt", "recent"] { res[k] = s[k] ?? NSNull() }
         } else {
@@ -327,7 +345,14 @@ enum Client {
         exit(0)
     }
 
+    /// 응답하는 상주 프로그램을 잠근다(상주 프로그램은 남음). 없으면 그대로 0
     static func cmdLock() -> Never {
+        if ping() != nil { _ = call(["op": "lock"]) }
+        exit(0)
+    }
+
+    /// 응답하는 상주 프로그램을 끝낸다(메뉴 막대 아이콘도 사라짐). 없어도 0
+    static func cmdQuit() -> Never {
         stopRunning()
         exit(0)
     }

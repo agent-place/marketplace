@@ -75,6 +75,8 @@ case "status":
     Client.cmdStatus()
 case "lock":
     Client.cmdLock()
+case "quit":
+    Client.cmdQuit()
 case "unlock":
     Client.cmdUnlock()
 case "enable":

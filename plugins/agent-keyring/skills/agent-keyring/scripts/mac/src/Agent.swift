@@ -7,15 +7,18 @@ import CryptoKit
 //  - 프로토콜: 연결마다 JSON 요청 한 줄 -> JSON 응답 한 줄. 바이트를 모아 한 번에 해석한다(다바이트 문자 보존).
 //  - 시작 구간(소켓 확인 -> 지움 -> listen)은 agent.lock 폴더로 직렬화한다(10초 지나면 오래된 잠금으로 보고 가져옴).
 //  - 소켓은 umask 0177 로 만든 뒤 chmod 0600. 내가 만든 소켓 파일(inode)만 지운다.
-//  - 시간 규칙은 요청 직전과 최대 1분 간격으로 검사한다. 잠자기 · 사용자 전환 · 화면 잠금 · 신호 · lock 명령은 즉시 잠근다.
-//  - 마지막 종료 원인은 agent-exit.json({reason, at}, 0600)에 남긴다. running 은 실행 중(상주 프로그램이 없는데 이 값이면 강제 종료).
+//  - 상태는 풀림(mk 보유)과 잠김(mk 를 0 으로 덮음) 두 가지다. 잠겨도 프로세스 · 소켓 · 메뉴 막대 아이콘은 남고, open · seal 은 locked 로 답한다.
+//  - 잠금: lock 요청 · 메뉴 지금 잠그기 · 잠자기 · 사용자 전환 · 화면 잠금, 최대 시간이 있을 때의 유휴 만료.
+//  - 종료: 최대 시간 만료(마지막 잠금 해제 + maxSec, 없으면 30일. 잠겨 있어도), 최대 시간이 없을 때의 유휴 만료, 신호, quit 요청.
+//  - 시간 규칙은 요청 직전과 최대 1분 간격으로 검사한다.
+//  - 마지막 잠김 · 종료 원인은 agent-exit.json({reason, at}, 0600)에 남긴다. running 은 실행 중(상주 프로그램이 없는데 이 값이면 강제 종료).
 
 enum Agent {
     static let recentMax = 20
     static let maxReq = 4 * 1024 * 1024
     static let lockStaleSec = 10
     static let lockWaitSec: TimeInterval = 5
-    static let exitReasons: Set<String> = ["running", "idle", "max", "lock", "signal", "sleep", "switch", "screen"]
+    static let exitReasons: Set<String> = ["running", "idle", "max", "lock", "signal", "sleep", "switch", "screen", "quit"]
 
     static var sockPath: String { Wrap.confDir() + "/agent.sock" }
     static var exitFile: String { Wrap.confDir() + "/agent-exit.json" }
@@ -180,6 +183,8 @@ final class AgentServer: NSObject {
     let sock = Agent.sockPath
     var unlockedAt = Agent.now()
     var lastUsed = Agent.now()
+    /// 잠김(mk 를 0 으로 덮음). q 에서 읽고 바꾼다
+    var locked = false
     var recent: [[String: Any]] = []
     var owned: ino_t = 0
     var holdLock = false
@@ -201,19 +206,25 @@ final class AgentServer: NSObject {
 
     // MARK: 시간 규칙
 
+    /// 마지막 잠금 해제부터 종료까지의 시간. 최대 시간이 없으면(0) 30일
     func limit() -> Int { min(maxSec > 0 ? maxSec : Vault.maxSec, Vault.maxSec) }
 
+    /// 최대 시간 없음(KS_LOCK settings.maxSec 0). 이때 유휴 만료는 잠금이 아니라 종료다
+    func noMax() -> Bool { maxSec == 0 }
+
+    /// 다음 만료 시각. 잠겨 있으면 최대 시간만 본다
     func deadline() -> Int {
         var d = unlockedAt + limit()
-        if idleSec > 0 { d = min(d, lastUsed + idleSec) }
+        if !locked && idleSec > 0 { d = min(d, lastUsed + idleSec) }
         return d
     }
 
-    /// 만료됐으면 원인(max 가 먼저), 아니면 nil
-    func expiredReason() -> String? {
+    /// 만료됐으면 원인과 종료 여부(max 가 먼저), 아니면 nil.
+    /// 최대 시간 만료는 잠겨 있어도 종료다. 유휴 만료는 풀려 있을 때만 보며, 최대 시간이 있으면 잠금, 없으면 종료다
+    func expiry() -> (reason: String, exit: Bool)? {
         let now = Agent.now()
-        if now - unlockedAt > limit() { return "max" }
-        if idleSec > 0 && now - lastUsed > idleSec { return "idle" }
+        if now - unlockedAt > limit() { return ("max", true) }
+        if !locked && idleSec > 0 && now - lastUsed > idleSec { return ("idle", noMax()) }
         return nil
     }
 
@@ -224,10 +235,28 @@ final class AgentServer: NSObject {
         let t = DispatchSource.makeTimerSource(queue: q)
         t.schedule(deadline: .now() + .seconds(wait), leeway: .milliseconds(200))
         t.setEventHandler { [unowned self] in
-            if let r = self.expiredReason() { self.finish(r) } else { self.schedule() }
+            if let e = self.expiry() {
+                if e.exit { self.finish(e.reason) } else { self.lockDown(e.reason) }
+            } else {
+                self.schedule()
+            }
         }
         t.resume()
         timer = t
+    }
+
+    // MARK: 잠금
+
+    /// mk 를 0 으로 덮고 잠김으로 바꾼다. 프로세스 · 소켓은 남는다. 이미 잠겨 있으면 원인을 덮지 않는다. q 에서 부른다
+    func lockDown(_ reason: String) {
+        if closing { return }
+        if !locked {
+            memset_s(mk.baseAddress!, 32, 0, 32)
+            locked = true
+            Agent.writeExit(reason)
+            DispatchQueue.main.async { [weak self] in self?.menuBar?.refresh() }
+        }
+        schedule()
     }
 
     // MARK: 종료
@@ -255,7 +284,7 @@ final class AgentServer: NSObject {
     // MARK: 요청 처리 (q 에서)
 
     func status() -> [String: Any] {
-        ["ok": true, "unlockedAt": unlockedAt, "lastUsed": lastUsed, "idleSec": idleSec, "maxSec": limit(),
+        ["ok": true, "locked": locked, "unlockedAt": unlockedAt, "lastUsed": lastUsed, "idleSec": idleSec, "maxSec": limit(),
          "maxAt": unlockedAt + limit(), "expiresAt": deadline(), "nonce": nonce, "pid": Int(getpid()), "recent": recent]
     }
 
@@ -277,9 +306,14 @@ final class AgentServer: NSObject {
         case "status":
             return (status(), false)
         case "lock":
-            shutdown("lock")
+            lockDown("lock")
+            return (["ok": true], false)
+        case "quit":
+            // 응답을 쓰기 전에 mk 를 지우고 소켓을 치운다(응답 뒤 바로 끝낸다)
+            shutdown("quit")
             return (["ok": true], true)
         case "open", "seal":
+            if locked { return (["ok": false, "locked": true], false) }
             guard let items = r["items"] as? [Any] else { return (bad, false) }
             let key = SymmetricKey(data: UnsafeRawBufferPointer(mk))
             var values: [Any] = []
@@ -342,10 +376,14 @@ final class AgentServer: NSObject {
             return
         }
         #endif
-        // 만료됐으면 답하지 않고 정리한다(클라이언트는 연결 끊김으로 잠김 판정)
+        // 만료로 끝나야 하면 답하지 않고 정리한다(클라이언트는 연결 끊김으로 잠김 판정).
+        // 만료로 잠가야 하면 잠근 뒤 요청을 잠긴 상태로 처리한다
         let out: (Data, Bool)? = q.sync {
             if closing { return nil }
-            if let r = expiredReason() { shutdown(r); return (Data(), true) }
+            if let e = expiry() {
+                if e.exit { shutdown(e.reason); return (Data(), true) }
+                lockDown(e.reason)
+            }
             let (res, quit) = handle(req, proc: proc)
             var d = IO.json(res); d.append(10)
             return (d, quit)
@@ -417,16 +455,16 @@ final class AgentServer: NSObject {
         }
     }
 
-    @objc func screenLocked(_ n: Notification) { q.async { self.finish("screen") } }
+    @objc func screenLocked(_ n: Notification) { q.async { self.lockDown("screen") } }
 
     func watchEvents() {
         let ws = NSWorkspace.shared.notificationCenter
-        // 잠자기는 알림 처리기가 돌아오기 전에 mk 를 지우도록 q.sync(돌아오지 않고 끝난다)
+        // 잠자기는 알림 처리기가 돌아오기 전에 mk 를 지우도록 q.sync
         observers.append(ws.addObserver(forName: NSWorkspace.willSleepNotification, object: nil, queue: nil) { [unowned self] _ in
-            self.q.sync { self.finish("sleep") }
+            self.q.sync { self.lockDown("sleep") }
         })
         observers.append(ws.addObserver(forName: NSWorkspace.sessionDidResignActiveNotification, object: nil, queue: nil) { [unowned self] _ in
-            self.q.async { self.finish("switch") }
+            self.q.async { self.lockDown("switch") }
         })
         // AppKit 앱은 비활성일 때 분산 알림을 미루므로 즉시 받도록 등록한다
         DistributedNotificationCenter.default().addObserver(self, selector: #selector(screenLocked(_:)),

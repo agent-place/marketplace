@@ -1815,7 +1815,7 @@ function durText(sec) {
 /** 설정 요약 "마지막 사용 후 <기간>, 최대 <기간>" */
 const lockSettingsText = (idleSec, maxSec) => `마지막 사용 후 ${durText(idleSec)}, 최대 ${durText(maxSec)}`;
 
-/** 표준 입력 JSON {idleSec, maxSec[, kind]} 확인. maxSec 0(비움)은 30일 */
+/** 표준 입력 JSON {idleSec, maxSec[, kind]} 확인. maxSec 0(비움)은 최대 시간 없음(0 으로 저장) */
 function lockInput() {
   let o = null;
   try {
@@ -1833,7 +1833,7 @@ function lockInput() {
     throw new KsError('입력 형식 오류: {idleSec, maxSec}', 1);
   }
   const idleSec = sec(o.idleSec, '마지막 사용 후 시간');
-  const maxSec = sec(o.maxSec, '최대 시간') || LOCK_MAX_SEC;
+  const maxSec = sec(o.maxSec, '최대 시간');
   // kind 는 시험 빌드의 감싸기 종류를 고르는 전달용. 배포 ksagent 는 test 를 거부한다
   return o.kind === undefined ? { idleSec, maxSec } : { idleSec, maxSec, kind: o.kind };
 }
@@ -1985,7 +1985,7 @@ function lockProblemLines(r) {
 
 /**
  * lock-enable(셋업 창은 input 을 직접 넘김): sync.lock 안에서 KS_LOCK 재확인 -> ksagent enable(Touch ID 로 잠금 해제 확인, 거부면 6 으로 아무것도 바꾸지 않음)
- * -> KS_LOCK 저장(실패하면 lock 후 중단) -> 평문 항목 전부 봉인
+ * -> KS_LOCK 저장(실패하면 quit 후 중단) -> 평문 항목 전부 봉인
  */
 function lockEnable(input0) {
   const input = input0 || lockInput();
@@ -2003,7 +2003,7 @@ function lockEnable(input0) {
       kcWrite(LOCK_ITEM, '', lockJson);
     } catch (e) {
       try {
-        agent(['lock'], undefined, true);
+        agent(['quit'], undefined, true);
       } catch (e2) {
         // 상주 프로그램을 끝내지 못해도 원래 오류를 낸다
       }
@@ -2023,7 +2023,7 @@ function lockEnable(input0) {
   return line;
 }
 
-/** lock-disable: 잠금 해제(잠겨 있으면 Touch ID) -> sync.lock 안에서 KS_LOCK 재확인 -> 모두 연 뒤에 평문으로 쓴다 -> KS_LOCK 삭제(실패하면 오류) -> ksagent lock */
+/** lock-disable: 잠금 해제(잠겨 있으면 Touch ID) -> sync.lock 안에서 KS_LOCK 재확인 -> 모두 연 뒤에 평문으로 쓴다 -> KS_LOCK 삭제(실패하면 오류) -> ksagent quit */
 function lockDisable() {
   if (!kcExists(LOCK_ITEM)) {
     throw new KsError('잠금을 쓰지 않습니다', 1);
@@ -2069,8 +2069,8 @@ function lockDisable() {
       throw new KsError(`잠금 설정을 지우지 못했습니다: ${PREFIX}${LOCK_ITEM} (값은 평문으로 저장됨, 다시 실행하십시오)`, 1);
     }
     LOCK_ON = false;
-    // sync.lock 을 놓기 전에 상주 프로그램을 끝낸다(놓은 뒤 다른 프로세스가 열린 상주 프로그램으로 봉인하지 않게)
-    agent(['lock'], undefined, true);
+    // sync.lock 을 놓기 전에 상주 프로그램을 끝낸다(놓은 뒤 다른 프로세스가 열린 상주 프로그램으로 봉인하지 않게, 메뉴 막대 아이콘도 남지 않게)
+    agent(['quit'], undefined, true);
     return sealed.length;
   });
   if (!res) {
@@ -2133,6 +2133,7 @@ const LOCK_REASON = {
   switch: '사용자 전환',
   signal: '종료 신호',
   running: '강제 종료됨',
+  quit: '키링 끝내기',
 };
 
 /** lock-status: 상태 줄들(비밀 값 없음) */
@@ -2183,7 +2184,7 @@ function lockStatus() {
  *   2. Bitwarden · 폴더 연결 해지(내부 항목 · 기준 상태 · 설정, 원래 수정 시각 기록부). 다시 연결하면 첫 동기화(합치기)라 지운 항목이 다른 기기로 퍼지지 않는다.
  *      폴더는 초기화 표시(markReset)를 남겨, 다시 연결한 뒤 첫 동기화가 폴더의 이 PC 예전 파일에서 항목을 받게 한다
  *   3. ks1: 값 항목 · KS_BW_* · KS_FOLDER_KEY 를 지우고, 모두 지웠으면 KS_LOCK 을 지운다(평문 항목은 남김)
- *   4. 상주 프로그램 종료(ksagent lock, 창 없음)
+ *   4. 상주 프로그램 종료(ksagent quit, 창 없음)
  * @return {string} 결과 줄
  */
 function lockReset() {
@@ -2254,7 +2255,7 @@ function resetLocked() {
   }
   LOCK_ON = false;
   try {
-    agent(['lock'], undefined, true);
+    agent(['quit'], undefined, true);
   } catch (e) {
     // 상주 프로그램이 없거나 끝내지 못해도 초기화는 끝났다(KS_LOCK 이 없으면 값을 열지 않음)
   }
@@ -3864,8 +3865,8 @@ function lockTabState() {
 }
 
 /**
- * 잠금 탭 [저장]. 시간 칸은 일 · 시 · 분(숫자, 비우면 0)이고 묶음마다 합계 30일까지다. 최대 유지를 비우면 30일.
- * 사용 안 함이고 여섯 칸이 모두 비었으면 idleD 칸 오류. 그 밖에 비워 둔 칸은 0 이다(사용 중이고 모두 비우면 리눅스와 같이 마지막 사용 후 0 = 안 씀, 최대 30일로 바꿈).
+ * 잠금 탭 [저장]. 시간 칸은 일 · 시 · 분(숫자, 비우면 0)이고 묶음마다 합계 30일까지다. 최대 유지를 비우면 최대 시간 없음(0).
+ * 사용 안 함이고 여섯 칸이 모두 비었으면 idleD 칸 오류. 그 밖에 비워 둔 칸은 0 이다(사용 중이고 모두 비우면 마지막 사용 후 0 = 안 씀, 최대 시간 없음으로 바꿈).
  * 사용 안 함이면 lock-enable(ksagent enable 이 잠금 해제를 확인하는 Touch ID 창을 띄움), 사용 중이면 lock-settings(Touch ID). 칸이 정해진 실패는 e.field(idleD · maxD)
  * 시험 단계(KS_SETUP_SCRIPT)의 lockKind 는 ksagent 시험 빌드의 감싸기 종류(배포 ksagent 는 test 를 거부)
  * @return {string} 결과 줄
@@ -3899,7 +3900,7 @@ function saveLock(state) {
   if (idleSec > LOCK_MAX_SEC || maxSec > LOCK_MAX_SEC) {
     throw setupError('최대 30일입니다', idleSec > LOCK_MAX_SEC ? 'idleD' : 'maxD');
   }
-  const input = { idleSec, maxSec: maxSec || LOCK_MAX_SEC };
+  const input = { idleSec, maxSec };
   if (KS_SETUP_SCRIPT && KS_SETUP_STEP && KS_SETUP_STEP.lockKind) {
     input.kind = KS_SETUP_STEP.lockKind;
   }

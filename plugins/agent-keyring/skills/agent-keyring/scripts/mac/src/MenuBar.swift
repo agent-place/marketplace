@@ -4,7 +4,7 @@ import AppKit
 // 메뉴 막대 아이콘과 메뉴(serve 프로세스, 메인 스레드).
 //  - 첫 줄: 잠금 해제됨 · <남은 시간> 뒤 잠김 (남은 시간 = min(유휴 만료, 최대 만료))
 //  - 최근 요청 5개: <이름> · <프로그램> · <HH:mm> (최신 먼저)
-//  - 지금 잠그기: 즉시 잠금(shutdown "lock"), 설정…: bw.js setup(잠금 탭)
+//  - 지금 잠그기: 즉시 잠금(lockDown "lock", 상주 프로그램은 남음), 설정…: bw.js setup(잠금 탭)
 // 상태는 상주 프로그램의 직렬 큐 q 에서만 읽고 바꾼다. AppKit 작업은 메인 스레드에서 한다.
 
 final class MenuBar: NSObject, NSMenuDelegate {
@@ -101,7 +101,7 @@ final class MenuBar: NSObject, NSMenuDelegate {
 
     @objc func lockNow() {
         let s = server
-        s.q.async { s.finish("lock") }
+        s.q.async { s.lockDown("lock") }
     }
 
     /// osascript -l JavaScript <scripts>/bw.js setup (KS_SETUP_TAB=lock), 기다리지 않음
