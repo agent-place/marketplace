@@ -170,7 +170,7 @@ If you forget the PIN, reset it with [Forgot PIN] on the Lock tab of the setup w
 
 - It runs only after you choose [Reset] on the confirmation screen. The button selected first is [Cancel]
 - It works without the PIN or Android Keystore. It also runs while locked or after the Keystore key is lost
-- If a sync is in progress, the reset does not run and shows "A sync is in progress" with the path of the sync lock folder (`sync.lock`). Nothing is deleted. A lock left by a sync that was killed is not removed automatically. If no sync is running, delete the folder shown and run the reset again
+- If a sync is in progress, the reset does not run and shows "A sync is in progress" with the path of the sync lock folder (`sync.lock`). Nothing is deleted. A lock left by a sync that was killed is reclaimed automatically when its holder process no longer exists (judged by the process number in `sync.lock/owner`; with no number, when the folder is older than 10 seconds). A lock held by a live process is left as is
 - Steps
   1. Disconnects Bitwarden and the sync folder (internal items, sync baseline, original modification time record, settings). This device's file in the folder is not deleted
   2. Deletes the encrypted items, the Bitwarden and folder sync internal items (`KS_BW_*`, `KS_FOLDER_KEY`), the lock settings (`KS_LOCK`) and the PIN failure record. Unencrypted items remain. However, an item whose real password starts with `ks1:` cannot be told apart from an encrypted value, so it is deleted too
@@ -188,6 +188,8 @@ When the lock is set up, the password of each item is encrypted (`ks1:`, AES-256
 
 User names, websites and memos are not encrypted. The list can therefore be viewed while locked.
 
+The resident program is the app bundle `scripts/mac/AgentKeyring.app` (executable `Contents/MacOS/ksagent`). Activity Monitor and the Touch ID window show its display name "키링" ("Agent Keyring" on an English OS). Even when locked, the resident program and the menu bar icon stay, and only the master key is cleared from memory.
+
 **Setup**
 
 Ask the agent "키링 잠금 켜줘" (turn on the keyring lock), or open the setup window (`osascript -l JavaScript scripts/bw.js setup`) and go to the Lock tab. Enter the times in days, hours and minutes fields.
@@ -195,10 +197,11 @@ Ask the agent "키링 잠금 켜줘" (turn on the keyring lock), or open the set
 | Field | Rule |
 |---|---|
 | After last use (마지막 사용 후) | Locks once this time has passed since the last request. If all fields are empty, the lock does not use idle time |
-| Maximum (최대 유지) | Locks once this time has passed since unlocking. If all fields are empty, it is 30 days |
+| Maximum (최대 유지) | Ends the keyring once this time has passed since unlocking (see "Lifetime rules"). If all fields are empty, there is no maximum time |
 | Limit | Each group totals 30 days or less. When setting up the lock for the first time, fill in at least one time field |
 
 - Recommended example: 15 minutes after last use, 4 hours maximum
+- Saving with the maximum empty shows "최대 사용 안 함" (maximum not used) in the result message
 - [Save]: when the lock is not in use, turns it on and encrypts every plaintext item in the keychain. When it is in use, changes only the times. Turning the lock on and changing settings need Touch ID approval
 - When turning the lock on, it first checks once with Touch ID that unlocking works, before encrypting anything. If not approved, nothing changes
 - [Turn off]: turns every value back into plaintext and stops using the lock. A confirmation screen comes first
@@ -210,7 +213,7 @@ Ask the agent "키링 잠금 켜줘" (turn on the keyring lock), or open the set
 - While the lock is on, when a command that needs a value meets a locked value, a Touch ID window opens automatically. If approved, the command continues
 - If Touch ID is unavailable (for example, the lid is closed), approve with Apple Watch or the login password
 - It locks immediately on sleep, screen lock, user switch, "Lock Now" in the menu bar, or `lock.sh lock`. Restarting the Mac also locks it
-- It locks at whichever comes first: the time after last use or the maximum time
+- A locked resident program unlocks itself with Touch ID. The "잠금 해제…" (Unlock…) menu item and a command that requests a value open the same window
 - After unlocking, if sync is connected, one pull runs in the background. It runs regardless of the pull interval and the command does not wait for it
 - While locked, listing and the background pull do not show a Touch ID window. If sync is connected and auto sync is not turned off, "잠겨 있어 동기화를 건너뜀" (skipped sync because locked) is shown
 
@@ -220,16 +223,30 @@ Ask the agent "키링 잠금 켜줘" (turn on the keyring lock), or open the set
 | `scripts/lock.sh lock` | Locks immediately |
 | `scripts/lock.sh unlock` | Shows the Touch ID window and unlocks |
 
+**Lifetime rules**
+
+| Setting | When the time after last use passes | When it ends |
+|---|---|---|
+| Maximum time set | Locks. The resident program and the icon stay | Once the maximum time since the last unlock passes, it exits even while locked. The icon disappears |
+| No maximum time (empty) | Exits. The icon disappears | Even with continued use, it exits 30 days after the last unlock |
+
+- The maximum time is counted from each unlock. A maximum of 30 days is a real 30 days
+- After it exits, the next request for a value shows the Touch ID window and starts the resident program again
+
 **Exit code 6**
 
 - When the unlock is not granted (Touch ID cancelled, no response for 60 seconds, an SSH session that cannot show the window, a background run), the command prints "키링이 잠겨 있습니다. Touch ID 로 잠금 해제를 승인한 뒤 다시 시도하십시오." (the keyring is locked; approve the unlock with Touch ID, then try again) and exits with code 6. On an English OS it prints "The keyring is locked. Approve the unlock with Touch ID, then try again."
 - The agent tells you, asks you to approve Touch ID, and runs the same command once more after approval
 - If a Touch ID window you did not ask for appears, cancel it instead of approving. Other programs can show a window that looks the same
+- A session without a screen (SSH) gets no window on the Mac's screen even when a locked resident program exists, and exits with code 6
 
 **Menu bar**
 
-- The menu bar shows an open-padlock icon only while unlocked. It does not appear in the Dock
-- The menu has "잠금 해제됨 · N분 뒤 잠김" (unlocked, locks in N minutes; "Unlocked · locks in Nm" on an English OS), the 5 latest requests (name · program · time), "지금 잠그기" (Lock Now) and "설정…" (Settings…). Recent requests do not show values
+- While the resident program is running, the menu bar shows a key-ring icon: filled while unlocked, outline while locked. It does not appear in the Dock
+- The icon stays after locking. It disappears once the maximum time has passed or after "키링 끝내기" (Quit Keyring). On a macOS without the key-ring symbol, the `key.fill` and `key` symbols are used instead
+- Menu while unlocked: "잠금 해제됨 · N분 뒤 잠김" (unlocked, locks in N minutes), the 5 latest requests (name · program · time), "지금 잠그기" (Lock Now), "설정…" (Settings…), "키링 끝내기" (Quit Keyring)
+- Menu while locked: "잠김 · <reason> <time>" (locked), "잠금 해제…" (Unlock…), recent requests, "설정…", "키링 끝내기". "잠금 해제…" shows the Touch ID window
+- Recent requests do not show values. Turning the lock off and lock reset also end the resident program. From the command line, `ksagent quit` ends it
 
 **Moving to a new Mac**
 
@@ -262,7 +279,11 @@ Reset can only be run from [Reset lock] on the setup window's Lock tab. No comma
 - Encrypted values (`ks1:`) are not sent to Bitwarden or the sync folder. Sync exchanges unencrypted values while unlocked
 - An item whose real password starts with `ks1:` cannot be told apart from an encrypted value, so it is not sent to Bitwarden or the sync folder ("암호화된 값은 보내지 않음: name" (not sending encrypted value: name)). Use that item on this Mac only
 - A Mac without Secure Enclave (an Intel Mac without a T2 chip) cannot use the lock. The Lock tab shows "이 Mac 은 Secure Enclave 가 없어 잠금을 사용할 수 없습니다." (this Mac has no Secure Enclave, so the lock cannot be used)
-- A session without a screen (SSH) cannot show a Touch ID window, so requesting a locked value ends with exit code 6
+- A session without a screen (SSH) cannot show a Touch ID window, so requesting a locked value ends with exit code 6 without a window, even when a locked resident program exists
+- A tmux or screen session started in the GUI session and attached over SSH shares the console security session, so a Touch ID window can appear on the Mac's screen. Only a person at the Mac can approve it
+- If a locked resident program is force-killed (`kill -9`), `status` shows the previous lock reason, not "강제 종료됨" (killed)
+- An already-locked resident program keeps the first lock reason
+- The Windows `sync.lock` is not yet reclaimed automatically. macOS and Linux reclaim a stale `sync.lock` whose holder process no longer exists
 - Screen lock and sleep lock the keyring at once. Unlocking locally and then using values over SSH works only while the Mac's screen stays unlocked
 - The real behavior of Touch ID, a closed lid, sleep, user switch, the menu bar, SSH and restart is not covered by the automated tests and is checked by a person
 
@@ -721,6 +742,7 @@ Detailed changes for each version and the actions needed when upgrading are reco
 
 | Version | Main changes |
 |---|---|
+| 3.5.0 | macOS lock improvements. The resident program and the menu bar icon stay after locking (key-ring icon, "잠금 해제…" (Unlock…), "키링 끝내기" (Quit Keyring)), lifetime rules (with and without a maximum time), the resident program became the app bundle "키링" (`scripts/mac/AgentKeyring.app`), `ksagent quit`, a locked resident program unlocks itself with Touch ID, an empty maximum means no maximum time. Automatic reclaim of a stale `sync.lock` whose holder process no longer exists (macOS, Linux) |
 | 3.4.0 | Added the macOS Touch ID lock (optional, off by default). Passwords are encrypted (`ks1:`) with a master key wrapped by a Secure Enclave key and unlocked with Touch ID. Lock tab in the setup window (time rules: after last use, maximum), `scripts/lock.sh status`, `lock`, `unlock`, immediate lock on sleep, screen lock and user switch, menu bar, exit code 6 while locked, one pull after unlocking, [Reset lock]. Not available on Macs without Secure Enclave |
 | 3.3.0 | Added the Linux PIN lock (optional, off by default): Lock tab in the setup window, `keyring.js unlock`, `lock`, `status`, exit code 6 while locked (sync included), PIN screen and rerun for commands run directly in a terminal, one pull after unlocking, [Forgot PIN] reset on the Lock tab, last lock reason in `status`. On Termux, Android Keystore is used when Termux:API is installed. Skill docs (SKILL.md, references) rewritten in English with the Korean sources (`*.ko.md`) kept alongside; the agent replies in the language asked for in the conversation or the language of the OS locale |
 | 3.2.0 | Save window and setup window shown in English depending on the system language (can be set with `AGENT_KEYRING_LANG`). Added the English manual (README.en.md) and updated the manual's screenshots |

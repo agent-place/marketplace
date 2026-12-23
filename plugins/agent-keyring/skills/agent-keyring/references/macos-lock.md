@@ -7,6 +7,9 @@ This is an optional feature that locks saved passwords with Touch ID. It is off 
 When turned on, the password of each item is encrypted (`ks1:`, AES-256-GCM) with a per-device master key and stored in the keychain. The master key is wrapped with a Secure Enclave key of this Mac. Once Touch ID approves, the resident program `ksagent` keeps it in memory only.
 User names, websites and memos are not encrypted. While locked, the list and `get NAME user|site|memo` still work.
 
+The resident program is the app bundle `$D/mac/AgentKeyring.app`, and its executable is `$D/mac/AgentKeyring.app/Contents/MacOS/ksagent`. Activity Monitor and the Touch ID window show its display name `키링` (`Agent Keyring` on an English OS).
+Even when locked, the resident program and the menu bar icon stay, and only the master key is cleared from memory.
+
 ## Turning on, changing settings, turning off
 - When the user says "키링 잠금 켜줘" (turn on the keyring lock), open the setup window and tell them to move to the Lock tab (`osascript -l JavaScript $D/bw.js setup`, timeout 300000). `설정…` (Settings…) in the menu bar opens the Lock tab directly
 - There are two groups of time fields, each entered as days, hours and minutes
@@ -14,7 +17,7 @@ User names, websites and memos are not encrypted. While locked, the list and `ge
   | Field | Rule |
   |---|---|
   | 마지막 사용 후 (After last use) | Locks once this time has passed since the last request. If all are empty, the lock does not use idle time |
-  | 최대 유지 (Maximum) | Locks once this time has passed since unlocking. If all are empty, it is 30 days |
+  | 최대 유지 (Maximum) | Ends the keyring once this time has passed since unlocking (see "Lifetime rules" below). If all are empty, there is no maximum time (it exits after the time since last use, with a 30-day cap since unlocking) |
   | Limit | Each group totals 30 days (2,592,000 seconds) or less. When turning the lock on, fill in at least one time field |
 
   - Recommended example: 15 minutes after last use, 4 hours maximum
@@ -22,6 +25,7 @@ User names, websites and memos are not encrypted. While locked, the list and `ge
   - When turning on, it first checks once with Touch ID that unlocking works, before encrypting anything. If not approved, nothing changes (items stay plaintext, the lock stays off)
 - [끄기] (Turn off): turns every value back into plaintext and turns the lock off. A confirmation window comes first. If locked, Touch ID approval is requested first
 - [잠금 초기화] (Reset lock): see "Lock reset" below
+- Saving with the maximum empty shows `최대 사용 안 함` (maximum not used) in the result message
 - The AI does not choose the times or settings. The user enters them in the window. `lock.sh` cannot turn the lock on or off or change settings
 
 ## Unlocking and time rules
@@ -29,15 +33,29 @@ User names, websites and memos are not encrypted. While locked, the list and `ge
   - If approved, the command continues. If Touch ID is unavailable (for example, the lid is closed), approve with Apple Watch or the login password
   - If several commands request an unlock at the same time, one window opens; once it is approved, the waiting commands continue without a window. If the window is cancelled, the waiting commands open their windows one after another
   - After approval, if sync is connected, one pull runs in the background (regardless of the interval, without making the command wait). Items that remain plaintext are encrypted again at that point
-- The time rules are N after last use and at most M after unlocking. The lock happens at whichever comes first
+- A locked resident program unlocks itself with Touch ID. The menu bar's `잠금 해제…` (Unlock…) and a command that requests a value open the same window
+- The time rules are N after last use and at most M after unlocking (see "Lifetime rules" below)
 - Immediate lock: sleep, screen lock, user switch (fast user switching), `지금 잠그기` (Lock Now), `lock.sh lock`. Restarting the Mac also locks it
 - If the resident program was killed and only the socket file remains, it counts as locked
 - While locked, listing and `sync.sh --pull` (the background pull) do not open a Touch ID window. If sync is connected and auto sync is not turned off, only one line `잠겨 있어 동기화를 건너뜀` (skipped sync because locked) goes to standard error. A `sync` run directly has to open values, so the Touch ID window appears
+
+## Lifetime rules
+What happens when time passes depends on whether a maximum time (the 최대 유지 field) is set.
+
+| Setting | When the time after last use passes | When it ends |
+|---|---|---|
+| Maximum time set | Locks. The resident program and the icon stay | Once the maximum time since the last unlock passes, it exits even while locked. The icon disappears |
+| No maximum time (empty) | Exits. The icon disappears | Even with continued use, it exits 30 days after the last unlock |
+
+- The maximum time is counted from each unlock. It is not cleared while locked, so a locked keyring also exits once the maximum time passes
+- A maximum of 30 days is a real 30 days
+- After it exits, the next request for a value shows the Touch ID window and starts the resident program again
 
 ## Exit code 6
 When the unlock is not granted, the command ends with exit code 6 and standard error `키링이 잠겨 있습니다. Touch ID 로 잠금 해제를 승인한 뒤 다시 시도하십시오.` (the keyring is locked; approve the unlock with Touch ID, then try again). The command is not run.
 On an English OS the same message comes in English: `The keyring is locked. Approve the unlock with Touch ID, then try again.`
 - Causes: the Touch ID window was cancelled, no response for 60 seconds, a session that cannot show the window (such as an SSH login), or a run that blocks the window, such as the background pull (`--no-prompt`)
+- A session without a screen (SSH) gets no window on the Mac's screen even when a locked resident program exists, and exits with code 6
 - What the AI does
   1. Tell the user in one line and ask them to approve Touch ID
   2. After approval, run the same command once more. The window appears again. An SSH session cannot show the window, so tell the user to unlock with `lock.sh unlock` in a local terminal on the Mac (an unlocked state also applies to SSH commands). Screen lock and sleep lock the keyring at once, so this works only while the Mac's screen stays unlocked
@@ -55,18 +73,26 @@ On an English OS the same message comes in English: `The keyring is locked. Appr
 | `$D/lock.sh lock` | Locks now. Exit code 0 even if already locked |
 | `$D/lock.sh unlock` | Opens the Touch ID window and unlocks. If already unlocked, 0 without a window. 6 if not granted |
 
-- While locked, `status` shows the last lock reason as `마지막 잠김: <reason> (time)` (last locked: reason). The reasons are `미사용 시간 초과` (idle time exceeded), `최대 시간 도달` (maximum time reached), `지금 잠그기` (Lock Now), `잠자기` (sleep), `화면 잠금` (screen lock), `사용자 전환` (user switch), `종료 신호` (termination signal) and `강제 종료됨` (killed)
+- While locked, `status` shows the last lock reason as `마지막 잠김: <reason> (time)` (last locked: reason). The reasons are `미사용 시간 초과` (idle time exceeded), `최대 시간 도달` (maximum time reached), `지금 잠그기` (Lock Now), `잠자기` (sleep), `화면 잠금` (screen lock), `사용자 전환` (user switch), `종료 신호` (termination signal), `키링 끝내기` (Quit Keyring) and `강제 종료됨` (killed)
 - While unlocked, it shows up to the 5 latest `최근 요청: <action> <name> <time>` (recent request) lines, and adds `N시간 뒤 잠김` (locks in N hours) when less than 1 day remains until the next lock (whichever of the two time rules comes first), or `N분 뒤 잠김` (locks in N minutes) when less than 1 hour remains
 - When the user says "키링 잠가줘" (lock the keyring), run `lock.sh lock`. When they say "잠금 상태" (lock status), run `lock.sh status`
 - Unless the user asked, the AI does not open an unlock window with `lock.sh unlock`. Retrying after exit code 6 also happens after telling the user
 
 ## Menu bar
-- The menu bar shows an open-padlock icon only while unlocked. It does not appear in the Dock. When locked, the icon disappears
-- Menu
+- While the resident program is running, the menu bar shows a key-ring icon: filled while unlocked, outline while locked. It does not appear in the Dock
+- The icon stays after locking. It disappears once the maximum time has passed or after `키링 끝내기` (Quit Keyring)
+- On a macOS without the key-ring symbol, the `key.fill` and `key` symbols are used instead
+- Menu while unlocked
   - First line: `잠금 해제됨 · N분 뒤 잠김` (Unlocked, locks in N minutes; `Unlocked · locks in Nm` on an English OS). The remaining time is whichever of the two time rules comes first
   - Up to 5 recent requests: `name · program · HH:mm`, newest on top
   - `지금 잠그기` (Lock Now): locks immediately
   - `설정…` (Settings…): opens the setup window on the Lock tab
+  - `키링 끝내기` (Quit Keyring): ends the resident program (last lock reason `키링 끝내기`)
+- Menu while locked
+  - First line: `잠김 · <reason> <HH:mm>` (Locked; `Locked · <reason> <HH:mm>` on an English OS)
+  - `잠금 해제…` (Unlock…): opens the Touch ID window and unlocks
+  - Recent requests (not cleared by locking), `설정…`, `키링 끝내기`
+- Turning the lock off and lock reset also end the resident program, so no icon stays. From the command line, `ksagent quit` ends it
 - Recent requests contain no values. Only the name, the requesting program and the time are shown
 
 ## Another Mac, and Macs without Secure Enclave
@@ -80,7 +106,7 @@ On an English OS the same message comes in English: `The keyring is locked. Appr
 A recovery path for states that Touch ID cannot unlock (settings moved from another Mac, a lost Secure Enclave key, and so on). It runs only from [잠금 초기화] on the setup window's Lock tab. `lock.sh` and `bw.js` have no command for it (the AI does not run it).
 - Confirmation window: it says that all encrypted items on this Mac, the Bitwarden and folder connection info and the lock settings are deleted and the lock is turned off
 - It works without Touch ID. It can run while locked, and no Touch ID window appears
-- If a sync is in progress (`sync.lock`), it refuses and deletes nothing. Message: `동기화가 진행 중입니다(<설정 폴더>/sync.lock). 진행 중인 동기화가 없으면 이 폴더를 지운 뒤 다시 실행하십시오.` (a sync is in progress; if none is running, delete this folder and run again)
+- If a sync is in progress (`sync.lock`), it refuses and deletes nothing. A stale `sync.lock` whose holder process no longer exists is reclaimed automatically and does not cause a refusal (see "Stale sync.lock" below). Message: `동기화가 진행 중입니다(<설정 폴더>/sync.lock). 진행 중인 동기화가 없으면 이 폴더를 지운 뒤 다시 실행하십시오.` (a sync is in progress; if none is running, delete this folder and run again)
 - If any item could not be read, it refuses because it cannot tell whether the item is `ks1:` (`값을 읽지 못한 항목이 있어 잠금을 초기화하지 않았습니다: <name> ...`, the lock was not reset because some items could not be read). Check keychain access and run again
 - Order
   1. Disconnect Bitwarden and the folder (internal items, base state, original-modification-time ledger, settings). This Mac's file in the folder is not deleted
@@ -93,6 +119,13 @@ A recovery path for states that Touch ID cannot unlock (settings moved from anot
   - Do not use [해지] on the Folder tab before the first sync finishes. If you disconnect and connect again, the items in the old file are treated as deleted on other devices
 - Items that were not synced with Bitwarden or a sync folder cannot be recovered
 
+## Stale sync.lock
+`sync.sh` and `bw.js` (turn on, turn off, reseal, lock reset) block concurrent runs with the `sync.lock` folder in the config folder. The holder's process number is written to `sync.lock/owner`.
+- If the holding process no longer exists, the lock counts as stale: it is reclaimed automatically and the command continues. If there is no `owner`, the lock counts as stale only when the folder is older than 10 seconds
+- Reclaiming is done by renaming the folder, so only one process succeeds even when several try at once
+- A lock held by a live process is not reclaimed. The command then ends with `다른 동기화가 진행 중입니다` (another sync is in progress)
+- Windows does not reclaim it yet (see the limits above)
+
 ## Protection scope and limits
 - While locked, copying keychain items, backups or settings files yields only encrypted values (`ks1:`). The master key can only be unwrapped with this Mac's Secure Enclave key, and every unwrap needs Touch ID (or Apple Watch, or login password) approval
 - While unlocked, a program running with the same user's permission can request values from the resident program. The lock does not stop this request. Check recent requests in the menu bar and with `lock.sh status`
@@ -100,6 +133,10 @@ A recovery path for states that Touch ID cannot unlock (settings moved from anot
 - When the lock is turned on, a verification value (HMAC) made with the master key is attached to the settings (time rules). An attempt to lengthen the time limit by editing the settings is rejected as tampering. Swapping an item's user or website is also rejected as tampering
 - `ks1:` values are not uploaded to Bitwarden and are not written to the sync folder file. Sync exchanges plaintext while unlocked
 - A real password that starts with `ks1:` cannot be told apart from an encrypted value. It is refused for upload and folder writes (`암호화된 값은 보내지 않음: NAME`, not sending encrypted value). Use that item on this Mac only. Lock reset also treats it as an encrypted item and deletes it
-- A session without a screen (SSH) cannot show a Touch ID window. Requesting a locked value ends with exit code 6. An SSH command run while the lock is unlocked opens the value, but only while the Mac's screen stays unlocked, because screen lock and sleep lock the keyring at once
+- A session without a screen (SSH) cannot show a Touch ID window. Requesting a locked value ends with exit code 6 without a window, even when a locked resident program exists. An SSH command run while the lock is unlocked opens the value, but only while the Mac's screen stays unlocked, because screen lock and sleep lock the keyring at once
 - A Mac without Secure Enclave cannot use the lock (above)
+- A tmux or screen session started in the GUI session and attached over SSH shares the console security session, so a Touch ID window can appear on the Mac's screen. Only a person at the Mac can approve it
+- If a locked resident program is force-killed (`kill -9`), `status` shows the previous lock reason, not `강제 종료됨` (killed)
+- An already-locked resident program keeps the first lock reason. A different reason that comes later does not replace it
+- The Windows `sync.lock` is not yet reclaimed automatically
 - Hands-on checks: Touch ID, a closed lid, sleep, user switch, the menu bar, SSH, restart and settings from another Mac are checked by a person. The automated tests use the test build's mock wrapping (Secure Enclave and Touch ID are not used in automated tests)
