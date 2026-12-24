@@ -667,6 +667,8 @@ final class AgentServer: NSObject {
         q.sync { schedule() }
         let t = Thread { self.acceptLoop() }
         t.start()
+        // 메뉴 막대 아이콘 풍선을 0.1초 만에 띄운다(macOS 기본은 약 1초). 이 앱에만 적용, 사용자가 defaults 로 정한 값이 있으면 그 값을 따른다.
+        UserDefaults.standard.register(defaults: ["NSInitialToolTipDelay": 100])
         let app = NSApplication.shared
         app.setActivationPolicy(.accessory)
         menuBar = MenuBar(server: self)

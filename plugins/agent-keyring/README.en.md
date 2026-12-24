@@ -260,7 +260,7 @@ Ask the agent "키링 잠금 켜줘" (turn on the keyring lock), or open the set
 - The icon stays after locking. It disappears once the maximum time has passed or after "키링 끝내기" (Quit Keyring). On a macOS without the key-ring symbol, the `key.fill` and `key` symbols are used instead
 - Menu while unlocked: "잠금 해제됨 · N분 뒤 잠김" (unlocked, locks in N minutes), the 5 latest requests (name · program · time), "지금 잠그기" (Lock Now), "설정…" (Settings…), "키링 끝내기" (Quit Keyring)
 - Menu while locked: "잠김 · <reason> <time>" (locked), "잠금 해제…" (Unlock…), recent requests, "설정…", "키링 끝내기". "잠금 해제…" shows the Touch ID window
-- Hovering the mouse over the icon shows the remaining time down to the second ("잠금 해제됨 · 1시간 23분 45초 뒤 잠김", `Unlocked · locks in 1h 23m 45s` on an English OS). While locked it shows the same text as the first menu line
+- Hovering the mouse over the icon shows the remaining time down to the second ("잠금 해제됨 · 1시간 23분 45초 뒤 잠김", `Unlocked · locks in 1h 23m 45s` on an English OS). The tooltip appears after 0.1 seconds and refreshes every second while the mouse stays. While locked it shows the same text as the first menu line
 - Lock warning: when the next lock is 1 minute or less away, the icon blinks. If "Reduce motion" is on under Accessibility in System Settings, it shows an orange icon instead of blinking. The first menu line then reads "잠금 해제됨 · N초 뒤 잠김" (unlocked, locks in N seconds)
 - During the warning, if the next lock comes from the time-after-last-use rule, the menu shows "계속 쓰기" (Keep Using). Choosing it sets the last-use time to now and stops the warning. A lock from the maximum time cannot be postponed, so "계속 쓰기" is not shown
 - Locks that cannot be predicted, such as sleep, screen lock and user switch, get no warning
