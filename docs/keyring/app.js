@@ -5,17 +5,36 @@
   function T(ko, en) { return KO ? ko : en; }
   function $(id) { return document.getElementById(id); }
   function show(id, text, cls) { var e = $(id); e.textContent = text; if (cls) e.className = cls; }
+  // 진행 · 결과 줄. kind: busy(돌아가는 표시) · ok · err · ''(보통)
+  function setState(text, kind) { var e = $('state'); e.textContent = text; e.className = 'state' + (kind ? ' ' + kind : ''); }
+  // 머리의 자물쇠 표시: ok(열린 자물쇠, 초록) · err(빨강) · ''(기본)
+  function mark(kind) { $('mark').className = 'mark' + (kind ? ' ' + kind : ''); }
   var req = null;
+  var total = 1; // 페이지를 연 때의 남은 시간(초). 남은 시간 막대의 기준
+  var done = false;
   // 이 페이지(이 폰 브라우저)가 마지막으로 쓴 패스키 ID. 비밀 값이 아니다. 두 번째 기기부터 같은 패스키로 등록하는 데 쓴다
   var CRED_KEY = 'agent-keyring.cred';
   function knownCred() { try { return localStorage.getItem(CRED_KEY) || ''; } catch (e) { return ''; } }
   function remember(raw) { try { localStorage.setItem(CRED_KEY, KS.b64u(raw)); } catch (e) { /* 저장 못 해도 등록은 됨 */ } }
 
-  function describe(o) {
-    var left = Math.max(0, o.exp - Math.floor(Date.now() / 1000));
-    var what = o.op === 'reg' ? T('폰 승인 등록', 'Register phone approval') : T('잠금 해제', 'Unlock');
-    // 요청한 기기를 확인할 수 있게 기기 표시(컴퓨터 이름 · OS · 키 지문)를 따로 한 줄로
-    return what + '\n' + T('요청한 기기: ', 'Requesting device: ') + o.name + '\n' + T('남은 시간 ', 'Expires in ') + left + T('초', 's');
+  function secLeft(o) { return Math.max(0, o.exp - Math.floor(Date.now() / 1000)); }
+  function fmt(sec) { var m = Math.floor(sec / 60), x = sec % 60; return m + ':' + (x < 10 ? '0' : '') + x; }
+
+  // 요청 정보를 그린다. 요청한 기기를 확인할 수 있게 기기 표시(컴퓨터 이름 · OS · 키 지문)를 따로 보인다
+  function render(o) {
+    var left = secLeft(o);
+    $('dev').textContent = o.name;
+    $('left').textContent = fmt(left);
+    var warn = left <= 30;
+    $('left').className = 'left' + (warn ? ' warn' : '');
+    $('fill').className = 'fill' + (warn ? ' warn' : '');
+    $('fill').style.width = Math.min(100, left / total * 100) + '%';
+    if (left === 0 && !done && $('go').disabled === false) {
+      $('go').disabled = true;
+      $('alt').disabled = true;
+      mark('err');
+      setState(T('요청 시간이 지났습니다. 기기에서 다시 요청하십시오', 'The request has expired. Request again on the device'), 'err');
+    }
   }
 
   // credId 가 없으면 이 폰에 저장된 패스키 중에서 고른다(검색 가능한 패스키)
@@ -73,7 +92,7 @@
         var r = await fetch(url, { method: 'POST', body: body });
         if (r.ok) return;
       } catch (e) { /* 받는 쪽 대기 연결이 끊긴 사이. 다시 보냄 */ }
-      show('state', T('기기로 보내는 중 (', 'Sending to the device (') + i + '/10)');
+      setState(T('기기로 보내는 중 (', 'Sending to the device (') + i + '/10)', 'busy');
       await new Promise(function (x) { setTimeout(x, 1500); });
     }
     throw new Error(T('기기로 보내지 못했습니다. 기기에서 다시 요청하십시오', 'Could not reach the device. Request again on the device'));
@@ -85,16 +104,38 @@
     $('alt').disabled = true;
     try {
       if (req.exp < Math.floor(Date.now() / 1000)) throw new Error(T('요청 시간이 지났습니다', 'The request has expired'));
+      setState('', '');
       var payload = req.op === 'reg' ? await register(req) : await unlock(req);
-      show('state', T('기기로 보내는 중', 'Sending to the device'));
+      setState(T('기기로 보내는 중', 'Sending to the device'), 'busy');
       await send(req.relay, await KS.sealResponse(req, payload));
-      show('state', T('완료. 이 창을 닫아도 됩니다', 'Done. You can close this page'), 'ok');
-      $('alt').hidden = true;
+      done = true;
+      mark('ok');
+      $('actions').hidden = true;
+      $('info').hidden = true;
+      $('title').textContent = req.op === 'reg' ? T('등록했습니다', 'Registered') : T('승인했습니다', 'Approved');
+      closeLater(60);
     } catch (e) {
-      show('state', String(e && e.message || e), 'err');
+      setState(String(e && e.message || e), 'err');
       $('go').disabled = false;
       $('alt').disabled = false;
     }
+  }
+
+  // 완료 뒤 sec 초가 지나면 창을 닫는다. 브라우저가 막으면(스크립트가 연 창이 아니고 앞 기록이 있는 탭 등) 직접 닫도록 안내한다
+  function closeLater(sec) {
+    var left = sec;
+    var t = setInterval(tick, 1000);
+    function tick() {
+      if (left > 0) {
+        setState(T('완료. ' + left + '초 뒤 이 창을 닫습니다', 'Done. This page closes in ' + left + 's'), 'ok');
+        left--;
+        return;
+      }
+      clearInterval(t);
+      window.close();
+      setTimeout(function () { setState(T('완료. 이 창을 닫아도 됩니다', 'Done. You can close this page'), 'ok'); }, 500);
+    }
+    tick();
   }
 
   // 등록 화면의 두 버튼. 기억하는 패스키가 있으면 [그 패스키로 승인] + [새 패스키 만들기],
@@ -117,16 +158,22 @@
     document.title = 'agent-keyring';
     $('title').textContent = T('에이전트 키링 승인', 'Agent keyring approval');
     $('go').textContent = T('지문으로 승인', 'Approve with fingerprint');
+    $('devL').textContent = T('요청한 기기', 'Requesting device');
+    $('leftL').textContent = T('남은 시간', 'Expires in');
+    $('foot').textContent = T('요청 내용은 링크의 # 뒤에만 있고 서버로 보내지 않습니다', 'The request lives only after # in the link and is never sent to a server');
+    function stop(text) { show('req', text, 'msg err'); mark('err'); $('actions').hidden = true; }
     try {
       req = KS.parseRequest(location.hash.slice(1), Math.floor(Date.now() / 1000));
     } catch (e) {
-      show('req', T('요청이 없거나 형식이 맞지 않습니다. 키링을 쓰는 기기에서 받은 링크로 여십시오', 'No valid request. Open the link from the keyring device'), 'err');
-      $('go').hidden = true;
+      stop(T('요청이 없거나 형식이 맞지 않습니다. 키링을 쓰는 기기에서 받은 링크로 여십시오', 'No valid request. Open the link from the keyring device'));
       return;
     }
-    if (!window.PublicKeyCredential) { show('req', T('이 브라우저는 패스키를 지원하지 않습니다', 'This browser does not support passkeys'), 'err'); $('go').hidden = true; return; }
-    show('req', describe(req));
-    setInterval(function () { if ($('go').disabled === false) show('req', describe(req)); }, 1000);
+    if (!window.PublicKeyCredential) { stop(T('이 브라우저는 패스키를 지원하지 않습니다', 'This browser does not support passkeys')); return; }
+    $('title').textContent = req.op === 'reg' ? T('폰 승인 등록', 'Register phone approval') : T('키링 잠금 해제', 'Unlock the keyring');
+    total = Math.max(1, secLeft(req));
+    $('info').hidden = false;
+    render(req);
+    var tick = setInterval(function () { if (done) { clearInterval(tick); return; } render(req); }, 1000);
     if (req.op === 'reg') setupReg(); else $('go').onclick = function () { approve(''); };
   }
   init();

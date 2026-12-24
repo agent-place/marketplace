@@ -4,16 +4,36 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="referrer" content="no-referrer">
+<meta name="color-scheme" content="light dark">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; connect-src https://ppng.io; img-src 'none'; base-uri 'none'; form-action 'none'">
 <title>agent-keyring</title>
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
-<h1 id="title">agent-keyring</h1>
-<p id="req"></p>
-<button id="go" type="button">Approve</button>
-<button id="alt" class="alt" type="button" hidden></button>
-<p id="state"></p>
+<main class="card">
+  <header class="head">
+    <div id="mark" class="mark" aria-hidden="true"><span class="lock"></span></div>
+    <p class="brand">agent-keyring</p>
+    <h1 id="title">Approve</h1>
+  </header>
+  <dl id="info" class="info" hidden>
+    <div class="row">
+      <dt id="devL">Requesting device</dt>
+      <dd id="dev" class="dev"></dd>
+    </div>
+    <div class="row">
+      <dt id="leftL">Expires in</dt>
+      <dd><span id="left" class="left"></span><span class="bar"><span id="fill" class="fill"></span></span></dd>
+    </div>
+  </dl>
+  <p id="req" class="msg"></p>
+  <div id="actions" class="actions">
+    <button id="go" type="button">Approve</button>
+    <button id="alt" class="alt" type="button" hidden></button>
+  </div>
+  <p id="state" class="state" role="status" aria-live="polite"></p>
+</main>
+<p id="foot" class="foot"></p>
 <script src="crypto.js"></script>
 <script src="app.js"></script>
 </body>
