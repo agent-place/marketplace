@@ -69,6 +69,8 @@ enum Vault {
 
 /// 키체인 KS_LOCK 의 평문 JSON.
 /// kind "se": se · pub · wrap{epk, box}. kind "test"(시험 빌드 전용): wrap.box 만 쓴다.
+/// phone(선택): 폰 지문 잠금 해제로 감싼 두 번째 사본(Phone.swift). 없으면 JSON 에 넣지 않는다(예전 형식 그대로).
+/// phone 은 설정 HMAC 에 넣지 않는다. 바꿔 끼운 phone 항목으로 연 키는 HMAC 확인(macValid)에서 걸린다
 struct LockFile: Codable, Equatable {
     struct Wrap: Codable, Equatable {
         var epk: String?
@@ -78,6 +80,15 @@ struct LockFile: Codable, Equatable {
         var idleSec: Int
         var maxSec: Int
     }
+    /// cred · s1 은 base64url(WebAuthn), se · wepk · box 는 base64. page 는 등록한 승인 페이지(패스키의 RP 가 이 주소의 도메인)
+    struct Phone: Codable, Equatable {
+        var cred: String
+        var s1: String
+        var se: String
+        var wepk: String
+        var box: String
+        var page: String
+    }
     var v: Int
     var kind: String
     var se: String?
@@ -85,6 +96,7 @@ struct LockFile: Codable, Equatable {
     var wrap: Wrap
     var settings: Settings
     var mac: String
+    var phone: Phone? = nil
 
     static func decode(_ data: Data) throws -> LockFile {
         let f = try JSONDecoder().decode(LockFile.self, from: data)

@@ -27,9 +27,17 @@
 //   setup                                       셋업 화면(키링 동기화): Bitwarden 탭(서버 주소 · API 키 · 마스터 암호) · 폴더 탭(폴더 · 기기 이름 · 동기화 암호) ·
 //                                               잠금 탭(PIN · 마지막 사용 후 시간 · 최대 유지 시간, [끄기]는 잠금 끄기).
 //                                               [저장]은 지금 탭만 처리한다. 폴더 탭은 연결 줄 다음에 첫 동기화 결과 줄을, Bitwarden 탭은 잠금 해제 줄 다음에 폴더 선택 결과를,
-//                                               잠금 탭은 켜기 · 설정 변경 · 끄기 결과 줄을 출력한다
-//   unlock                                      PIN 잠금 해제 화면(PIN 은 이 화면에서만 받음). 잠금을 쓰지 않으면 "잠금을 쓰지 않습니다", 이미 열려 있으면 그 줄(종료 코드 0).
-//                                               띄울 터미널이 없으면 종료 코드 3 과 사용자가 직접 실행할 명령. 풀면 동기화가 연결돼 있을 때 뒤에서 한 번 받는다
+//                                               잠금 탭은 켜기 · 설정 변경 · 끄기 결과 줄을 출력한다. 폰 승인이 등록돼 있지 않으면 잠금 탭 [저장]에 이어 등록 화면이 뜬다
+//                                               ([나중에]는 요청 취소). PIN 을 잊었고 폰 승인이 등록돼 있으면 현재 PIN 을 비우고 새 PIN 을 넣어 저장하면 폰 승인으로 확인한다
+//   unlock [--phone]                            PIN 잠금 해제 화면(PIN 은 이 화면에서만 받음). 잠금을 쓰지 않으면 "잠금을 쓰지 않습니다", 이미 열려 있으면 그 줄(종료 코드 0).
+//                                               띄울 터미널이 없으면 종료 코드 3 과 사용자가 직접 실행할 명령. 풀면 동기화가 연결돼 있을 때 뒤에서 한 번 받는다.
+//                                               폰 승인을 등록했으면 PIN 을 넣을 수 없을 때 폰 승인 링크를 출력하고 바로 끝난다(종료 코드 0):
+//                                               --phone 이거나, SSH 로 들어온 터미널 없는 명령(SSH_CONNECTION 있음 · SSH_TTY 없음)이거나, 띄울 터미널이 없을 때.
+//                                               KS_UNLOCK_METHOD=pin|phone 으로 방식을 정할 수 있다. 화면의 PIN 칸을 비우고 Enter 해도 폰 승인
+//   phone add [--replace] [--page URL]          폰 승인 등록: PIN 화면 뒤 등록 화면(QR · 링크). 등록 0, [나중에] · 거부 · 시간 초과 6, 이미 등록됨 3,
+//                                               터미널 없는 SSH 명령 · 띄울 터미널 없음 1
+//   phone remove                                폰 승인 등록 삭제(인증 없음)
+//   phone wait [초]                             마지막 폰 요청(해제 · 등록)의 결과를 기다린다. 0 성공, 6 거부 · 시간 초과, 1 기다리는 요청 없음
 //                                               잠긴 상태에서 값이 필요한 명령(get · with · save · edit · rename · delete · sync · import, bitwarden sync)은
 //                                               표준 입력 · 출력이 모두 터미널이면 같은 잠금 해제 화면을 띄우고 풀리면 한 번 다시 실행한다(main).
 //                                               터미널이 아니면(에이전트 · cron) 화면 없이 종료 코드 6. 화면을 취소해도 6
@@ -178,15 +186,20 @@ function cmdLock() {
 }
 
 /**
- * unlock: 잠금 해제 화면(lib/screens.js unlockScreen)으로 PIN 을 받는다. PIN 은 화면에서만 받고 인자 · 환경 변수 · 표준 입력으로 받지 않는다
- * (인자가 있으면 사용법 오류). 잠금을 쓰지 않거나 이미 열려 있으면 화면을 띄우지 않는다
+ * unlock [--phone]: 잠금 해제 화면(lib/screens.js unlockScreen)으로 PIN 을 받는다. PIN 은 화면에서만 받고 인자 · 환경 변수 · 표준 입력으로 받지 않는다.
+ * 잠금을 쓰지 않거나 이미 열려 있으면 화면을 띄우지 않는다. PIN 을 넣을 수 없는 환경이면 폰 승인으로 넘긴다(등록했을 때):
+ *   --phone 또는 KS_UNLOCK_METHOD=phone, SSH 로 들어온 터미널 없는 명령(phone.sshNoTty), 띄울 터미널이 없음(no-terminal).
+ *   KS_UNLOCK_METHOD=pin 이면 폰으로 넘기지 않는다
  */
 async function cmdUnlock(args) {
-  if (args.length) {
-    out('사용: keyring.js unlock (PIN 은 잠금 해제 화면에서 입력)');
+  if (args.length > 1 || (args.length === 1 && args[0] !== '--phone')) {
+    out('사용: keyring.js unlock [--phone] (PIN 은 잠금 해제 화면에서 입력)');
     return 2;
   }
-  const st = require('./lib/lockstore').lockState(openStore());
+  const L = require('./lib/lockstore');
+  const phone = require('./lib/phone');
+  const store = openStore();
+  const st = L.lockState(store);
   if (st === 'off') {
     out('잠금을 쓰지 않습니다');
     return 0;
@@ -195,17 +208,159 @@ async function cmdUnlock(args) {
     out('이미 잠금을 해제했습니다');
     return 0;
   }
+  const method = args[0] === '--phone' ? 'phone' : String(process.env.KS_UNLOCK_METHOD || '').trim();
+  const base = L.baseOf(store);
+  const hasPhone = phone.registered(base);
+  if (method === 'phone' || (method !== 'pin' && hasPhone && phone.sshNoTty())) {
+    return phoneLink(base);
+  }
   const r = await showScreen('unlock', {}, ['unlock']);
   if (r.status === 'cancel') {
     out('취소했습니다');
     return 1;
   }
+  if (r.status === 'pending') {
+    out(r.message);
+    return 0;
+  }
   if (r.status !== 'saved') {
+    if (r.status === 'no-terminal' && method !== 'pin' && hasPhone) {
+      err('PIN 화면을 띄울 터미널이 없어 폰 승인으로 넘깁니다');
+      return phoneLink(base);
+    }
     out(r.message || '잠금을 해제하지 못했습니다');
+    if (r.status === 'no-terminal' && !hasPhone) {
+      out('폰 승인을 등록하면(기기 터미널에서 keyring.js phone add) 다음부터 PIN 화면 없이 폰 지문으로 풀 수 있습니다.');
+    }
     return r.status === 'no-terminal' ? 3 : 1;
   }
   out(r.message);
   await pullAfterUnlock();
+  return 0;
+}
+
+/** 폰 승인 해제 요청을 시작하고 링크를 출력한다(응답은 분리 실행한 대기 프로세스가 받음). 등록하지 않았으면 종료 코드 3 */
+function phoneLink(base) {
+  const phone = require('./lib/phone');
+  let r;
+  try {
+    r = phone.startUnlock(base);
+  } catch (e) {
+    out(e.message);
+    return 3;
+  }
+  out(`폰 승인 링크(${phone.minutes(r.exp - Math.floor(Date.now() / 1000))}분 안에 폰에서 열고 지문으로 승인):`);
+  out(r.url);
+  out('결과 확인: keyring.js phone wait');
+  return 0;
+}
+
+/**
+ * phone add [--replace] [--page URL] | remove | wait [초]
+ *   add: PIN 화면 뒤 등록 화면(QR · 링크). 터미널이 없으면 셋업처럼 보이는 터미널에 띄운다. 등록 0, [나중에] · 거부 · 시간 초과 6,
+ *        이미 등록됨(--replace 없음) 3, 터미널 없는 SSH 명령 · 띄울 터미널 없음 1. --replace 는 새 등록이 끝날 때 예전 등록을 바꾼다
+ *   remove: 등록을 지운다(인증 없음: 보안을 낮추지 않음)
+ */
+async function cmdPhone(args) {
+  const usage = () => {
+    out('사용: keyring.js phone add [--replace] [--page URL] | phone remove | phone wait [초]');
+    return 2;
+  };
+  if (args[0] === 'wait' && (args.length === 1 || (args.length === 2 && /^\d+$/.test(args[1])))) {
+    const r = await require('./lib/phone').waitResult(args.length === 2 ? Number(args[1]) : undefined);
+    (r.code === 0 ? out : err)(r.msg);
+    return r.code;
+  }
+  if (args[0] === 'remove' && args.length === 1) {
+    const L = require('./lib/lockstore');
+    const store = openStore();
+    if (L.lockState(store) === 'off') {
+      out('키링 잠금이 켜져 있지 않습니다');
+      return 1;
+    }
+    out(require('./lib/phone').remove(L.baseOf(store)) ? '폰 승인 등록을 지웠습니다' : '폰 승인이 등록돼 있지 않습니다');
+    return 0;
+  }
+  if (args[0] !== 'add') {
+    return usage();
+  }
+  const a = args.slice(1);
+  const replace = a[0] === '--replace';
+  if (replace) {
+    a.shift();
+  }
+  if (!(a.length === 0 || (a.length === 2 && a[0] === '--page'))) {
+    return usage();
+  }
+  const phone = require('./lib/phone');
+  const page = a.length ? a[1] : undefined;
+  if (page !== undefined && !phone.validPage(page)) {
+    out('승인 페이지 주소는 https:// 로 시작하고 # · ? 가 없어야 합니다');
+    return 2;
+  }
+  const L = require('./lib/lockstore');
+  const store = openStore();
+  if (L.lockState(store) === 'off') {
+    out('키링 잠금이 켜져 있지 않습니다. keyring.js setup 잠금 탭에서 잠금을 켜고 저장하면 폰 승인 등록 화면이 이어집니다');
+    return 1;
+  }
+  const cfg = L.lockConfig(L.baseOf(store));
+  if (cfg.phone && !replace) {
+    out(`폰 승인이 이미 등록돼 있습니다 (패스키 ${String(cfg.phone.cred).slice(0, 8)}). 다시 등록하면 예전 등록은 지워집니다(새 등록을 끝내지 않으면 예전 등록 그대로).`);
+    out('다시 등록하려면: keyring.js phone add --replace');
+    return 3;
+  }
+  if (phone.sshNoTty()) {
+    out('터미널이 없는 SSH 명령에서는 PIN 화면을 띄울 수 없어 등록할 수 없습니다. 기기 터미널(또는 ssh -t)에서 keyring.js phone add 를 실행하십시오.');
+    return 1;
+  }
+  const r = await showScreen('phoneAdd', page ? { page } : {}, ['phone', 'add']);
+  if (r.status === 'cancel') {
+    out('취소했습니다');
+    return 6;
+  }
+  if (r.status === 'saved') {
+    out(r.message);
+    return 0;
+  }
+  out(r.message || '폰 승인을 등록하지 못했습니다');
+  return r.status === 'no-terminal' ? 1 : r.status === 'error' ? 1 : 6;
+}
+
+/** (내부) phone-serve: 폰 응답 대기 프로세스. 표준 입력 JSON 한 줄 */
+async function cmdPhoneServe() {
+  // 한 줄만 읽는다(띄운 쪽이 표준 입력을 닫기 전에 다른 동기 작업으로 넘어가도 기다리지 않게)
+  let o = null;
+  try {
+    const chunks = [];
+    const buf = Buffer.alloc(4096);
+    for (;;) {
+      let n = 0;
+      try {
+        n = fs.readSync(0, buf, 0, buf.length, null);
+      } catch (e) {
+        if (e.code === 'EAGAIN') {
+          C.sleep(20);
+          continue;
+        }
+        throw e;
+      }
+      if (n <= 0) {
+        break;
+      }
+      chunks.push(Buffer.from(buf.subarray(0, n)));
+      if (buf.subarray(0, n).includes(10)) {
+        break;
+      }
+    }
+    const all = Buffer.concat(chunks);
+    o = JSON.parse(all.toString('utf8').split('\n')[0]);
+    all.fill(0);
+  } catch (e) {
+    return 1;
+  }
+  const store = openStore();
+  await require('./lib/phone').serve(o, store.inner || store, () => autoPull('unlock', true));
   return 0;
 }
 
@@ -265,6 +420,9 @@ function screenFor(screens, kind) {
   if (kind === 'unlock') {
     return screens.unlockScreen;
   }
+  if (kind === 'phoneAdd') {
+    return screens.phoneAddScreen;
+  }
   return kind === 'folders' ? screens.foldersScreen : screens.syncScreen;
 }
 
@@ -278,7 +436,7 @@ async function showScreen(kind, req, manualArgs) {
   const job = makeJob(Object.assign({ kind, env: screenEnv() }, req));
   try {
     // 팝업 제목(tmux display-popup -T)은 창 문구
-    const title = kind === 'save' ? tr('키링 저장') : kind === 'folders' ? tr('키링 Bitwarden 폴더') : kind === 'unlock' ? tr('키링 잠금 해제') : tr('키링 동기화');
+    const title = kind === 'save' ? tr('키링 저장') : kind === 'folders' ? tr('키링 Bitwarden 폴더') : kind === 'unlock' ? tr('키링 잠금 해제') : kind === 'phoneAdd' ? tr('키링 폰 승인 등록') : tr('키링 동기화');
     const r = runVisible(job, [NODE, SELF, 'tui', job.req], title);
     if (r.result) {
       return r.result;
@@ -1054,6 +1212,8 @@ async function dispatch(cmd, args) {
     case 'sync': return cmdSync(args);
     case 'lock': return cmdLock();
     case 'unlock': return cmdUnlock(args);
+    case 'phone': return cmdPhone(args);
+    case 'phone-serve': return cmdPhoneServe();
     case 'status': return cmdStatus();
     case 'setup': return cmdSetup(args);
     case 'tui': return cmdTui(args);
@@ -1064,8 +1224,20 @@ async function dispatch(cmd, args) {
     case 'bitwarden': return cmdBitwarden(args);
     case 'folder': return cmdFolder(args);
     default:
-      out('사용: keyring.js list | get | save | edit | rename | delete | with | sync | lock | unlock | status | setup | store | import | migrate | update | bitwarden | folder');
+      out('사용: keyring.js list | get | save | edit | rename | delete | with | sync | lock | unlock | phone | status | setup | store | import | migrate | update | bitwarden | folder');
       return 2;
+  }
+}
+
+/** 잠김(종료 코드 6)으로 끝날 때 폰 승인을 등록했으면 안내 한 줄(표준 오류) */
+function phoneHint() {
+  try {
+    const store = openStore();
+    if (store.inner && require('./lib/phone').registered(store.inner)) {
+      err('폰 승인으로 열려면: keyring.js unlock --phone');
+    }
+  } catch (e) {
+    // 안내는 덧붙는 것
   }
 }
 
@@ -1076,6 +1248,9 @@ main(process.argv.slice(2)).then((code) => {
   if (e.ksCode) {
     if (e.message) {
       err(e.message);
+    }
+    if (e.ksCode === 6) {
+      phoneHint();
     }
     process.exitCode = e.ksCode;
     return;

@@ -23,7 +23,7 @@ if [[ -n $name ]] && osascript -l JavaScript "$dir/kc.js" svc "$name" > /dev/nul
   [[ -z $memo ]] && memo=$(osascript -l JavaScript "$dir/kc.js" get "$name" memo)
 fi
 
-# 잠겨 있으면 입력창을 띄우기 전에 잠금 해제(입력한 값을 봉인해야 하므로). 잠김 문구는 ksagent 가 표준 오류로 낸다
+# 잠겨 있으면 입력창을 띄우기 전에 잠금 해제(입력한 값을 봉인해야 하므로). 잠김 문구는 keyring 이 표준 오류로 낸다
 ks_lock_unlock
 rc=$?
 (( rc == 0 )) || exit $rc
@@ -84,7 +84,7 @@ ks_pw_write "$title" "$user" "$site" "$memo" "$pw"
 rc=$?
 unset pw
 if (( rc == 6 )); then
-  # 잠김 문구는 ksagent 가 표준 오류로 냈다
+  # 잠김 문구는 keyring 이 표준 오류로 냈다
   exit 6
 elif (( rc == 2 )); then
   print "저장 실패: 명령 줄이 너무 김 (사용자 이름 · 웹사이트 · 메모를 줄임)"

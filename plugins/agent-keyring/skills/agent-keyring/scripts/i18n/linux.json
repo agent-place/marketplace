@@ -104,10 +104,37 @@
     "이 기기의 암호화된 항목을 모두 지우고 Bitwarden · 폴더 연결을 해지한 뒤 잠금을 끕니다.": "Deletes every encrypted item on this device, disconnects Bitwarden and the sync folder, then turns off the lock.",
     "Bitwarden 이나 동기화 폴더로 동기화하지 않은 항목은 복구할 수 없습니다.": "Items that were never synced to Bitwarden or a sync folder cannot be recovered.",
     "초기화한 뒤 셋업에서 Bitwarden 이나 폴더를 다시 연결해 항목을 받으십시오.": "After the reset, reconnect Bitwarden or the folder in setup to get the items back.",
+    "서버 주소 · client_id · 폴더 경로는 남겨 두므로 비밀 값만 다시 입력합니다.": "The server URL, client_id and folder path are kept, so only the secrets need to be entered again.",
     "폴더를 다시 연결하면 폴더에 남은 이 PC 의 예전 파일에 있던 항목도 돌아옵니다.": "Reconnecting the folder also brings back the items in this PC's previous file in the folder.",
     "초기화": "Reset",
     "PIN 을 잃으면 동기화하지 않은 항목은 복구할 수 없습니다.": "If you lose the PIN, items that were never synced cannot be recovered.",
-    "Termux: 상주 프로그램이 종료되지 않게 termux-wake-lock 을 실행하고 Android 설정에서 Termux 를 배터리 최적화에서 제외하십시오.": "Termux: run termux-wake-lock and exclude Termux from battery optimization in Android settings so the lock agent keeps running."
+    "Termux: 상주 프로그램이 종료되지 않게 termux-wake-lock 을 실행하고 Android 설정에서 Termux 를 배터리 최적화에서 제외하십시오.": "Termux: run termux-wake-lock and exclude Termux from battery optimization in Android settings so the lock agent keeps running.",
+    "폰 승인": "Phone approval",
+    "패스키를 쓸 폰으로 QR 을 찍거나 링크를 열고, 패스키를 고르거나 만든 뒤 지문으로 승인하십시오.": "Scan the QR code or open the link on the phone that holds the passkey, choose or create the passkey, then approve with the fingerprint.",
+    "패스키를 등록한 폰으로 QR 을 찍거나 링크를 열고 지문으로 승인하십시오.": "Scan the QR code or open the link on the phone with the registered passkey, then approve with the fingerprint.",
+    "창이 좁아 QR 을 그리지 못했습니다. 창을 넓히거나 링크를 쓰십시오.": "The window is too narrow for the QR code. Widen the window or use the link.",
+    "QR 을 그리려면 qrencode 를 설치하십시오 (링크는 아래).": "Install qrencode to show a QR code (the link is below).",
+    "폰 승인 등록": "Register phone approval",
+    "폰 승인으로 잠금 해제": "Unlock with phone approval",
+    "Esc 닫기 (닫아도 {0}분 동안 응답을 받음)": "Esc close (the response is still received for {0} min)",
+    "비우고 Enter 면 폰 승인": "Leave empty and press Enter for phone approval",
+    "Enter 잠금 해제 (PIN 을 비우면 폰 승인)  Esc 취소": "Enter unlock (empty PIN: phone approval)  Esc cancel",
+    "키링 폰 승인 등록": "Keyring phone approval registration",
+    "패스키를 등록한 폰으로 QR 을 찍거나 링크를 열고 지문으로 승인하십시오. 승인하면 새 PIN 을 저장합니다.": "Scan the QR code or open the link on the phone with the registered passkey and approve with the fingerprint. The new PIN is saved after approval.",
+    "폰 승인을 등록하면 이 기기 앞에 없을 때도 폰 지문으로 키링을 열 수 있습니다. 원하지 않으면 [나중에] 를 누르십시오.": "With phone approval, the phone fingerprint can unlock the keyring even when you are away from this device. If you do not want it, press [Later].",
+    "폰 응답 기다리는 중 ({0}분 {1}초 남음)": "Waiting for the phone ({0} min {1} s left)",
+    "폰 응답 기다리는 중 ({0}초 남음)": "Waiting for the phone ({0} s left)",
+    "폰 승인으로 새 PIN 저장": "Save a new PIN with phone approval",
+    "Esc 나중에 (요청을 취소하고 등록하지 않음)": "Esc later (cancel the request, do not register)",
+    "Esc 취소": "Esc cancel",
+    "나중에": "Later",
+    "폰 승인 등록도 지웁니다. 초기화 대신 [취소] 뒤 현재 PIN 칸을 비우고 새 PIN 을 넣어 [저장] 하면 폰 승인으로 새 PIN 을 저장합니다(항목 유지).": "The phone approval registration is removed too. Instead of resetting, press [Cancel], leave Current PIN empty, enter a new PIN and [Save]: phone approval saves the new PIN (items kept).",
+    "잊었으면 비우고 새 PIN -> 폰 승인": "forgot? leave empty, new PIN -> phone",
+    "폰 승인: 등록됨 (패스키 {0})": "Phone approval: registered (passkey {0})",
+    "폰 승인: 등록 안 됨 · 저장하면 등록 화면이 이어집니다": "Phone approval: not registered · Save opens the registration screen next",
+    "PIN 으로 확인한 뒤 등록 QR 을 보입니다.": "After the PIN check, the registration QR code is shown.",
+    "Enter 다음  Esc 취소": "Enter next  Esc cancel",
+    "다음": "Next"
   },
   "patterns": [
     [
@@ -517,6 +544,50 @@
     [
       "^PIN 분실 초기화 뒤 이 PC 의 예전 파일에서 아직 받지 못해 쓰지 않았습니다\\. 다시 동기화하십시오$",
       "Not written: after the lost-PIN reset, this PC's previous file has not been read yet. Sync again"
+    ],
+    [
+      "^다른\\ 폰\\ 요청이\\ 시작되어\\ 이\\ 요청은\\ 끝났습니다$",
+      "Another phone request started, so this request ended"
+    ],
+    [
+      "^폰\\ 응답을\\ 시간\\ 안에\\ 받지\\ 못했습니다$",
+      "No phone response arrived in time"
+    ],
+    [
+      "^폰\\ 승인\\ 값으로\\ 마스터\\ 키를\\ 열지\\ 못했습니다$",
+      "Could not open the master key with the phone approval"
+    ],
+    [
+      "^폰\\ 승인\\ 응답\\ 형식\\ 오류$",
+      "Malformed phone approval response"
+    ],
+    [
+      "^폰\\ 승인\\ 설정\\ 형식\\ 오류$",
+      "Malformed phone approval settings"
+    ],
+    [
+      "^폰\\ 승인을\\ 등록하지\\ 않았습니다$",
+      "Phone approval was not registered"
+    ],
+    [
+      "^폰\\ 승인\\ 요청을\\ 취소했습니다$",
+      "Cancelled the phone approval request"
+    ],
+    [
+      "^다른\\ 폰\\ 요청이\\ 시작돼\\ 이\\ 등록을\\ 멈췄습니다$",
+      "Another phone request started, so this registration stopped"
+    ],
+    [
+      "^폰 승인을 등록했습니다 \\(패스키 ([A-Za-z0-9_-]+)\\)$",
+      "Registered phone approval (passkey $1)"
+    ],
+    [
+      "^폰 승인으로 확인했습니다(.*)$",
+      "Confirmed with phone approval$1"
+    ],
+    [
+      "^현재 PIN 을 입력하십시오 \\(PIN 을 잊었으면 비워 두고 새 PIN 을 넣어 저장하면 폰 승인으로 확인합니다\\)$",
+      "Enter the current PIN (if you forgot it, leave it empty, enter a new PIN and save to confirm with phone approval)"
     ]
   ]
 }

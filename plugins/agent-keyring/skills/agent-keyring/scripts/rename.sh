@@ -19,7 +19,7 @@ site=$(osascript -l JavaScript "$dir/kc.js" get "$old" site)
 memo=$(osascript -l JavaScript "$dir/kc.js" get "$old" memo)
 ks_pw_read "$old_svc" "$user"
 rc=$?
-# 잠김 · 변조 문구는 ksagent 가 표준 오류로 냈다
+# 잠김 · 변조 문구는 keyring 이 표준 오류로 냈다
 (( rc == 6 )) && exit 6
 (( rc == 0 )) || { print "읽기 실패: $old"; exit 1; }
 

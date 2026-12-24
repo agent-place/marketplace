@@ -11,5 +11,5 @@
 *.ps1 text eol=crlf
 # 동기화 암호문은 바이트 그대로
 *.age binary
-# 잠금(macOS) 앱 묶음은 통째로 바이트 그대로(실행 파일 ksagent, 서명된 Info.plist · _CodeSignature · InfoPlist.strings)
+# 잠금(macOS) 앱 묶음은 통째로 바이트 그대로(실행 파일 keyring, 서명된 Info.plist · _CodeSignature · InfoPlist.strings)
 plugins/agent-keyring/skills/agent-keyring/scripts/mac/AgentKeyring.app/** binary

@@ -56,7 +56,7 @@ fi
 
 ks_pw_read "$old_svc" "$old_user"
 rc=$?
-# 잠김 · 변조 문구는 ksagent 가 표준 오류로 냈다
+# 잠김 · 변조 문구는 keyring 이 표준 오류로 냈다
 (( rc == 6 )) && exit 6
 (( rc == 0 )) || { print "암호를 읽지 못해 고치지 않음: $old_svc"; exit 1; }
 # ks_pw_write 는 저장한 값을 다시 읽어 같을 때만 성공. 그 뒤에만 예전 계정 · 예전 접두어 항목을 지움

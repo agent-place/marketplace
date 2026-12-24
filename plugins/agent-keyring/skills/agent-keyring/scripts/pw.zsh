@@ -4,16 +4,16 @@
 #         password: "평문"   또는   password: 0x<HEX>  "..."
 #   나눠 저장: security -i 는 한 줄을 약 4KB 까지만 받으므로 값을 KS_PW_CHUNK 바이트씩 <서비스> · <서비스>~2 · ~3 … 에 나눠 담는다
 #         조각이 KS_PW_CHUNK 바이트로 꽉 찼을 때만 다음 조각을 찾는다. 저장할 때 남은 예전 조각은 먼저 지운다
-#   잠금(Touch ID): keyring/KS_LOCK 항목이 있으면 값은 ks1: 로 봉인돼 있다. 읽을 때 mac/AgentKeyring.app/Contents/MacOS/ksagent open 으로 열고, 쓸 때 seal 로 봉인한다.
-#         KS_LOCK 이 없으면 ksagent 를 실행하지 않고 ks1: 로 시작하는 값도 그대로 돌려준다. 값은 표준 입력 · 출력(파이프)으로만 주고받는다
-#         종료 코드: 6 잠금 해제를 받지 못함, 3 변조, 5 항목은 있지만 열지 못함(ks_pw_read, 예: 다른 Mac 에서 옮겨 온 잠금 설정). 잠김 · 변조 · 열기 실패 문구는 ksagent 가 표준 오류로 낸다
+#   잠금(Touch ID): keyring/KS_LOCK 항목이 있으면 값은 ks1: 로 봉인돼 있다. 읽을 때 mac/AgentKeyring.app/Contents/MacOS/keyring open 으로 열고, 쓸 때 seal 로 봉인한다.
+#         KS_LOCK 이 없으면 keyring 을 실행하지 않고 ks1: 로 시작하는 값도 그대로 돌려준다. 값은 표준 입력 · 출력(파이프)으로만 주고받는다
+#         종료 코드: 6 잠금 해제를 받지 못함, 3 변조, 5 항목은 있지만 열지 못함(ks_pw_read, 예: 다른 Mac 에서 옮겨 온 잠금 설정). 잠김 · 변조 · 열기 실패 문구는 keyring 이 표준 오류로 낸다
 #   시험용 환경 변수 KS_KEYCHAIN: 기본 키체인 대신 쓸 키체인 파일
 #   KS_NO_PROMPT=1: 잠겨 있어도 Touch ID 창을 띄우지 않고 종료 코드 6(자동 받기 · 자동 동기화가 시작한 동기화)
 typeset -gi KS_PW_CHUNK=1200
 # security -i 한 줄 최대 길이(실측 약 4,096바이트)보다 조금 작게
 typeset -gi KS_PW_LINE_MAX=4000
-# 잠금 상주 프로그램 클라이언트(이 파일 옆의 mac/AgentKeyring.app/Contents/MacOS/ksagent). 경로는 환경 변수로 바꾸지 않는다
-typeset -g _ks_agent=${${(%):-%x}:A:h}/mac/AgentKeyring.app/Contents/MacOS/ksagent
+# 잠금 상주 프로그램 클라이언트(이 파일 옆의 mac/AgentKeyring.app/Contents/MacOS/keyring). 경로는 환경 변수로 바꾸지 않는다
+typeset -g _ks_agent=${${(%):-%x}:A:h}/mac/AgentKeyring.app/Contents/MacOS/keyring
 # ks_lock_on 결과(빈 값 = 아직 확인 안 함). 한 프로세스에서 한 번만 확인한다
 typeset -g _ks_lock=
 
@@ -29,7 +29,7 @@ ks_lock_on() {
   (( _ks_lock ))
 }
 
-# ks_lock_state : 잠금 상태 off | locked | open 을 출력한다(ksagent status, 창 없음)
+# ks_lock_state : 잠금 상태 off | locked | open 을 출력한다(keyring status, 창 없음)
 ks_lock_state() {
   ks_lock_on || { print off; return 0; }
   local st
@@ -68,8 +68,8 @@ _ks_attr() {
   esac
 }
 
-# _ks_pw_open 서비스 계정 : REPLY 의 ks1: 값을 ksagent open 으로 열어 REPLY 에 넣는다. 사용자 · 사이트는 키체인 항목의 acct · gena 속성
-#   종료 코드: 0, 6 잠김, 3 변조, 1 항목 속성을 읽지 못함(없음), 5 항목은 있지만 열지 못함(ksagent 가 이유를 표준 오류로 냄). 실패하면 REPLY 는 비움
+# _ks_pw_open 서비스 계정 : REPLY 의 ks1: 값을 keyring open 으로 열어 REPLY 에 넣는다. 사용자 · 사이트는 키체인 항목의 acct · gena 속성
+#   종료 코드: 0, 6 잠김, 3 변조, 1 항목 속성을 읽지 못함(없음), 5 항목은 있지만 열지 못함(keyring 이 이유를 표준 오류로 냄). 실패하면 REPLY 는 비움
 _ks_pw_open() {
   local svc=$1 acct=$2 attrs user site out
   local -i rc
@@ -120,7 +120,7 @@ _ks_pw_part() {
 }
 
 # ks_pw_read 서비스 [계정] : 값을 REPLY 에 넣는다. 항목이 없으면 종료 코드 1
-#   잠금을 쓰고 값이 ks1: 이면 열어서 넣는다. 잠금 해제를 받지 못하면 종료 코드 6, 변조면 3, 그 밖에 열지 못하면 5(이유는 ksagent 가 표준 오류로 냄)
+#   잠금을 쓰고 값이 ks1: 이면 열어서 넣는다. 잠금 해제를 받지 못하면 종료 코드 6, 변조면 3, 그 밖에 열지 못하면 5(이유는 keyring 이 표준 오류로 냄)
 ks_pw_read() {
   local svc=$1 acct=${2:-} text= hex= _ks_t _ks_v
   local -i i=2 n mixed=0
@@ -195,7 +195,7 @@ ks_acct() {
 # ks_pw_write 서비스 계정 웹사이트 메모 값 : 저장한 뒤 다시 읽어 같은 값이면 종료 코드 0
 #   계정 · 웹사이트 · 메모는 ks_q 로 감싸 " \ 도 그대로 저장한다. security -i 는 한 줄씩 읽으므로 줄바꿈이 있으면 쓰지 않고 종료 코드 3
 #   security -i 는 긴 줄을 잘라 실행하므로(값 · 키체인 경로가 잘린 채 저장됨) 줄마다 길이를 먼저 확인하고, 넘으면 아무것도 쓰지 않고 종료 코드 2
-#   잠금을 쓰면(KS_LOCK 자신은 빼고) 값을 ksagent seal 로 봉인해 쓰고, 다시 읽을 때 연 값으로 비교한다. 봉인하지 못하면 아무것도 쓰지 않고 종료 코드 6(잠김) · 1
+#   잠금을 쓰면(KS_LOCK 자신은 빼고) 값을 keyring seal 로 봉인해 쓰고, 다시 읽을 때 연 값으로 비교한다. 봉인하지 못하면 아무것도 쓰지 않고 종료 코드 6(잠김) · 1
 ks_pw_write() {
   local svc=$1 acct=$2 site=$3 memo=$4 hex cmd kc= REPLY line qa qs sealed=
   local -a cmds np

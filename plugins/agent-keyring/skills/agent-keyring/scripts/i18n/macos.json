@@ -85,16 +85,33 @@
     "잠금 사용 중 (열림)": "Lock in use (unlocked)",
     "잠금 사용 중 (잠김)": "Lock in use (locked)",
     "끄기": "Turn off",
-    "잠금 초기화": "Reset lock",
+    "잠금 끄기 (데이터 유지)": "Turn off lock (keep data)",
+    "키링 초기화": "Reset keyring",
+    "Touch ID 로 잠금을 풀 수 있으면 [잠금 끄기 (데이터 유지)] 를 쓰십시오.": "If Touch ID can unlock, use [Turn off lock (keep data)] instead.",
     "이 Mac 은 Secure Enclave 가 없어 잠금을 사용할 수 없습니다.": "This Mac has no Secure Enclave, so the lock cannot be used.",
-    "이 Mac 에서 잠금 키를 쓸 수 없습니다(다른 Mac 에서 옮겨 온 설정). [잠금 초기화] 로 다시 설정하십시오.": "The lock key cannot be used on this Mac (settings moved from another Mac). Set it up again with [Reset lock].",
+    "이 Mac 에서 잠금 키를 쓸 수 없습니다(다른 Mac 에서 옮겨 온 설정). [키링 초기화] 로 다시 설정하십시오.": "The lock key cannot be used on this Mac (settings moved from another Mac). Set it up again with [Reset keyring].",
     "잠금을 끌까요?": "Turn off the lock?",
-    "모든 항목을 평문으로 되돌리고 잠금을 끕니다.": "All items are turned back to plain text and the lock is turned off.",
-    "잠금을 초기화할까요?": "Reset the lock?",
-    "이 Mac 의 암호화된 항목, Bitwarden · 폴더 연결 정보, 잠금 설정을 모두 지우고 잠금을 끕니다.": "This deletes all encrypted items on this Mac, the Bitwarden and folder connection info and the lock settings, and turns the lock off.",
+    "모든 항목을 평문으로 되돌리고 잠금을 끕니다. 항목과 동기화 연결은 그대로 둡니다. 폰 승인 등록은 지웁니다.": "All items are turned back to plain text and the lock is turned off. Items and sync connections are kept. The phone approval registration is removed.",
+    "키링을 초기화할까요?": "Reset the keyring?",
+    "이 Mac 의 암호화된 항목, Bitwarden · 폴더 연결 정보, 잠금 설정(폰 승인 등록 포함)을 모두 지우고 잠금을 끕니다.": "This deletes all encrypted items on this Mac, the Bitwarden and folder connection info and the lock settings (including the phone approval registration), and turns the lock off.",
     "동기화하지 않은 항목은 되살릴 수 없습니다.": "Items that were not synced cannot be restored.",
     "초기화한 뒤 셋업에서 Bitwarden 이나 폴더를 다시 연결해 항목을 받으십시오.": "After the reset, reconnect Bitwarden or the folder in Setup to get the items back.",
-    "초기화": "Reset"
+    "서버 주소 · client_id · 폴더 경로는 남겨 두므로 비밀 값만 다시 입력합니다.": "The server URL, client_id and folder path are kept, so only the secrets need to be entered again.",
+    "초기화": "Reset",
+    "폰 승인: 등록됨 (패스키 {0})": "Phone approval: registered (passkey {0})",
+    "폰 승인: 등록 안 됨 · 저장하면 등록 화면이 이어집니다": "Phone approval: not registered · Save opens the registration window next",
+    "폰 응답 기다리는 중 ({0}분 {1}초 남음)": "Waiting for the phone ({0} min {1} s left)",
+    "폰 응답 기다리는 중 ({0}초 남음)": "Waiting for the phone ({0} s left)",
+    "폰 승인 등록": "Register Phone Approval",
+    "폰 승인을 등록하면 Mac 앞에 없을 때도 폰 지문으로 키링을 열 수 있습니다. 원하지 않으면 [나중에] 를 누르십시오.": "With phone approval, the phone fingerprint can unlock the keyring even when you are away from the Mac. If you do not want it, press [Later].",
+    "폰 카메라로 QR 을 찍거나 링크를 폰에서 여십시오. 패스키를 고르거나 만든 뒤 지문으로 승인하면 등록됩니다.": "Scan the QR code with the phone camera or open the link on the phone. Pick or create a passkey, then approve with the fingerprint to register.",
+    "링크 복사": "Copy Link",
+    "복사함": "Copied",
+    "나중에": "Later",
+    "확인": "OK",
+    "폰 승인이 이미 등록돼 있습니다 (패스키 {0})": "Phone approval is already registered (passkey {0})",
+    "다시 등록하면 예전 등록은 지워집니다. 새 등록을 끝내지 않으면 예전 등록을 그대로 씁니다.": "Registering again replaces the old registration. If the new registration is not completed, the old one stays in use.",
+    "다시 등록": "Register Again"
   },
   "patterns": [
     [
@@ -282,8 +299,8 @@
       "Could not delete the lock settings: $1 (try again)"
     ],
     [
-      "^값을 읽지 못한 항목이 있어 잠금을 초기화하지 않았습니다: (.*) \\(키체인 접근 확인 뒤 다시 실행하십시오\\)$",
-      "The lock was not reset because some values could not be read: $1 (check keychain access, then try again)"
+      "^값을 읽지 못한 항목이 있어 키링을 초기화하지 않았습니다: (.*) \\(키체인 접근 확인 뒤 다시 실행하십시오\\)$",
+      "The keyring was not reset because some values could not be read: $1 (check keychain access, then try again)"
     ],
     [
       "^항목을 지우지 못했습니다: (.*) \\(다시 실행하십시오\\)$",
@@ -306,8 +323,36 @@
       "Could not encrypt with the keyring lock: $1"
     ],
     [
-      "^키링 잠금을 처리하지 못했습니다 \\(ksagent 종료 코드 (\\d+)(.*)\\)$",
-      "Could not process the keyring lock (ksagent exit code $1$2)"
+      "^키링 잠금을 처리하지 못했습니다 \\(keyring 종료 코드 (\\d+)(.*)\\)$",
+      "Could not process the keyring lock (keyring exit code $1$2)"
+    ],
+    [
+      "^폰 승인을 등록했습니다 \\(패스키 ([A-Za-z0-9_-]+)\\)$",
+      "Registered phone approval (passkey $1)."
+    ],
+    [
+      "^폰 승인 등록을 시작하지 못했습니다: (.*)$",
+      "Could not start phone approval registration: $1"
+    ],
+    [
+      "^폰\\ 승인을\\ 등록하지\\ 않았습니다$",
+      "Phone approval was not registered."
+    ],
+    [
+      "^폰\\ 승인을\\ 등록했습니다$",
+      "Registered phone approval."
+    ],
+    [
+      "^폰\\ 승인을\\ 등록하지\\ 못했습니다$",
+      "Could not register phone approval."
+    ],
+    [
+      "^폰\\ 응답을\\ 시간\\ 안에\\ 받지\\ 못했습니다$",
+      "No phone response arrived in time."
+    ],
+    [
+      "^다른\\ 폰\\ 요청이\\ 시작돼\\ 이\\ 등록을\\ 멈췄습니다$",
+      "Another phone request started, so this registration stopped."
     ]
   ]
 }

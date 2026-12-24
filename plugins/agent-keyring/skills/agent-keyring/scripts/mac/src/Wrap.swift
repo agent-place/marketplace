@@ -22,16 +22,18 @@ protocol KeyWrap {
 }
 
 enum Wrap {
-    /// 잠금 해제를 받지 못했을 때(종료 코드 6)의 표준 오류 문구. 응답 언어를 따른다
+    /// 잠금 해제를 받지 못했을 때(종료 코드 6)의 표준 오류 문구. 응답 언어를 따른다. 폰 승인을 등록했으면 폰으로 여는 명령 줄을 더한다(Mac 앞에 없을 때)
     static var lockedMessage: String {
-        L("키링이 잠겨 있습니다. Touch ID 로 잠금 해제를 승인한 뒤 다시 시도하십시오.",
-          "The keyring is locked. Approve the unlock with Touch ID, then try again.")
+        let m = L("키링이 잠겨 있습니다. Touch ID 로 잠금 해제를 승인한 뒤 다시 시도하십시오.",
+                  "The keyring is locked. Approve the unlock with Touch ID, then try again.")
+        guard case .found(_, let f) = Client.readLockRaw(), f.phone != nil else { return m }
+        return m + "\n" + L("폰 승인으로 열려면: lock.sh unlock --phone", "To unlock with phone approval: lock.sh unlock --phone")
     }
     /// 잠금 키를 쓸 수 없을 때(종료 코드 1)의 표준 오류 문구. 셋업 창 잠금 탭의 안내(lockKeyLost)와 같은 뜻
     static var keyLostMessage: String { keyLostMessage(korean: korean()) }
     static func keyLostMessage(korean k: Bool) -> String {
-        L(korean: k, "이 Mac 에서 잠금 키를 쓸 수 없습니다(다른 Mac 에서 옮겨 온 설정). 셋업 창 잠금 탭의 [잠금 초기화] 로 다시 설정하십시오.",
-          "The lock key cannot be used on this Mac (settings moved from another Mac). Set it up again with [Reset lock] on the Lock tab of the setup window.")
+        L(korean: k, "이 Mac 에서 잠금 키를 쓸 수 없습니다(다른 Mac 에서 옮겨 온 설정). 셋업 창 잠금 탭의 [키링 초기화] 로 다시 설정하십시오.",
+          "The lock key cannot be used on this Mac (settings moved from another Mac). Set it up again with [Reset keyring] on the Lock tab of the setup window.")
     }
     static let kekInfo = Data("agent-keyring/lock-kek-se".utf8)
 

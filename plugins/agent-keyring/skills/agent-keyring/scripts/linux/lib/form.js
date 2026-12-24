@@ -465,6 +465,8 @@ class Tabs {
  *   error 칸의 이름은 빨갛게 그린다) 를 돌려준다(Promise 가능). 버튼 label 은 getter 로 탭마다 바꿀 수 있다(그릴 때마다 읽음).
  *   오래 걸리는 계산 전에는 form.notice([{text, style}]) 로 안내 줄을 바로 그린다
  *   칸이 화면보다 많아 안내 줄이 칸 영역 밖으로 밀리면 안내 줄을 도움말 줄 위에 고정하고 칸은 줄어든 칸 영역 안에만 그린다
+ *   poll: {ms, fn(form)} 이면 ms 마다 fn 을 부른다(폰 응답 기다리기). 결과 형식은 action 과 같다({done} 이면 닫음, {message} 면 안내를 바꿈).
+ *   action 이 실행 중이면 건너뛴다. 닫히면 멈춘다
  * @return {Promise<any>} 취소(Esc · Ctrl+C)면 null
  */
 function runForm(o, term = new Terminal()) {
@@ -509,11 +511,15 @@ function runForm(o, term = new Terminal()) {
 
     let pending = false;
     let finished = false;
+    let pollTimer = null;
     const finish = (value) => {
       if (finished) {
         return;
       }
       finished = true;
+      if (pollTimer) {
+        clearInterval(pollTimer);
+      }
       term.stop();
       resolve(value);
     };
@@ -817,6 +823,31 @@ function runForm(o, term = new Terminal()) {
     } catch (e) {
       reject(e);
       return;
+    }
+    if (o.poll && typeof o.poll.fn === 'function') {
+      pollTimer = setInterval(async () => {
+        if (finished || form.busy) {
+          return;
+        }
+        form.busy = true;
+        try {
+          const r = await o.poll.fn(form);
+          if (r && Object.prototype.hasOwnProperty.call(r, 'done')) {
+            finish(r.done);
+            return;
+          }
+          if (r && r.message) {
+            form.messages[tabKey()] = r.message;
+            form.errors[tabKey()] = r.error || '';
+            invalidate();
+          }
+        } catch (e) {
+          form.messages[tabKey()] = [{ text: tr('오류: {0}', tr(e.message)), style: 'err' }];
+          invalidate();
+        } finally {
+          form.busy = false;
+        }
+      }, o.poll.ms || 500);
     }
     term.measure().then(draw, draw);
   });

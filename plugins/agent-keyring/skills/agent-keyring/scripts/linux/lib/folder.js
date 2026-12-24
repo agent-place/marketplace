@@ -19,7 +19,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const crypto = require('crypto');
-const { confDir, home, readConfig, writeConfig, writeFileAtomic, ensureDir, nowIso, NAME_RE, PREFIX } = require('./common');
+const { confDir, home, readConfig, writeConfig, dropReconnect, writeFileAtomic, ensureDir, nowIso, NAME_RE, PREFIX } = require('./common');
 const { openStore, readLocal } = require('./store');
 const { createFolder, FolderError, MIN_PASS } = require('../../folder.js');
 const { tr } = require('./i18n');
@@ -401,6 +401,8 @@ function connect(o, store) {
   ensureDir(folderDir());
   writeFileAtomic(lockFile(), JSON.stringify(lock), 0o600);
   c.folder = Object.assign({}, old, { path: dir, device: { id, name } });
+  // PIN 분실 초기화가 남긴 폴더 경로 칸 채움은 연결했으므로 지운다
+  dropReconnect(c, 'folder');
   writeConfig(c);
   return [`폴더 동기화를 연결했습니다: ${shown(dir)} (기기 이름 ${name}, ${files.length ? '폴더에 있는 파일의 동기화 암호' : '새 동기화 암호'})`];
 }

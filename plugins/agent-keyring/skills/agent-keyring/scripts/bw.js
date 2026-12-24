@@ -18,14 +18,17 @@
 //   osascript -l JavaScript bw.js folder-disconnect [--remove-file]   연결 해지(폴더 키 · 병합 기준 · 설정의 폴더 경로). --remove-file 은 폴더의 이 PC 파일도 지운다
 //   osascript -l JavaScript bw.js folder-status [--fresh]   폴더 · 기기 · 파일 목록. --fresh 는 출력 없이 새로 들어온 다른 기기 파일이 있으면 0, 없으면 1(sync.sh --pull)
 //   sync 는 폴더가 연결돼 있으면 폴더 받기 -> Bitwarden(연결돼 있으면) -> 폴더 쓰기 순서로 한다. Bitwarden 없이 폴더만으로도 동작한다
-// 키링 잠금(Touch ID): 키체인에 keyring/KS_LOCK 이 있으면 KS_LOCK 을 뺀 값은 ks1: 로 봉인돼 있다. mac/AgentKeyring.app/Contents/MacOS/ksagent 로 열고 봉인한다(값은 표준 입력 · 출력으로만).
-//   KS_LOCK 이 없으면 ksagent 를 실행하지 않고 ks1: 로 시작하는 값도 그대로 쓴다. ks1: 값은 Bitwarden 과 폴더 파일로 보내지 않는다(assertPlain).
+// 키링 잠금(Touch ID): 키체인에 keyring/KS_LOCK 이 있으면 KS_LOCK 을 뺀 값은 ks1: 로 봉인돼 있다. mac/AgentKeyring.app/Contents/MacOS/keyring 으로 열고 봉인한다(값은 표준 입력 · 출력으로만).
+//   KS_LOCK 이 없으면 keyring 을 실행하지 않고 ks1: 로 시작하는 값도 그대로 쓴다. ks1: 값은 Bitwarden 과 폴더 파일로 보내지 않는다(assertPlain).
 //   KS_NO_PROMPT=1 이면 잠겨 있을 때 Touch ID 창 없이 종료 코드 6(자동 받기 · 자동 동기화가 시작한 동기화)
-//   osascript -l JavaScript bw.js lock-enable    표준 입력 JSON {idleSec, maxSec}. ksagent enable(Touch ID 로 잠금 해제를 한 번 확인) -> KS_LOCK 저장 -> 평문 항목 전부 봉인(키체인 한 번에, 셋업 창 잠금 탭이 부름)
+//   osascript -l JavaScript bw.js lock-enable    표준 입력 JSON {idleSec, maxSec}. keyring enable(Touch ID 로 잠금 해제를 한 번 확인) -> KS_LOCK 저장 -> 평문 항목 전부 봉인(키체인 한 번에, 셋업 창 잠금 탭이 부름)
 //   osascript -l JavaScript bw.js lock-disable   모두 열어 평문으로 쓴 뒤 KS_LOCK 삭제(잠겨 있으면 Touch ID)
-//   osascript -l JavaScript bw.js lock-settings  표준 입력 JSON {idleSec, maxSec}. ksagent settings(Touch ID)가 새 설정으로 상주 프로그램을 시작한 뒤에 KS_LOCK 저장
+//   osascript -l JavaScript bw.js lock-settings  표준 입력 JSON {idleSec, maxSec}. keyring settings(Touch ID)가 새 설정으로 상주 프로그램을 시작한 뒤에 KS_LOCK 저장
 //   osascript -l JavaScript bw.js lock-reseal    남은 평문 항목 봉인(sync.sh --after-unlock). osascript -l JavaScript bw.js lock-status: 상태 줄(lock.sh status)
-//   잠금 초기화(lockReset)는 명령이 없다. 셋업 창 잠금 탭의 [잠금 초기화]만 부른다(리눅스 PIN 분실과 같음)
+//   osascript -l JavaScript bw.js lock-phone-save 표준 입력 {expect, next}. 폰 승인(mac/keyring phone-*)이 바꾼 KS_LOCK 을 예전 값과 같을 때만 저장
+//   osascript -l JavaScript bw.js phone-add [--page URL]  폰 승인 등록(lock.sh phone add): Touch ID 뒤 등록 창(QR · 링크)을 띄우고 결과까지 기다린다.
+//     잠금 탭 [저장]도 폰 승인이 등록돼 있지 않으면 같은 등록 창을 잇는다. 등록 0, [나중에] · 거부 · 시간 초과 6
+//   키링 초기화(lockReset)는 명령이 없다. 셋업 창 잠금 탭의 [키링 초기화]만 부른다(리눅스 PIN 분실과 같음)
 // 종료 코드: 0 성공, 1 실패, 2 네트워크(오프라인), 4 Bitwarden 잠금 해제 필요, 5 마스터 암호 틀림, 6 키링 잠금 해제(Touch ID)를 받지 못함
 // 시험용 환경 변수: KS_CONF_DIR(설정 폴더), KS_KEYCHAIN(키체인 파일), KS_BW_CACERT(자체 서명 서버의 인증서),
 //   KS_SETUP_TAB(셋업 창의 처음 탭 bitwarden | folder | lock), KS_SETUP_SCRIPT(셋업 창을 띄우지 않고 단계 JSON 실행, setupScriptStep),
@@ -633,7 +636,7 @@ function kcWrite(name, user, value, storedValue) {
 }
 
 // ── 키링 잠금(Touch ID) ─────────────────────────────────────
-// keyring/KS_LOCK 이 있으면 KS_LOCK 을 뺀 값은 ks1: 로 봉인돼 있다. 열기 · 봉인은 mac/AgentKeyring.app/Contents/MacOS/ksagent request 에 JSON 을 표준 입력으로 넘긴다
+// keyring/KS_LOCK 이 있으면 KS_LOCK 을 뺀 값은 ks1: 로 봉인돼 있다. 열기 · 봉인은 mac/AgentKeyring.app/Contents/MacOS/keyring request 에 JSON 을 표준 입력으로 넘긴다
 // (값을 인자에 드러내지 않고, NSTask 가 인자의 한글을 자모 분리형으로 바꿔 봉인에 묶인 사용자 · 사이트가 달라지지 않게)
 
 const LOCK_ITEM = 'KS_LOCK';
@@ -652,13 +655,13 @@ function lockOn() {
   return LOCK_ON;
 }
 
-/** 이 파일 옆의 mac/AgentKeyring.app/Contents/MacOS/ksagent 절대 경로(환경 변수로 바꾸지 않음) */
+/** 이 파일 옆의 mac/AgentKeyring.app/Contents/MacOS/keyring 절대 경로(환경 변수로 바꾸지 않음) */
 function agentPath() {
   let d = selfDir();
   if (!d.startsWith('/')) {
     d = `${$.NSFileManager.defaultManager.currentDirectoryPath.js}/${d}`;
   }
-  return `${d}/mac/AgentKeyring.app/Contents/MacOS/ksagent`;
+  return `${d}/mac/AgentKeyring.app/Contents/MacOS/keyring`;
 }
 
 /** 잠금 · 변조 오류(동기화가 실패 줄로 바꾸지 않고 그대로 멈춤) */
@@ -672,7 +675,7 @@ function lockError(message, code) {
 const tamperError = (name) => lockError(`항목이 변조됨: keyring/${name} (사용자 · 사이트가 바뀜)`, 1);
 
 /**
- * ksagent 를 실행한다. 종료 코드 6(잠금 해제를 받지 못함)은 KsError 6, 3(변조)은 KsError 1. KS_NO_PROMPT=1 이면 --no-prompt(bare 가 아닐 때)
+ * keyring 을 실행한다. 종료 코드 6(잠금 해제를 받지 못함)은 KsError 6, 3(변조)은 KsError 1. KS_NO_PROMPT=1 이면 --no-prompt(bare 가 아닐 때)
  * @param {string[]} args
  * @param {string} [input] 표준 입력
  * @param {boolean} [bare] --no-prompt 를 붙이지 않는다(unlock)
@@ -688,7 +691,7 @@ function agent(args, input, bare) {
     throw lockError(why || '항목이 변조됨', 1);
   }
   if (r.code !== 0) {
-    throw new KsError(`키링 잠금을 처리하지 못했습니다 (ksagent 종료 코드 ${r.code}${why ? `: ${why}` : ''})`, 1);
+    throw new KsError(`키링 잠금을 처리하지 못했습니다 (keyring 종료 코드 ${r.code}${why ? `: ${why}` : ''})`, 1);
   }
   return r.out;
 }
@@ -714,7 +717,7 @@ function agentRequest(op, items) {
 }
 
 /**
- * 값들을 request 한 번으로 연다. rows = [{name, user, site, value}], ks1: 가 아닌 값은 그대로(ksagent 를 부르지 않음)
+ * 값들을 request 한 번으로 연다. rows = [{name, user, site, value}], ks1: 가 아닌 값은 그대로(keyring 을 부르지 않음)
  * @return {{values: Array<?string>, tampered: string[]}} 변조된 항목의 값은 null
  */
 function openMany(rows) {
@@ -801,7 +804,7 @@ function ensureUnlocked() {
       st = null;
     }
     if (st !== 'open') {
-      throw lockError('키링이 잠겨 있습니다. Touch ID 로 잠금 해제를 승인한 뒤 다시 시도하십시오.', 6);
+      throw lockError(`키링이 잠겨 있습니다. Touch ID 로 잠금 해제를 승인한 뒤 다시 시도하십시오.${lockPhoneCred() ? '\n폰 승인으로 열려면: lock.sh unlock --phone' : ''}`, 6);
     }
     return;
   }
@@ -1835,7 +1838,7 @@ function lockInput() {
   }
   const idleSec = sec(o.idleSec, '마지막 사용 후 시간');
   const maxSec = sec(o.maxSec, '최대 시간');
-  // kind 는 시험 빌드의 감싸기 종류를 고르는 전달용. 배포 ksagent 는 test 를 거부한다
+  // kind 는 시험 빌드의 감싸기 종류를 고르는 전달용. 배포 keyring 은 test 를 거부한다
   return o.kind === undefined ? { idleSec, maxSec } : { idleSec, maxSec, kind: o.kind };
 }
 
@@ -2053,7 +2056,7 @@ function lockProblemLines(r) {
 }
 
 /**
- * lock-enable(셋업 창은 input 을 직접 넘김): sync.lock 안에서 KS_LOCK 재확인 -> ksagent enable(Touch ID 로 잠금 해제 확인, 거부면 6 으로 아무것도 바꾸지 않음)
+ * lock-enable(셋업 창은 input 을 직접 넘김): sync.lock 안에서 KS_LOCK 재확인 -> keyring enable(Touch ID 로 잠금 해제 확인, 거부면 6 으로 아무것도 바꾸지 않음)
  * -> KS_LOCK 저장(실패하면 quit 후 중단) -> 평문 항목 전부 봉인
  */
 function lockEnable(input0) {
@@ -2092,13 +2095,14 @@ function lockEnable(input0) {
   return line;
 }
 
-/** lock-disable: 잠금 해제(잠겨 있으면 Touch ID) -> sync.lock 안에서 KS_LOCK 재확인 -> 모두 연 뒤에 평문으로 쓴다 -> KS_LOCK 삭제(실패하면 오류) -> ksagent quit */
+/** lock-disable: 잠금 해제(잠겨 있으면 Touch ID) -> sync.lock 안에서 KS_LOCK 재확인 -> 모두 연 뒤에 평문으로 쓴다 -> KS_LOCK 삭제(실패하면 오류) -> keyring quit */
 function lockDisable() {
   if (!kcExists(LOCK_ITEM)) {
     throw new KsError('잠금을 쓰지 않습니다', 1);
   }
   LOCK_ON = true;
   ensureUnlocked();
+  const hadPhone = Boolean(lockPhoneCred());
   const res = withSyncLock(60, () => {
     // 기다리는 동안 다른 프로세스가 껐거나 초기화했을 수 있다
     LOCK_ON = null;
@@ -2140,15 +2144,16 @@ function lockDisable() {
     LOCK_ON = false;
     // sync.lock 을 놓기 전에 상주 프로그램을 끝낸다(놓은 뒤 다른 프로세스가 열린 상주 프로그램으로 봉인하지 않게, 메뉴 막대 아이콘도 남지 않게)
     agent(['quit'], undefined, true);
+    phoneForget();
     return sealed.length;
   });
   if (!res) {
     throw syncBusy();
   }
-  return `잠금을 껐습니다: 항목 ${res.value}개 평문으로 되돌림`;
+  return `잠금을 껐습니다: 항목 ${res.value}개 평문으로 되돌림${hadPhone ? '. 폰 승인 등록도 지웠습니다' : ''}`;
 }
 
-/** lock-settings: ksagent settings(Touch ID, 새 설정으로 상주 프로그램 시작) 뒤에 KS_LOCK 저장(리눅스 R12). 시작에 실패하면 예전 KS_LOCK 그대로 */
+/** lock-settings: keyring settings(Touch ID, 새 설정으로 상주 프로그램 시작) 뒤에 KS_LOCK 저장(리눅스 R12). 시작에 실패하면 예전 KS_LOCK 그대로 */
 function lockSettings(input0) {
   const input = input0 || lockInput();
   if (!kcExists(LOCK_ITEM)) {
@@ -2166,6 +2171,9 @@ function lockSettings(input0) {
     throw new KsError('잠금 설정(keyring/KS_LOCK)을 읽지 못했습니다', 1);
   }
   const body = { lock, idleSec: input.idleSec, maxSec: input.maxSec };
+  if (input.phoneReg) {
+    body.phoneReg = true;
+  }
   const next = agent(['settings'], JSON.stringify(body), true).trim();
   kcWrite(LOCK_ITEM, cur.user, next);
   const res = withSyncLock(60, () => sealPlainItems(false));
@@ -2193,6 +2201,79 @@ function lockReseal() {
   return res.value.count ? `남은 평문 항목 ${res.value.count}개를 암호화했습니다` : '';
 }
 
+/**
+ * lock-phone-save: 폰 승인(mac/keyring phone-*)이 바꾼 KS_LOCK 을 저장한다. 표준 입력 {expect, next}(둘 다 KS_LOCK JSON 원문).
+ * sync.lock 안에서 지금 KS_LOCK 이 expect 와 같을 때만 next 로 바꾼다(그 사이 설정 변경 · 다른 잠금 해제의 salt 교체를 덮지 않음)
+ */
+function lockPhoneSave() {
+  let o = null;
+  try {
+    o = JSON.parse(stdin());
+  } catch (e) {
+    o = null;
+  }
+  const parse = (v) => {
+    try {
+      const x = JSON.parse(v);
+      return x && typeof x === 'object' && x.v === 1 ? x : null;
+    } catch (e) {
+      return null;
+    }
+  };
+  if (!o || typeof o.expect !== 'string' || typeof o.next !== 'string' || !parse(o.expect) || !parse(o.next)) {
+    throw new KsError('입력 형식 오류: {expect, next}', 1);
+  }
+  const res = withSyncLock(60, () => {
+    const cur = kcReadRaw(LOCK_ITEM);
+    if (!cur) {
+      throw new KsError('잠금을 쓰지 않습니다', 1);
+    }
+    const c = parse(cur.pw);
+    if (!c || JSON.stringify(c) !== JSON.stringify(parse(o.expect))) {
+      throw new KsError('잠금 설정이 그 사이 바뀌어 저장하지 않았습니다', 1);
+    }
+    kcWrite(LOCK_ITEM, cur.user, o.next);
+    return '';
+  });
+  if (!res) {
+    throw syncBusy();
+  }
+  return res.value;
+}
+
+/** KS_LOCK 의 폰 승인 등록(패스키 ID 앞 8자). 등록돼 있지 않거나 읽지 못하면 빈 문자열 */
+function lockPhoneCred() {
+  try {
+    const cur = kcReadRaw(LOCK_ITEM);
+    const ph = cur ? JSON.parse(cur.pw).phone : null;
+    return ph && typeof ph.cred === 'string' ? ph.cred.slice(0, 8) : '';
+  } catch (e) {
+    return '';
+  }
+}
+
+/** KS_LOCK 을 지운 뒤(잠금 끄기 · 키링 초기화): 기다리는 폰 요청을 취소하고 등록 QR 그림을 지운다 */
+function phoneForget() {
+  try {
+    exec([agentPath(), 'phone-cancel']);
+  } catch (e) {
+    // keyring 을 실행하지 못해도 KS_LOCK 이 없으면 대기 프로세스는 저장하지 못한다
+  }
+  removePath(`${CONF_DIR}/phone-qr.png`);
+}
+
+/** 폰 승인 상태 줄(등록 여부 · 마지막 요청). 비밀 값 없음 */
+function phoneLines() {
+  const lines = [];
+  const cred = lockPhoneCred();
+  lines.push(cred ? `폰 승인: 등록됨 (패스키 ${cred}, lock.sh unlock --phone)` : '폰 승인: 등록 안 됨 (lock.sh phone add)');
+  const st = readJsonSafe(`${CONF_DIR}/phone.json`);
+  if (st && st.state === 'waiting' && typeof st.exp === 'number' && st.exp > Math.floor(Date.now() / 1000)) {
+    lines.push(`폰 응답 기다리는 중: ${shortTime(st.exp * 1000)}까지 (lock.sh phone wait)`);
+  }
+  return lines;
+}
+
 const LOCK_REASON = {
   idle: '미사용 시간 초과',
   max: '최대 시간 도달',
@@ -2215,7 +2296,7 @@ function lockStatus() {
     st = null;
   }
   if (r.code !== 0 || !st) {
-    throw new KsError(`키링 잠금 상태를 읽지 못했습니다 (ksagent 종료 코드 ${r.code})`, 1);
+    throw new KsError(`키링 잠금 상태를 읽지 못했습니다 (keyring 종료 코드 ${r.code})`, 1);
   }
   const lines = [];
   if (st.state === 'off') {
@@ -2226,10 +2307,10 @@ function lockStatus() {
     if (st.last && st.last.reason) {
       lines.push(`마지막 잠김: ${LOCK_REASON[st.last.reason] || st.last.reason} (${shortTime(st.last.at * 1000)})`);
     }
-    return lines.join('\n');
+    return lines.concat(phoneLines()).join('\n');
   }
   const idle = st.idleSec > 0 ? `마지막 사용 후 ${durText(st.idleSec)} 뒤 잠김, ` : '';
-  // 최대 시각은 잠금 해제 시각 + 최대 시간(maxAt). 예전 ksagent 응답에 없으면 다음 잠김 시각
+  // 최대 시각은 잠금 해제 시각 + 최대 시간(maxAt). 예전 keyring 응답에 없으면 다음 잠김 시각
   const maxAt = typeof st.maxAt === 'number' ? st.maxAt : st.expiresAt;
   lines.push(`잠금: 열림, ${idle}최대 ${shortTime(maxAt * 1000)}까지`);
   (Array.isArray(st.recent) ? st.recent : []).slice(-5).reverse().forEach((e) => {
@@ -2241,19 +2322,20 @@ function lockStatus() {
   } else if (left > 0 && left <= 86400) {
     lines.push(`${Math.ceil(left / 3600)}시간 뒤 잠김`);
   }
-  return lines.join('\n');
+  return lines.concat(phoneLines()).join('\n');
 }
 
 /**
- * 잠금 초기화(Secure Enclave 키를 잃은 경우, 예: 새 Mac 으로 옮김). 셋업 창 잠금 탭의 [잠금 초기화]에서만 부른다(bw.js · lock.sh 명령 없음).
- * Touch ID · 마스터 키 없이 동작한다: ksagent open · unlock 을 부르지 않고, 봉인 값은 열지 않은 채(키체인 원본의 ks1: 접두어만 보고) 지운다.
+ * 키링 초기화(Secure Enclave 키를 잃은 경우, 예: 새 Mac 으로 옮김). 셋업 창 잠금 탭의 [키링 초기화]에서만 부른다(bw.js · lock.sh 명령 없음).
+ * Touch ID · 마스터 키 없이 동작한다: keyring open · unlock 을 부르지 않고, 봉인 값은 열지 않은 채(키체인 원본의 ks1: 접두어만 보고) 지운다.
  * 리눅스 lockstore.resetLost 와 같은 순서다.
  *   0. 동기화 잠금(sync.lock)을 잡는다. 이미 있으면 거부한다(해지 뒤 기준 상태를 다시 쓰지 못하게). 모든 경로에서 놓는다
  *   1. 값을 읽지 못한 항목이 있으면(ks1: 인지 알 수 없음) 아무것도 바꾸지 않고 멈춘다
  *   2. Bitwarden · 폴더 연결 해지(내부 항목 · 기준 상태 · 설정, 원래 수정 시각 기록부). 다시 연결하면 첫 동기화(합치기)라 지운 항목이 다른 기기로 퍼지지 않는다.
  *      폴더는 초기화 표시(markReset)를 남겨, 다시 연결한 뒤 첫 동기화가 폴더의 이 PC 예전 파일에서 항목을 받게 한다
+ *      해지 전에 비밀이 아닌 연결 설정(서버 · client_id · 기기 ID · 금고 폴더 선택 · 폴더 경로)을 reconnect 로 남긴다(reconnectKeep)
  *   3. ks1: 값 항목 · KS_BW_* · KS_FOLDER_KEY 를 지우고, 모두 지웠으면 KS_LOCK 을 지운다(평문 항목은 남김)
- *   4. 상주 프로그램 종료(ksagent quit, 창 없음)
+ *   4. 상주 프로그램 종료(keyring quit, 창 없음)
  * @return {string} 결과 줄
  */
 function lockReset() {
@@ -2275,6 +2357,57 @@ function kcDeleteAll(svc) {
   return exec(sec(['find-generic-password', '-s', svc])).code !== 0;
 }
 
+/**
+ * 키링 초기화가 남기는 다시 연결용 설정(비밀 값 없음): config.json reconnect.
+ *   bitwarden: {server, id(client_id), deviceId, folder, extraFolders}. client_id 는 KS_BW_API 의 계정 속성(봉인하지 않은 값)
+ *   folder: {path}
+ * client_secret · 마스터 암호 · 사용자 키 · 토큰 · 폴더 동기화 암호 · 폴더 키는 남기지 않는다.
+ * config.bitwarden.server 가 있으면 동기화가 Bitwarden 연결로 보므로 따로 둔다
+ * @param {Object} conf config.json
+ * @param {?{user: string}} api KS_BW_API 의 속성(kcInfo)
+ * @return {Object}
+ */
+function reconnectKeep(conf, api) {
+  const out = {};
+  const bw = conf.bitwarden || {};
+  if (typeof bw.server === 'string' && bw.server) {
+    const b = { server: bw.server };
+    if (api && /^user\.[\w-]+$/.test(api.user)) {
+      b.id = api.user;
+    }
+    ['deviceId', 'folder'].forEach((k) => {
+      if (typeof bw[k] === 'string' && bw[k]) {
+        b[k] = bw[k];
+      }
+    });
+    if (Array.isArray(bw.extraFolders)) {
+      b.extraFolders = bw.extraFolders.filter((x) => typeof x === 'string');
+    }
+    out.bitwarden = b;
+  }
+  const f = conf.folder || {};
+  if (typeof f.path === 'string' && f.path) {
+    out.folder = { path: f.path };
+  }
+  return out;
+}
+
+/** 다시 연결용 설정(없으면 빈 객체) */
+const reconnectHint = () => readJson(`${CONF_DIR}/config.json`, {}).reconnect || {};
+
+/** 다시 연결에 성공한 쪽(bitwarden | folder)의 다시 연결용 설정을 지운다 */
+function clearReconnect(kind) {
+  if (!reconnectHint()[kind]) {
+    return;
+  }
+  updateConfig((c) => {
+    delete c.reconnect[kind];
+    if (!Object.keys(c.reconnect).length) {
+      delete c.reconnect;
+    }
+  });
+}
+
 /** lockReset 의 본문(sync.lock 을 잡은 뒤) */
 function resetLocked() {
   const rows = kcRows();
@@ -2291,12 +2424,20 @@ function resetLocked() {
     }
   });
   if (unreadable.length) {
-    throw new KsError(`값을 읽지 못한 항목이 있어 잠금을 초기화하지 않았습니다: ${unreadable.join(', ')} (키체인 접근 확인 뒤 다시 실행하십시오)`, 1);
+    throw new KsError(`값을 읽지 못한 항목이 있어 키링을 초기화하지 않았습니다: ${unreadable.join(', ')} (키체인 접근 확인 뒤 다시 실행하십시오)`, 1);
   }
+  const hadPhone = Boolean(lockPhoneCred());
+  // 비밀이 아닌 연결 설정은 다시 연결할 때 칸을 채우도록 남긴다(값을 열지 않음)
+  const keep = reconnectKeep(readJson(`${CONF_DIR}/config.json`, {}), kcInfo(API_ITEM));
   // 해지는 키체인 내부 항목을 열지 않고 지운다
   disconnect();
   folderDisconnect(false);
   markReset();
+  if (Object.keys(keep).length) {
+    updateConfig((c) => {
+      c.reconnect = Object.assign({}, c.reconnect, keep);
+    });
+  }
   removePath(LEDGER);
   const failed = [];
   sealed.forEach((n) => {
@@ -2328,7 +2469,8 @@ function resetLocked() {
   } catch (e) {
     // 상주 프로그램이 없거나 끝내지 못해도 초기화는 끝났다(KS_LOCK 이 없으면 값을 열지 않음)
   }
-  return `잠금을 초기화했습니다: 암호화 항목 ${sealed.length}개 삭제. 셋업에서 Bitwarden · 폴더를 다시 연결하십시오.`;
+  phoneForget();
+  return `키링을 초기화했습니다: 암호화 항목 ${sealed.length}개 삭제${hadPhone ? ', 폰 승인 등록 삭제' : ''}. 셋업에서 Bitwarden · 폴더를 다시 연결하십시오.${Object.keys(keep).length ? ' 서버 주소 · client_id · 폴더 경로는 칸에 채워 두었으니 비밀 값만 다시 입력하십시오.' : ''}`;
 }
 
 // ── 동기화(키체인 <-> Bitwarden, 3방향 병합) ────────────────
@@ -3187,6 +3329,12 @@ function folderConnect(o) {
   kcWrite(FOLDER_KEY_ITEM, kid, toB64(fromU8(key)));
   writePrivate(LOCK_FILE, JSON.stringify(lock));
   c.folder = Object.assign({}, old, { path: dir, device: { id, name } });
+  if (c.reconnect) {
+    delete c.reconnect.folder;
+    if (!Object.keys(c.reconnect).length) {
+      delete c.reconnect;
+    }
+  }
   writePrivate(confPath, JSON.stringify(c, null, 2) + '\n');
   return [`폴더 동기화를 연결했습니다: ${shown(dir)} (기기 이름 ${name}, ${files.length ? '폴더에 있는 파일의 동기화 암호' : '새 동기화 암호'})`];
 }
@@ -3295,7 +3443,7 @@ function folderDisconnect(removeFile) {
     }
   }
   if (c.folder) {
-    // 연결된 폴더를 해지하면 잠금 초기화 표시도 지운다(lockReset 은 해지 뒤 표시를 남김).
+    // 연결된 폴더를 해지하면 키링 초기화 표시도 지운다(lockReset 은 해지 뒤 표시를 남김).
     // 연결돼 있지 않으면(초기화가 이미 해지함) 지우지 않는다: 지우면 다시 연결할 때 예전 파일을 이전 기록으로 써 초기화로 지운 항목을 삭제로 기록한다
     if (c.folder.path) {
       delete c.folder.resetAt;
@@ -3309,18 +3457,18 @@ function folderDisconnect(removeFile) {
 
 // folderIn 이 모은 밀린 값(이름 -> [{user, pw, at}]). 같은 실행의 folderOut 이 이 PC 파일의 이전 값 기록에 넣는다
 let FOLDER_HIST = {};
-// 잠금 초기화 표시가 있을 때 이 실행의 folderIn 결과. null 이면 folderIn 을 하지 않음, { block: [쓰지 않는 이유], merged: [합친 이 PC 파일 이름] } 이면 끝남
+// 키링 초기화 표시가 있을 때 이 실행의 folderIn 결과. null 이면 folderIn 을 하지 않음, { block: [쓰지 않는 이유], merged: [합친 이 PC 파일 이름] } 이면 끝남
 // (이유가 없으면 쓸 수 있음)
 let RESET_IN = null;
 
-/** 잠금 초기화 표시(config.json folder.resetAt)가 있는지 */
+/** 키링 초기화 표시(config.json folder.resetAt)가 있는지 */
 function isReset() {
   const f = readJson(`${CONF_DIR}/config.json`, {}).folder || {};
   return Boolean(f.resetAt);
 }
 
 /**
- * 잠금 초기화(lockReset)가 부른다. folder/self.keyring 을 지우고, 기기 ID 가 있으면 folder.resetAt 을 남긴다.
+ * 키링 초기화(lockReset)가 부른다. folder/self.keyring 을 지우고, 기기 ID 가 있으면 folder.resetAt 을 남긴다.
  * 표시가 있는 동안 다시 연결한 폴더의 첫 동기화가 이 PC 예전 파일의 항목을 되찾고 삭제 기록을 만들지 않는다(folderIn · folderOut)
  */
 function markReset() {
@@ -3361,7 +3509,7 @@ function folderIn(book, local, unreadable) {
   res.readOnly = ro;
   const own = ownPrev(st);
   const ownDeleted = own.body ? own.body.deleted : {};
-  // 잠금 초기화 뒤 첫 동기화: 이 PC 의 예전 파일도 기준 없이 합친다(그 파일에만 있던 항목을 되찾음)
+  // 키링 초기화 뒤 첫 동기화: 이 PC 의 예전 파일도 기준 없이 합친다(그 파일에만 있던 항목을 되찾음)
   const reset = isReset();
   const block = [];
   const merged = [];
@@ -3451,7 +3599,7 @@ function folderIn(book, local, unreadable) {
       // 순번을 올리면 다음 동기화가 같은 파일을 "변경 없음"으로 건너뛰어 다시 시도하지 않는다. 반영한 항목은 새 해시라 다시 받지 않는다
       r.base.seq = base ? base.seq : 0;
       if (mine) {
-        block.push(`잠금 초기화 뒤 이 PC 의 예전 파일에서 받은 항목을 키체인에 반영하지 못했습니다: ${failed.join(', ')}. 키체인을 확인한 뒤 다시 동기화하십시오`);
+        block.push(`키링 초기화 뒤 이 PC 의 예전 파일에서 받은 항목을 키체인에 반영하지 못했습니다: ${failed.join(', ')}. 키체인을 확인한 뒤 다시 동기화하십시오`);
       }
     }
     Object.keys(r.hist).forEach((n) => {
@@ -3469,7 +3617,7 @@ function folderIn(book, local, unreadable) {
   const held = unreadable || [];
   if (reset && held.length) {
     // 이전 기록 없이 쓰면 읽지 못한 항목이 이 PC 파일에서 빠진다
-    block.push(`키체인에서 값을 읽지 못한 항목이 있어 잠금 초기화 뒤 첫 쓰기를 하지 않았습니다: ${held.join(', ')}. 키체인 접근 확인 뒤 다시 동기화하십시오`);
+    block.push(`키체인에서 값을 읽지 못한 항목이 있어 키링 초기화 뒤 첫 쓰기를 하지 않았습니다: ${held.join(', ')}. 키체인 접근 확인 뒤 다시 동기화하십시오`);
   }
   RESET_IN = reset ? { block, merged } : null;
   return res;
@@ -3500,7 +3648,7 @@ function folderOut(book, local, unreadable) {
   const reset = isReset();
   if (reset && (!RESET_IN || RESET_IN.block.length)) {
     // 이 PC 예전 파일을 아직 되찾지 못했다. 덮어쓰면 그 파일에만 있던 항목을 잃으므로 쓰지 않는다
-    const why = RESET_IN ? RESET_IN.block.join('. ') : '잠금 초기화 뒤 이 PC 의 예전 파일에서 아직 받지 못해 쓰지 않았습니다. 다시 동기화하십시오';
+    const why = RESET_IN ? RESET_IN.block.join('. ') : '키링 초기화 뒤 이 PC 의 예전 파일에서 아직 받지 못해 쓰지 않았습니다. 다시 동기화하십시오';
     FOLDER_HIST = {};
     RESET_IN = null;
     throw new KsError(why, 1);
@@ -3580,7 +3728,7 @@ function nsErrorText(err) {
 }
 
 /**
- * 잠금 초기화 뒤 첫 쓰기 전에, 합치지 못한 이 PC 파일을 설정 폴더의 folder/reset-prev-<YYYYMMDD-HHMMSS>.keyring 으로 복사한다(권한 600, 바이트 그대로).
+ * 키링 초기화 뒤 첫 쓰기 전에, 합치지 못한 이 PC 파일을 설정 폴더의 folder/reset-prev-<YYYYMMDD-HHMMSS>.keyring 으로 복사한다(권한 600, 바이트 그대로).
  * 복사하지 못하면 예외(쓰지 않음, 초기화 표시 유지)
  * @return {string} 경고 줄
  */
@@ -3795,7 +3943,7 @@ function cmdSetup() {
       throw new KsError('취소했습니다', 1);
     }
     if (r.action === 'reset' || (r.action === 'disconnect' && r.tab === 'lock')) {
-      // 잠금 끄기 · 잠금 초기화: 확인 창 뒤에 실행한다. 실패하면(잠김 등) 이유를 창에 보이고 다시 받는다
+      // 잠금 끄기 · 키링 초기화: 확인 창 뒤에 실행한다. 실패하면(잠김 등) 이유를 창에 보이고 다시 받는다
       if (r.action === 'reset' ? confirmLockReset(app) : confirmLockOff(app)) {
         try {
           return r.action === 'reset' ? lockReset() : lockDisable();
@@ -3820,11 +3968,19 @@ function cmdSetup() {
       }
       continue;
     }
+    const phoneBefore = phoneStateId();
     try {
-      return r.tab === 'lock' ? saveLock(state) : r.tab === 'folder' ? saveFolder(state) : saveBitwarden(app, state);
+      if (r.tab === 'lock') {
+        return phoneAfterSave(app, saveLock(state), phoneBefore);
+      }
+      return r.tab === 'folder' ? saveFolder(state) : saveBitwarden(app, state);
     } catch (e) {
       if (!(e instanceof KsError)) {
         throw e;
+      }
+      if (r.tab === 'lock') {
+        // 잠금은 켜졌지만 남은 항목 문제로 실패를 보이는 경우 등: 이어서 시작한 등록 요청은 창 없이 남기지 않는다
+        phoneCancelNew(phoneBefore);
       }
       error = { text: e.message, field: e.field || '' };
       // 다시 받을 암호 칸은 비운다(마스터 암호는 늘, 동기화 암호 · 암호 확인은 그 칸이 틀렸을 때)
@@ -3863,7 +4019,10 @@ function syncState() {
     st = null;
   }
   const folderOn = Boolean(f.path);
-  const path = shown(f.path || expandHome(FOLDER_DEFAULT));
+  // 키링 초기화 뒤면 남겨 둔 연결 설정으로 칸을 채운다(연결된 탭은 지금 설정 그대로)
+  const re = reconnectHint();
+  const reBw = !bwOn && re.bitwarden ? re.bitwarden : {};
+  const path = shown(f.path || (re.folder && re.folder.path) || expandHome(FOLDER_DEFAULT));
   const want = env('KS_SETUP_TAB');
   return {
     tab: want === 'bitwarden' || want === 'folder' || want === 'lock' ? want : folderOn && !bwOn ? 'folder' : 'bitwarden',
@@ -3871,7 +4030,7 @@ function syncState() {
       connected: bwOn,
       hasSecret: Boolean(api && (lockOn() || api.pw)),
       status: bwStatusText(bwOn),
-      values: { server: bw.server || 'https://vault.bitwarden.com', id: api ? api.user : '', secret: '', pw: '' },
+      values: { server: bw.server || reBw.server || 'https://vault.bitwarden.com', id: api ? api.user : reBw.id || '', secret: '', pw: '' },
     },
     folder: {
       connected: folderOn,
@@ -3883,7 +4042,7 @@ function syncState() {
   };
 }
 
-/** ksagent 를 인자 · 표준 입력으로 실행해 JSON 출력을 읽는다. 실행하지 못하거나 JSON 이 아니면 null (창을 여는 데 쓰므로 Touch ID 창이 뜨는 명령은 쓰지 않음: check · status 만) */
+/** keyring 을 인자 · 표준 입력으로 실행해 JSON 출력을 읽는다. 실행하지 못하거나 JSON 이 아니면 null (창을 여는 데 쓰므로 Touch ID 창이 뜨는 명령은 쓰지 않음: check · status 만) */
 function agentJson(args, input) {
   try {
     const r = exec([agentPath()].concat(args), input);
@@ -3902,8 +4061,8 @@ function secToParts(sec) {
 
 /**
  * 잠금 탭의 처음 상태. 잠금을 쓰면 KS_LOCK 의 설정(평문)으로 시간 칸을 채운다(잠겨 있어도 읽을 수 있음, 설정이 손상됐으면 빈 칸).
- * ksagent check(Secure Enclave 유무 · 키 사용 가능, 창 없음)와 status(열림 · 잠김)만 부른다
- * @return {{connected: boolean, state: string, status: string, check: {se: boolean, keyUsable: boolean}, values: Object}}
+ * keyring check(Secure Enclave 유무 · 키 사용 가능, 창 없음)와 status(열림 · 잠김)만 부른다
+ * @return {{connected: boolean, state: string, phone: string, status: string, check: {se: boolean, keyUsable: boolean}, values: Object}}
  */
 function lockTabState() {
   LOCK_ON = null;
@@ -3924,9 +4083,12 @@ function lockTabState() {
   const s = (cfg && cfg.settings) || {};
   const idle = secToParts(s.idleSec);
   const max = secToParts(s.maxSec);
+  const ph = cfg && cfg.phone;
   return {
     connected: on,
     state,
+    // 폰 승인 등록(패스키 ID 앞 8자, 없으면 빈 문자열). 비밀 값 아님
+    phone: ph && typeof ph.cred === 'string' ? ph.cred.slice(0, 8) : '',
     status: state === 'off' ? tr('잠금 사용 안 함') : state === 'open' ? tr('잠금 사용 중 (열림)') : tr('잠금 사용 중 (잠김)'),
     check: { se: check.se !== false, keyUsable: check.keyUsable !== false },
     values: { idleD: idle.d, idleH: idle.h, idleM: idle.m, maxD: max.d, maxH: max.h, maxM: max.m },
@@ -3936,8 +4098,9 @@ function lockTabState() {
 /**
  * 잠금 탭 [저장]. 시간 칸은 일 · 시 · 분(숫자, 비우면 0)이고 묶음마다 합계 30일까지다. 최대 유지를 비우면 최대 시간 없음(0).
  * 사용 안 함이고 여섯 칸이 모두 비었으면 idleD 칸 오류. 그 밖에 비워 둔 칸은 0 이다(사용 중이고 모두 비우면 마지막 사용 후 0 = 안 씀, 최대 시간 없음으로 바꿈).
- * 사용 안 함이면 lock-enable(ksagent enable 이 잠금 해제를 확인하는 Touch ID 창을 띄움), 사용 중이면 lock-settings(Touch ID). 칸이 정해진 실패는 e.field(idleD · maxD)
- * 시험 단계(KS_SETUP_SCRIPT)의 lockKind 는 ksagent 시험 빌드의 감싸기 종류(배포 ksagent 는 test 를 거부)
+ * 사용 안 함이면 lock-enable(keyring enable 이 잠금 해제를 확인하는 Touch ID 창을 띄움), 사용 중이면 lock-settings(Touch ID). 칸이 정해진 실패는 e.field(idleD · maxD).
+ * 폰 승인이 등록돼 있지 않으면 phoneReg 를 넘겨 등록 요청도 시작한다
+ * 시험 단계(KS_SETUP_SCRIPT)의 lockKind 는 keyring 시험 빌드의 감싸기 종류(배포 keyring 은 test 를 거부)
  * @return {string} 결과 줄
  */
 function saveLock(state) {
@@ -3970,6 +4133,10 @@ function saveLock(state) {
     throw setupError('최대 30일입니다', idleSec > LOCK_MAX_SEC ? 'idleD' : 'maxD');
   }
   const input = { idleSec, maxSec };
+  // 폰 승인이 등록돼 있지 않으면 keyring 이 저장에 이어 등록 요청을 시작한다(같은 Touch ID, cmdSetup 이 등록 창을 띄움)
+  if (!state.lock.phone) {
+    input.phoneReg = true;
+  }
   if (KS_SETUP_SCRIPT && KS_SETUP_STEP && KS_SETUP_STEP.lockKind) {
     input.kind = KS_SETUP_STEP.lockKind;
   }
@@ -4107,8 +4274,18 @@ function saveBitwarden(app, state) {
   kcWrite(API_ITEM, v.id, secret);
   // API 키가 바뀌었을 수 있으므로 저장해 둔 접근 토큰은 버린다
   exec(sec(['delete-generic-password', '-s', PREFIX + TOKEN_ITEM]));
+  const re = reconnectHint().bitwarden;
   updateConfig((c) => {
-    c.bitwarden = Object.assign({}, c.bitwarden, { server });
+    const back = {};
+    // 키링 초기화 전과 같은 서버 · client_id 로 다시 연결하면 기기 ID · 금고 폴더 선택을 되살린다
+    if (re && !c.bitwarden && re.server === server && re.id === v.id) {
+      ['deviceId', 'folder', 'extraFolders'].forEach((k) => {
+        if (re[k] !== undefined) {
+          back[k] = re[k];
+        }
+      });
+    }
+    c.bitwarden = Object.assign({}, back, c.bitwarden, { server });
   });
   let res;
   try {
@@ -4119,6 +4296,7 @@ function saveBitwarden(app, state) {
     }
     throw e;
   }
+  clearReconnect('bitwarden');
   // 잠금 해제에 이어 동기화할 폴더를 고른다(다른 폴더가 있을 때만 창이 뜬다)
   let folders = '';
   try {
@@ -4264,6 +4442,9 @@ function askSync(app, state, error) {
     wrapNote(tr('잠금을 켜면 잠금 해제 때 Touch ID(또는 Apple Watch · 로그인 암호)로 승인합니다. 잠금을 해제한 동안은 승인 없이 값을 씁니다.'), $.NSColor.secondaryLabelColor),
     wrapNote(tr('요청하지 않은 잠금 해제 창은 취소하십시오.'), $.NSColor.secondaryLabelColor),
   ];
+  // 폰 승인 상태 줄(등록 칸은 없음: 등록 안 됐으면 [저장]에 이어 등록 창이 뜬다)
+  const phoneNote = wrapNote(phoneTabText(state.lock.phone), $.NSColor.labelColor);
+  lockNotes.push(phoneNote);
   const lockHeight = warnHeight + 6 + row * 2 + 4 + lockNotes.reduce((h, n) => h + noteHeight(n) + 2, 0);
   const formHeight = Math.max(baseHeight, lockHeight);
   const lockView = $.NSView.alloc.initWithFrame($.NSMakeRect(0, 0, width, formHeight));
@@ -4369,13 +4550,13 @@ function askSync(app, state, error) {
   // 지금 탭의 연결을 끊는다(확인 창을 한 번 더 띄움). 잘못 누르지 않게 저장 버튼과 떨어진 왼쪽에 둔다
   const off = addButton(tr('해지'), 'setupDisconnect:', '');
   off.button.frame = $.NSMakeRect(pad, pad, off.width, buttonHeight);
-  // 잠금 탭의 왼쪽 버튼(잠금을 쓸 때만): 끄기(확인 뒤 모두 평문으로), 잠금 초기화(키를 잃은 경우)
-  const lockOff = addButton(tr('끄기'), 'setupDisconnect:', '');
+  // 잠금 탭의 왼쪽 버튼(잠금을 쓸 때만): 잠금 끄기(확인 뒤 모두 평문으로, 항목 · 동기화 연결 유지), 키링 초기화(키를 잃은 경우)
+  const lockOff = addButton(tr('잠금 끄기 (데이터 유지)'), 'setupDisconnect:', '');
   lockOff.button.frame = $.NSMakeRect(pad, pad, lockOff.width, buttonHeight);
-  const lockResetBtn = addButton(tr('잠금 초기화'), 'setupReset:', '');
+  const lockResetBtn = addButton(tr('키링 초기화'), 'setupReset:', '');
   lockResetBtn.button.frame = $.NSMakeRect(pad + lockOff.width + 8, pad, lockResetBtn.width, buttonHeight);
   KS_SYNC_UI = {
-    win, seg, status, note, inputs, labels, confirmRow, lockWarn, okButton: ok.button,
+    win, seg, status, note, inputs, labels, confirmRow, lockWarn, phoneNote, okButton: ok.button,
     lockOn: state.lock.connected, lockBlocked: false,
     groups: { bitwarden: bwView, folder: fdView, lock: lockView },
     statusText: { bitwarden: state.bitwarden.status, folder: state.folder.status, lock: state.lock.status },
@@ -4383,7 +4564,7 @@ function askSync(app, state, error) {
     order,
     errorTab: state.tab,
     errorField: error.field && labels[error.field] ? error.field : '',
-    buttons: [['API 키 링크', link], ['선택...', pick], ['해지', off.button], ['끄기', lockOff.button], ['잠금 초기화', lockResetBtn.button], ['닫기', cancel.button], ['저장', ok.button]],
+    buttons: [['API 키 링크', link], ['선택...', pick], ['해지', off.button], ['잠금 끄기 (데이터 유지)', lockOff.button], ['키링 초기화', lockResetBtn.button], ['닫기', cancel.button], ['저장', ok.button]],
     tab: state.tab,
     confirmShown: false,
   };
@@ -4421,11 +4602,11 @@ function syncShowTab(tab) {
     ui.groups[t].hidden = tab !== t;
   });
   ui.status.stringValue = ui.statusText[tab];
-  // 해지는 Bitwarden · 폴더 탭, 끄기 · 잠금 초기화는 잠금 탭(잠금을 쓸 때만)
+  // 해지는 Bitwarden · 폴더 탭, 끄기 · 키링 초기화는 잠금 탭(잠금을 쓸 때만)
   const lockTab = tab === 'lock';
   ui.buttons.find((b) => b[0] === '해지')[1].hidden = lockTab || !ui.connected[tab];
-  ui.buttons.find((b) => b[0] === '끄기')[1].hidden = !(lockTab && ui.lockOn);
-  ui.buttons.find((b) => b[0] === '잠금 초기화')[1].hidden = !(lockTab && ui.lockOn);
+  ui.buttons.find((b) => b[0] === '잠금 끄기 (데이터 유지)')[1].hidden = !(lockTab && ui.lockOn);
+  ui.buttons.find((b) => b[0] === '키링 초기화')[1].hidden = !(lockTab && ui.lockOn);
   ui.okButton.enabled = !(lockTab && ui.lockBlocked);
   if (ui.note) {
     ui.note.hidden = tab !== ui.errorTab;
@@ -4445,10 +4626,10 @@ function syncFirstField(tab) {
 
 const KS_SETUP_TABS = ['bitwarden', 'folder', 'lock'];
 const lockNoSe = () => tr('이 Mac 은 Secure Enclave 가 없어 잠금을 사용할 수 없습니다.');
-const lockKeyLost = () => tr('이 Mac 에서 잠금 키를 쓸 수 없습니다(다른 Mac 에서 옮겨 온 설정). [잠금 초기화] 로 다시 설정하십시오.');
+const lockKeyLost = () => tr('이 Mac 에서 잠금 키를 쓸 수 없습니다(다른 Mac 에서 옮겨 온 설정). [키링 초기화] 로 다시 설정하십시오.');
 
 /**
- * ksagent check 결과를 잠금 탭에 반영한다. 잠금을 쓰지 않는데 Secure Enclave 가 없으면 안내를 보이고 [저장]을 막는다.
+ * keyring check 결과를 잠금 탭에 반영한다. 잠금을 쓰지 않는데 Secure Enclave 가 없으면 안내를 보이고 [저장]을 막는다.
  * 잠금을 쓰는데 키를 쓸 수 없으면(다른 Mac 에서 옮겨 온 설정 등) 초기화 안내를 보이고 [저장]을 막는다(설정 변경도 키가 필요)
  */
 function lockApplyCheck(check) {
@@ -4494,9 +4675,12 @@ function syncDescribe() {
     `커서=${(ui.labels[syncFirstField(ui.tab)] || ui.labels[syncFirstField(ui.tab).slice(0, 4) + 'D']).stringValue.js}`,
     `폴더=${ui.inputs.path.get()}`,
     `기기=${ui.inputs.name.get()}`,
+    `서버=${ui.inputs.server.get()}`,
+    `client_id=${ui.inputs.id.get()}`,
   ].concat(lockTab ? [
     `시간=${['idleD', 'idleH', 'idleM', 'maxD', 'maxH', 'maxM'].map((k) => ui.inputs[k].get()).join('/')}`,
     `경고=${vis(ui.lockWarn) ? ui.lockWarn.stringValue.js : '-'}`,
+    `폰=${ui.phoneNote.stringValue.js}`,
     `저장가능=${ui.okButton.enabled ? '예' : '아니오'}`,
   ] : []).join(' | ');
 }
@@ -4520,7 +4704,7 @@ function setupScriptStep() {
   if (step.choose) {
     syncPickFolder(step.choose);
   }
-  // 시험용: ksagent check 결과를 바꿔 반영(실제 Secure Enclave 가 없는 Mac 의 화면)
+  // 시험용: keyring check 결과를 바꿔 반영(실제 Secure Enclave 가 없는 Mac 의 화면)
   if (step.check) {
     lockApplyCheck(Object.assign({ se: true, keyUsable: true }, step.check));
   }
@@ -4533,8 +4717,8 @@ function setupScriptStep() {
 }
 
 /** 시험용(단계의 snapshot): 창을 앞에 띄워 제목 막대를 포함한 창 그림을 밝은 모양 PNG 로 쓴다(화면이 잠겨 screencapture 를 쓸 수 없을 때 설명서 그림용) */
-function syncSnapshot(path) {
-  const win = KS_SYNC_UI.win;
+function syncSnapshot(path, w) {
+  const win = w || KS_SYNC_UI.win;
   const app = $.NSApplication.sharedApplication;
   // 설명서의 다른 그림과 같은 밝은 모양
   win.appearance = $.NSAppearance.appearanceNamed($.NSAppearanceNameAqua);
@@ -4632,6 +4816,34 @@ function setupController() {
           if (Number(panel.runModal) === 1) {
             syncPickFolder(panel.URL.path.js);
           }
+        },
+      },
+      // 폰 승인 등록 창: 결과 확인 타이머 · 링크 복사 · [나중에]/[확인]
+      'phoneTick:': {
+        types: ['void', ['id']],
+        implementation: () => {
+          if (KS_PHONE_UI && phoneRegCheck() && KS_PHONE_UI.timer) {
+            KS_PHONE_UI.timer.invalidate;
+            KS_PHONE_UI.timer = null;
+          }
+        },
+      },
+      'phoneCopy:': {
+        types: ['void', ['id']],
+        implementation: () => {
+          const pb = $.NSPasteboard.generalPasteboard;
+          pb.clearContents;
+          pb.setStringForType(KS_PHONE_UI.url, $.NSPasteboardTypeString);
+          KS_PHONE_UI.copy.title = tr('복사함');
+        },
+      },
+      'phoneLater:': {
+        types: ['void', ['id']],
+        implementation: () => {
+          if (!KS_PHONE_UI.result) {
+            phoneRegLater();
+          }
+          $.NSApplication.sharedApplication.stopModalWithCode(KS_PHONE_CLOSE);
         },
       },
       'setupSave:': endSetup(KS_SETUP_OK),
@@ -4774,7 +4986,7 @@ function confirmDisconnect(app) {
 function confirmLockOff(app) {
   const alert = $.NSAlert.alloc.init;
   alert.messageText = tr('잠금을 끌까요?');
-  alert.informativeText = tr('모든 항목을 평문으로 되돌리고 잠금을 끕니다.');
+  alert.informativeText = tr('모든 항목을 평문으로 되돌리고 잠금을 끕니다. 항목과 동기화 연결은 그대로 둡니다. 폰 승인 등록은 지웁니다.');
   alert.addButtonWithTitle(tr('끄기'));
   alert.addButtonWithTitle(tr('취소'));
   alert.alertStyle = $.NSAlertStyleWarning;
@@ -4786,14 +4998,16 @@ function confirmLockOff(app) {
   return Number(alert.runModal) === Number($.NSAlertFirstButtonReturn);
 }
 
-/** 잠금 초기화 확인 창: 삭제 범위(암호화된 항목, Bitwarden · 폴더 연결 정보, 잠금 설정)와 되살릴 수 없음을 보인다 */
+/** 키링 초기화 확인 창: 삭제 범위(암호화된 항목, Bitwarden · 폴더 연결 정보, 잠금 설정)와 되살릴 수 없음을 보인다 */
 function confirmLockReset(app) {
   const alert = $.NSAlert.alloc.init;
-  alert.messageText = tr('잠금을 초기화할까요?');
+  alert.messageText = tr('키링을 초기화할까요?');
   alert.informativeText = [
-    tr('이 Mac 의 암호화된 항목, Bitwarden · 폴더 연결 정보, 잠금 설정을 모두 지우고 잠금을 끕니다.'),
+    tr('이 Mac 의 암호화된 항목, Bitwarden · 폴더 연결 정보, 잠금 설정(폰 승인 등록 포함)을 모두 지우고 잠금을 끕니다.'),
     tr('동기화하지 않은 항목은 되살릴 수 없습니다.'),
     tr('초기화한 뒤 셋업에서 Bitwarden 이나 폴더를 다시 연결해 항목을 받으십시오.'),
+    tr('서버 주소 · client_id · 폴더 경로는 남겨 두므로 비밀 값만 다시 입력합니다.'),
+    tr('Touch ID 로 잠금을 풀 수 있으면 [잠금 끄기 (데이터 유지)] 를 쓰십시오.'),
   ].join('\n');
   alert.addButtonWithTitle(tr('초기화'));
   alert.addButtonWithTitle(tr('취소'));
@@ -4832,6 +5046,284 @@ function confirmFolderDisconnect(app) {
     return null;
   }
   return { removeFile: checked() };
+}
+
+// ---- 폰 승인 등록 창 ----
+// 잠금 탭 [저장](폰 승인이 등록돼 있지 않을 때)과 phone-add 명령이 띄운다. 등록 요청은 keyring 이 이미 시작했다(phone.json waiting, phone-qr.png).
+// 창은 phone.json 을 읽어 남은 시간을 보이고, 폰 응답으로 결과가 나오면 결과를 보인다. [나중에]는 요청을 취소한다(keyring phone-cancel)
+
+const PHONE_STATE = `${CONF_DIR}/phone.json`;
+const PHONE_QR = `${CONF_DIR}/phone-qr.png`;
+// 창을 닫는 결과
+const KS_PHONE_CLOSE = 20;
+// 지금 띄운 등록 창(phoneRegWindow 가 채움)
+let KS_PHONE_UI = null;
+
+/** 잠금 탭의 폰 승인 상태 줄 */
+function phoneTabText(cred) {
+  return cred ? tr('폰 승인: 등록됨 (패스키 {0})', cred) : tr('폰 승인: 등록 안 됨 · 저장하면 등록 화면이 이어집니다');
+}
+
+/** 지금 phone.json 의 요청 id(없으면 빈 문자열) */
+function phoneStateId() {
+  const st = readJsonSafe(PHONE_STATE);
+  return st && typeof st.id === 'string' ? st.id : '';
+}
+
+/** before 뒤에 새로 시작한 등록 요청이 기다리는 중이면 취소한다 */
+function phoneCancelNew(before) {
+  const st = readJsonSafe(PHONE_STATE);
+  if (st && st.op === 'reg' && st.state === 'waiting' && st.id !== before) {
+    exec([agentPath(), 'phone-cancel', st.id]);
+  }
+}
+
+/**
+ * 잠금 탭 [저장] 뒤: 저장이 등록 요청을 새로 시작했으면 등록 창을 띄우고 결과 줄을 덧붙인다
+ * @param {string} line 저장 결과 줄
+ * @param {string} before 저장 전 phone.json 요청 id
+ */
+function phoneAfterSave(app, line, before) {
+  const st = readJsonSafe(PHONE_STATE);
+  if (!st || st.op !== 'reg' || st.id === before) {
+    return line;
+  }
+  if (st.state !== 'waiting') {
+    // 등록 요청을 시작하지 못함(저장은 그대로)
+    return `${line}\n${st.msg || '폰 승인 등록을 시작하지 못했습니다'}`;
+  }
+  const r = phoneRegWindow(app, line);
+  return r.ok ? `${line}\n${r.msg}` : `${line}\n${r.msg} (나중에 등록: lock.sh phone add)`;
+}
+
+/** 남은 시간 문구 */
+function phoneLeftText(left) {
+  const s = Math.max(0, left);
+  return s >= 60 ? tr('폰 응답 기다리는 중 ({0}분 {1}초 남음)', Math.floor(s / 60), s % 60) : tr('폰 응답 기다리는 중 ({0}초 남음)', s);
+}
+
+/**
+ * 등록 창의 결과를 한 번 확인한다. 결과가 나왔으면 KS_PHONE_UI.result 를 채운다
+ * @return {boolean} 결과가 나왔는지
+ */
+function phoneRegCheck() {
+  const ui = KS_PHONE_UI;
+  if (ui.result) {
+    return true;
+  }
+  const st = readJsonSafe(PHONE_STATE);
+  const now = Math.floor(Date.now() / 1000);
+  if (!st || st.id !== ui.id) {
+    // 다른 요청이 이 요청을 바꿨다
+    ui.result = { ok: false, msg: '다른 폰 요청이 시작돼 이 등록을 멈췄습니다' };
+  } else if (st.state === 'ok') {
+    ui.result = { ok: true, msg: st.msg || '폰 승인을 등록했습니다' };
+  } else if (st.state === 'fail') {
+    ui.result = { ok: false, msg: st.msg || '폰 승인을 등록하지 못했습니다' };
+  } else if (now > ui.exp + 15) {
+    ui.result = { ok: false, msg: '폰 응답을 시간 안에 받지 못했습니다' };
+  } else {
+    ui.status.stringValue = phoneLeftText(ui.exp - now);
+    return false;
+  }
+  phoneRegShowResult();
+  return true;
+}
+
+/** 결과 화면: QR · 링크 · [링크 복사]를 숨기고 결과 줄과 [확인]을 보인다 */
+function phoneRegShowResult() {
+  const ui = KS_PHONE_UI;
+  if (ui.timer) {
+    ui.timer.invalidate;
+    ui.timer = null;
+  }
+  [ui.qr, ui.link, ui.copy, ui.howto].forEach((v) => {
+    if (v) {
+      v.hidden = true;
+    }
+  });
+  ui.status.stringValue = tr(ui.result.msg);
+  ui.status.textColor = ui.result.ok ? $.NSColor.systemGreenColor : $.NSColor.secondaryLabelColor;
+  ui.later.title = tr('확인');
+  ui.later.keyEquivalent = '\r';
+}
+
+/** [나중에]: 기다리는 중이면 요청을 취소한다(그 사이 등록이 끝났으면 그 결과) */
+function phoneRegLater() {
+  const ui = KS_PHONE_UI;
+  if (ui.result) {
+    return;
+  }
+  exec([agentPath(), 'phone-cancel', ui.id]);
+  if (!phoneRegCheck()) {
+    ui.result = { ok: false, msg: '폰 승인을 등록하지 않았습니다' };
+  }
+}
+
+/** 시험용: 등록 창 모습 한 줄 */
+function phoneRegDescribe() {
+  const ui = KS_PHONE_UI;
+  const vis = (v) => Boolean(v) && !v.isHiddenOrHasHiddenAncestor;
+  return [
+    `제목=${ui.win.title.js}`,
+    `머리=${ui.head ? ui.head.stringValue.js : '-'}`,
+    `QR=${vis(ui.qr) ? '있음' : '없음'}`,
+    `링크=${vis(ui.link) ? ui.link.stringValue.js : '-'}`,
+    `상태=${ui.status.stringValue.js}`,
+    `버튼=${[ui.copy, ui.later].filter(vis).map((b) => b.title.js).join(',')}`,
+  ].join(' | ');
+}
+
+/**
+ * 폰 승인 등록 창. phone.json 의 기다리는 등록 요청(링크 · 만료)과 phone-qr.png 를 보인다. 결과가 나오거나 [나중에]를 누를 때까지 연다
+ * 시험(KS_SETUP_SCRIPT): 창을 띄우지 않는다. 다음 단계에 phone 이 있으면 꺼내 wait(결과를 기다림) · later([나중에]), 없으면 later. snapshot 이 있으면 처음 모습을 PNG 로
+ * @param {string} headline 창 위쪽 줄(저장 결과). 없으면 빈 문자열
+ * @return {{ok: boolean, msg: string}}
+ */
+function phoneRegWindow(app, headline) {
+  setupController();
+  const st = readJsonSafe(PHONE_STATE) || {};
+  const width = 420;
+  const pad = 20;
+  const small = $.NSFont.systemFontOfSize($.NSFont.smallSystemFontSize);
+  const wrap = (text, font, color) => {
+    const n = $.NSTextField.wrappingLabelWithString(text);
+    n.font = font;
+    n.textColor = color;
+    n.selectable = true;
+    return n;
+  };
+  const height = (n) => Math.ceil(Number(n.cell.cellSizeForBounds($.NSMakeRect(0, 0, width, 10000)).height));
+  const head = headline ? wrap(headline.split('\n').map((l) => tr(l)).join('\n'), $.NSFont.boldSystemFontOfSize($.NSFont.systemFontSize), $.NSColor.labelColor) : null;
+  const why = wrap(tr('폰 승인을 등록하면 Mac 앞에 없을 때도 폰 지문으로 키링을 열 수 있습니다. 원하지 않으면 [나중에] 를 누르십시오.'), small, $.NSColor.secondaryLabelColor);
+  const howto = wrap(tr('폰 카메라로 QR 을 찍거나 링크를 폰에서 여십시오. 패스키를 고르거나 만든 뒤 지문으로 승인하면 등록됩니다.'), small, $.NSColor.labelColor);
+  const link = wrap(String(st.url || ''), $.NSFont.monospacedSystemFontOfSizeWeight(10, $.NSFontWeightRegular), $.NSColor.secondaryLabelColor);
+  const qrSize = 220;
+  const img = $.NSImage.alloc.initWithContentsOfFile(PHONE_QR);
+  const qr = img.isNil() ? null : $.NSImageView.imageViewWithImage(img);
+  const status = $.NSTextField.labelWithString(phoneLeftText(Number(st.exp || 0) - Math.floor(Date.now() / 1000)));
+  status.font = small;
+  status.textColor = $.NSColor.secondaryLabelColor;
+  const buttonHeight = 32;
+  // 아래에서부터: 버튼 줄, 상태 줄, 링크, QR, 안내, 설명, 머리 줄
+  let y = pad + buttonHeight + 12;
+  const place = [];
+  const put = (v, h, x, w) => {
+    if (v) {
+      place.push([v, x === undefined ? pad : x, y, w || width, h]);
+      y += h + 10;
+    }
+  };
+  put(status, 18);
+  put(link, height(link));
+  if (qr) {
+    qr.imageScaling = $.NSImageScaleProportionallyUpOrDown;
+    put(qr, qrSize, pad + Math.round((width - qrSize) / 2), qrSize);
+  }
+  put(howto, height(howto));
+  put(why, height(why));
+  if (head) {
+    put(head, height(head));
+  }
+  const win = $.NSPanel.alloc.initWithContentRectStyleMaskBackingDefer(
+    $.NSMakeRect(0, 0, width + pad * 2, y + 6), $.NSWindowStyleMaskTitled, $.NSBackingStoreBuffered, false);
+  win.title = tr('폰 승인 등록');
+  place.forEach(([v, x, vy, w, h]) => {
+    v.frame = $.NSMakeRect(x, vy, w, h);
+    win.contentView.addSubview(v);
+  });
+  const button = (title, action, key) => {
+    const b = $.NSButton.buttonWithTitleTargetAction(title, KS_SETUP_CONTROLLER, action);
+    b.keyEquivalent = key;
+    b.sizeToFit;
+    win.contentView.addSubview(b);
+    return { b, w: Math.max(Number(b.frame.size.width), 84) };
+  };
+  const later = button(tr('나중에'), 'phoneLater:', '\u001b');
+  later.b.frame = $.NSMakeRect(pad + width - later.w, pad, later.w, buttonHeight);
+  const copy = button(tr('링크 복사'), 'phoneCopy:', '');
+  copy.b.frame = $.NSMakeRect(pad, pad, copy.w, buttonHeight);
+  KS_PHONE_UI = { win, head, howto, qr, link, status, copy: copy.b, later: later.b, id: String(st.id || ''), exp: Number(st.exp || 0), url: String(st.url || ''), result: null, timer: null };
+  if (KS_SETUP_SCRIPT) {
+    const step = KS_SETUP_SCRIPT.length && KS_SETUP_SCRIPT[0].phone ? KS_SETUP_SCRIPT.shift() : { phone: 'later' };
+    warn(`[창] 폰 등록 열림 ${phoneRegDescribe()}`);
+    if (step.snapshot) {
+      syncSnapshot(step.snapshot, win);
+    }
+    if (step.phone === 'wait') {
+      while (!phoneRegCheck()) {
+        delay(0.2);
+      }
+    } else {
+      phoneRegLater();
+      phoneRegShowResult();
+    }
+    warn(`[창] 폰 등록 ${step.phone} ${phoneRegDescribe()}`);
+    return KS_PHONE_UI.result;
+  }
+  // 0.5초마다 결과를 확인한다(창이 모달인 동안에도 도는 타이머)
+  const timer = $.NSTimer.timerWithTimeIntervalTargetSelectorUserInfoRepeats(0.5, KS_SETUP_CONTROLLER, 'phoneTick:', $(), true);
+  $.NSRunLoop.currentRunLoop.addTimerForMode(timer, $.NSModalPanelRunLoopMode);
+  KS_PHONE_UI.timer = timer;
+  win.center;
+  app.activateIgnoringOtherApps(true);
+  app.runModalForWindow(win);
+  win.orderOut($());
+  if (KS_PHONE_UI.timer) {
+    KS_PHONE_UI.timer.invalidate;
+  }
+  return KS_PHONE_UI.result || { ok: false, msg: '폰 승인을 등록하지 않았습니다' };
+}
+
+/** 폰 승인 재등록 확인 창 */
+function confirmPhoneReplace(app, cred) {
+  const alert = $.NSAlert.alloc.init;
+  alert.messageText = tr('폰 승인이 이미 등록돼 있습니다 (패스키 {0})', cred);
+  alert.informativeText = tr('다시 등록하면 예전 등록은 지워집니다. 새 등록을 끝내지 않으면 예전 등록을 그대로 씁니다.');
+  alert.addButtonWithTitle(tr('다시 등록'));
+  alert.addButtonWithTitle(tr('취소'));
+  if (KS_SETUP_SCRIPT) {
+    const step = KS_SETUP_SCRIPT.length && 'replace' in KS_SETUP_SCRIPT[0] ? KS_SETUP_SCRIPT.shift() : { replace: false };
+    warn(`[재등록 확인] ${alert.messageText.js} | ${alert.informativeText.js}`);
+    return Boolean(step.replace);
+  }
+  app.activateIgnoringOtherApps(true);
+  return Number(alert.runModal) === Number($.NSAlertFirstButtonReturn);
+}
+
+/**
+ * phone-add [--page URL] (lock.sh phone add): keyring phone-add(Touch ID 로 마스터 키를 열고 등록 요청 시작) 뒤 등록 창을 띄워 결과를 기다린다.
+ * 이미 등록돼 있으면 재등록 확인 창 뒤 --replace. 등록하면 0, [나중에] · 거부 · 시간 초과 6, 화면 없는 세션 · 그 밖의 실패는 keyring 의 종료 코드
+ */
+function cmdPhoneAdd(args) {
+  if (!kcExists(LOCK_ITEM)) {
+    throw new KsError('키링 잠금이 켜져 있지 않습니다. 셋업 창 잠금 탭에서 잠금을 켜고 저장하면 폰 승인 등록 화면이 이어집니다', 1);
+  }
+  ObjC.import('Cocoa');
+  const app = $.NSApplication.sharedApplication;
+  app.setActivationPolicy($.NSApplicationActivationPolicyAccessory);
+  setupController();
+  if (env('KS_SETUP_SCRIPT')) {
+    KS_SETUP_SCRIPT = JSON.parse(readText(env('KS_SETUP_SCRIPT')));
+  }
+  const run = (extra) => exec([agentPath(), 'phone-add'].concat(extra, args));
+  let r = run([]);
+  if (r.code === 3) {
+    // 이미 등록됨(화면 있는 세션 확인 뒤). Touch ID 전에 다시 등록할지 묻는다
+    const m = /패스키 ([A-Za-z0-9_-]+)/.exec(r.err);
+    if (!confirmPhoneReplace(app, m ? m[1] : '')) {
+      throw new KsError('취소했습니다. 예전 폰 승인 등록을 그대로 씁니다', 6);
+    }
+    r = run(['--replace']);
+  }
+  if (r.code !== 0) {
+    throw new KsError(r.err.trim() || `폰 승인 등록을 시작하지 못했습니다 (keyring 종료 코드 ${r.code})`, r.code);
+  }
+  const res = phoneRegWindow(app, '');
+  if (!res.ok) {
+    throw new KsError(res.msg, 6);
+  }
+  return res.msg;
 }
 
 /** folders 명령: 폴더 선택 창 */
@@ -4876,6 +5368,12 @@ function main(argv) {
   if (cmd === 'lock-status') {
     return lockStatus();
   }
+  if (cmd === 'lock-phone-save') {
+    return lockPhoneSave();
+  }
+  if (cmd === 'phone-add' && (!rest.length || (rest.length === 2 && rest[0] === '--page'))) {
+    return cmdPhoneAdd(rest);
+  }
   if (cmd === 'unlock') {
     return cmdUnlock();
   }
@@ -4916,7 +5414,7 @@ function main(argv) {
   if (cmd === 'folder-vectors' && rest.length === 1) {
     return cmdFolderVectors(rest[0]);
   }
-  throw new KsError('사용: bw.js setup | folders | disconnect | unlock | sync | pull | status | lock-enable | lock-disable | lock-settings | lock-reseal | lock-status | folder-connect | folder-disconnect [--remove-file] | folder-status [--fresh]', 2);
+  throw new KsError('사용: bw.js setup | folders | disconnect | unlock | sync | pull | status | lock-enable | lock-disable | lock-settings | lock-reseal | lock-status | lock-phone-save | phone-add [--page URL] | folder-connect | folder-disconnect [--remove-file] | folder-status [--fresh]', 2);
 }
 
 /**

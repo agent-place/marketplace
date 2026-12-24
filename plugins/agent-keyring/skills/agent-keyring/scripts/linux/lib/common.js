@@ -48,6 +48,55 @@ function writeConfig(c) {
 }
 
 /**
+ * PIN 분실 초기화가 남기는 다시 연결용 설정(비밀 값 없음, macOS bw.js reconnectKeep 과 같은 형식): config.json reconnect.
+ *   bitwarden: {server, id(client_id), deviceId, folder, extraFolders}. client_id 는 KS_BW_API 의 사용자(봉인하지 않은 값)
+ *   folder: {path}
+ * client_secret · 마스터 암호 · 사용자 키 · 토큰 · 폴더 동기화 암호 · 폴더 키는 남기지 않는다.
+ * config.bitwarden.server 가 있으면 동기화가 Bitwarden 연결로 보므로 따로 둔다
+ * @param {Object} conf config.json
+ * @param {?{user: string}} api KS_BW_API 의 이름 · 사용자(값 없이 읽은 것)
+ * @return {Object}
+ */
+function reconnectKeep(conf, api) {
+  const out = {};
+  const bw = conf.bitwarden || {};
+  if (typeof bw.server === 'string' && bw.server) {
+    const b = { server: bw.server };
+    if (api && /^user\.[\w-]+$/.test(api.user)) {
+      b.id = api.user;
+    }
+    ['deviceId', 'folder'].forEach((k) => {
+      if (typeof bw[k] === 'string' && bw[k]) {
+        b[k] = bw[k];
+      }
+    });
+    if (Array.isArray(bw.extraFolders)) {
+      b.extraFolders = bw.extraFolders.filter((x) => typeof x === 'string');
+    }
+    out.bitwarden = b;
+  }
+  const f = conf.folder || {};
+  if (typeof f.path === 'string' && f.path) {
+    out.folder = { path: f.path };
+  }
+  return out;
+}
+
+/** 다시 연결용 설정(없으면 빈 객체) */
+const reconnectHint = () => readConfig().reconnect || {};
+
+/** 설정 객체에서 다시 연결에 성공한 쪽(bitwarden | folder)의 다시 연결용 설정을 지운다(쓰지는 않음) */
+function dropReconnect(c, kind) {
+  if (c.reconnect) {
+    delete c.reconnect[kind];
+    if (!Object.keys(c.reconnect).length) {
+      delete c.reconnect;
+    }
+  }
+  return c;
+}
+
+/**
  * 원래 수정 시각 기록부(설정 폴더의 orig.json). 동기화가 바탕 저장소에 값을 쓸 때마다 항목별로 (기록 직후 수정 시각, 원래 수정 시각)을 남긴다.
  * 바탕 저장소의 수정 시각이 기록부의 mtime 과 같으면 그 값은 동기화가 쓴 뒤 바뀌지 않은 것이므로 orig 를 원래 수정 시각으로 쓴다. 값은 두지 않는다
  * @return {Object<string, {mtime: string, orig: string}>}
@@ -387,6 +436,6 @@ function sleep(ms) {
 }
 
 module.exports = {
-  PREFIX, NAME_RE, home, confDir, dataDir, ensureDir, readConfig, writeConfig, readLedger, writeLedger, writeFileAtomic, run, which, isTermux, openUrl,
+  PREFIX, NAME_RE, home, confDir, dataDir, ensureDir, readConfig, writeConfig, reconnectKeep, reconnectHint, dropReconnect, readLedger, writeLedger, writeFileAtomic, run, which, isTermux, openUrl,
   nowIso, nameOf, byteLen, charLen, checkItem, expiryNotes, inspectSecret, shq, lock, unlock, lockStale, lockReclaim, sleep,
 };

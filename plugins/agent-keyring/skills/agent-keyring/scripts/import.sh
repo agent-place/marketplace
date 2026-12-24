@@ -285,7 +285,7 @@ for s in $sel; do
   (( $(print -rn -- "$site" | wc -c) > 256 )) && site=
   ks_pw_write "keyring/$nm" "${c_user[n]:-$USER}" "$site" "$c_memo[n]" "$c_val[n]"
   rc=$?
-  # 잠김 문구는 ksagent 가 표준 오류로 냈다. 남은 값도 봉인할 수 없으므로 멈춘다
+  # 잠김 문구는 keyring 이 표준 오류로 냈다. 남은 값도 봉인할 수 없으므로 멈춘다
   if (( rc == 6 )); then
     locked=1
     break

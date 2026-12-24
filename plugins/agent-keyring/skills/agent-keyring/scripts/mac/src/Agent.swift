@@ -2,12 +2,14 @@ import Foundation
 import AppKit
 import CryptoKit
 
-// 잠금 상주 프로그램(ksagent serve). 마스터 키(mk)를 메모리에만 두고 유닉스 소켓으로 값 열기 · 봉인을 처리한다.
+// 잠금 상주 프로그램(keyring serve). 마스터 키(mk)를 메모리에만 두고 유닉스 소켓으로 값 열기 · 봉인을 처리한다.
 // 리눅스 linux/lib/agent.js 와 같은 규칙을 따른다.
 //  - 프로토콜: 연결마다 JSON 요청 한 줄 -> JSON 응답 한 줄. 바이트를 모아 한 번에 해석한다(다바이트 문자 보존).
 //  - 시작 구간(소켓 확인 -> 지움 -> listen)은 agent.lock 폴더로 직렬화한다(10초 지나면 오래된 잠금으로 보고 가져옴).
 //  - 소켓은 umask 0177 로 만든 뒤 chmod 0600. 내가 만든 소켓 파일(inode)만 지운다.
 //  - 상태는 풀림(mk 보유)과 잠김(mk 를 0 으로 덮음) 두 가지다. 잠겨도 프로세스 · 소켓 · 메뉴 막대 아이콘은 남고, open · seal 은 locked 로 답한다.
+//  - 화면 없는 세션(SSH 등)에서 시작한 상주 프로그램은 잠그는 대신 종료한다(exitOnLock). 잠긴 채 남으면 Touch ID 창을 띄울 수 없어
+//    Mac 앞의 요청까지 창 없이 locked 가 되기 때문이다. 종료 원인은 잠금 원인과 같게 남긴다.
 //  - 잠금: lock 요청 · 메뉴 지금 잠그기 · 잠자기 · 사용자 전환 · 화면 잠금, 최대 시간이 있을 때의 유휴 만료.
 //  - 종료: 최대 시간 만료(마지막 잠금 해제 + maxSec, 없으면 30일. 잠겨 있어도), 최대 시간이 없을 때의 유휴 만료, 신호, quit 요청.
 //  - 시간 규칙은 요청 직전과 최대 1분 간격으로 검사한다.
@@ -188,7 +190,7 @@ enum Proc {
         return pid
     }
 
-    /// 요청한 프로세스의 실행 파일 이름. 이 ksagent 클라이언트 자신이면 그 부모(pw.zsh 의 zsh, bw.js 의 osascript 등)
+    /// 요청한 프로세스의 실행 파일 이름. 이 keyring 클라이언트 자신이면 그 부모(pw.zsh 의 zsh, bw.js 의 osascript 등)
     static func peerName(_ fd: Int32, selfPath: String) -> String {
         guard let pid = peerPid(fd), var p = path(pid) else { return "" }
         if p == selfPath, let pp = bsdInfo(pid)?.pbi_ppid, pp > 1, let q = path(pid_t(pp)) { p = q }
@@ -216,7 +218,7 @@ final class AgentServer: NSObject {
         var result: UnlockResult = .locked
     }
 
-    let q = DispatchQueue(label: "ksagent.state")
+    let q = DispatchQueue(label: "keyring.state")
     let mk: UnsafeMutableRawBufferPointer
     /// 잠금 해제 때 KS_LOCK 에서 다시 읽는다. q 에서 읽고 바꾼다
     var idleSec: Int
@@ -240,6 +242,8 @@ final class AgentServer: NSObject {
     var sources: [DispatchSourceSignal] = []
     var observers: [NSObjectProtocol] = []
     var menuBar: MenuBar?
+    /// 화면 없는 세션(SSH 등)에서 시작했으면 잠그는 대신 종료한다. 시작할 때 한 번 정한다
+    let exitOnLock = !PhoneUnlock.hasGUI()
 
     init(mk bytes: [UInt8], idleSec: Int, maxSec: Int, nonce: String) {
         mk = UnsafeMutableRawBufferPointer.allocate(byteCount: 32, alignment: 16)
@@ -266,11 +270,11 @@ final class AgentServer: NSObject {
     }
 
     /// 만료됐으면 원인과 종료 여부(max 가 먼저), 아니면 nil.
-    /// 최대 시간 만료는 잠겨 있어도 종료다. 유휴 만료는 풀려 있을 때만 보며, 최대 시간이 있으면 잠금, 없으면 종료다
+    /// 최대 시간 만료는 잠겨 있어도 종료다. 유휴 만료는 풀려 있을 때만 보며, 최대 시간이 있으면 잠금, 없으면(또는 exitOnLock) 종료다
     func expiry() -> (reason: String, exit: Bool)? {
         let now = Agent.now()
         if now - unlockedAt > limit() { return ("max", true) }
-        if !locked && idleSec > 0 && now - lastUsed > idleSec { return ("idle", noMax()) }
+        if !locked && idleSec > 0 && now - lastUsed > idleSec { return ("idle", noMax() || exitOnLock) }
         return nil
     }
 
@@ -293,9 +297,11 @@ final class AgentServer: NSObject {
 
     // MARK: 잠금
 
-    /// mk 를 0 으로 덮고 잠김으로 바꾼다. 프로세스 · 소켓은 남는다. 이미 잠겨 있으면 원인을 덮지 않는다. q 에서 부른다
+    /// mk 를 0 으로 덮고 잠김으로 바꾼다. 프로세스 · 소켓은 남는다. 이미 잠겨 있으면 원인을 덮지 않는다. q 에서 부른다.
+    /// exitOnLock 이면 잠그는 대신 그 원인으로 종료한다
     func lockDown(_ reason: String) {
         if closing { return }
+        if exitOnLock { finish(reason) }
         lockSeq += 1
         if !locked {
             memset_s(mk.baseAddress!, 32, 0, 32)
@@ -424,6 +430,8 @@ final class AgentServer: NSObject {
         case "status":
             return (status(), false)
         case "lock":
+            // exitOnLock 이면 응답을 쓰기 전에 mk 를 지우고 소켓을 치운 뒤, 응답 뒤 바로 끝낸다
+            if exitOnLock { shutdown("lock"); return (["ok": true], true) }
             lockDown("lock")
             return (["ok": true], false)
         case "quit":

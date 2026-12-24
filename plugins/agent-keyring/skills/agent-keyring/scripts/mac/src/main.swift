@@ -1,7 +1,7 @@
 import Foundation
 import CryptoKit
 
-// ksagent 명령 분기.
+// keyring 명령 분기.
 
 func fail(_ msg: String, _ code: Int32) -> Never {
     FileHandle.standardError.write(Data((msg + "\n").utf8))
@@ -86,6 +86,18 @@ case "settings":
     Client.cmdSettings()
 case "serve":
     AgentServer.serve()
+case "phone-add":
+    PhoneUnlock.cmdAdd(Array(args.dropFirst()))
+case "phone-unlock":
+    PhoneUnlock.cmdUnlock()
+case "phone-remove":
+    PhoneUnlock.cmdRemove()
+case "phone-cancel":
+    PhoneUnlock.cmdCancel(Array(args.dropFirst()))
+case "phone-wait":
+    PhoneUnlock.cmdWait(Array(args.dropFirst()))
+case "phone-serve":
+    PhoneUnlock.serve()
 default:
     fail("알 수 없는 명령: \(args.first ?? "")", 2)
 }

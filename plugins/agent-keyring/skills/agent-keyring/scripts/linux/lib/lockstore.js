@@ -4,6 +4,8 @@
 // 잠금 설정은 keyring/KS_LOCK 항목(평문 JSON)에 둔다:
 //   {v:1, kdf, hw, alias, wrap:{salt,iv,ct,tag}, settings:{idleSec,maxSec}, mac}
 //   mac = settingsMac(mk, {idleSec, maxSec, hw}) 로 설정 변조를 막는다
+//   폰 승인을 등록하면 phone:{v, name, cred, s1, iv, ct, tag, page, share} 가 더해진다(phone.js. 설정 HMAC 에 넣지 않음:
+//   바꿔 끼운 phone 항목으로 연 키는 HMAC 확인에서 멈춤)
 // 연속 PIN 실패는 설정 폴더의 lock-fails.json({fails, until(ms)})에 남기고, 10회부터 대기 시간을 둔다.
 // 이 모듈은 환경 변수를 읽지 않는다(시험용 우회 수단 없음). store.js 를 불러오지 않는다(store.js 가 이 모듈을 부름)
 const crypto = require('crypto');
@@ -12,9 +14,12 @@ const path = require('path');
 const vault = require('./vault');
 const keystore = require('./keystore');
 const agent = require('./agent');
-const { confDir, ensureDir, writeFileAtomic, sleep, readConfig, lock: dirLock, unlock: dirUnlock } = require('./common');
+const { confDir, ensureDir, writeFileAtomic, sleep, readConfig, writeConfig, reconnectKeep, lock: dirLock, unlock: dirUnlock } = require('./common');
 
 const LOCK_ITEM = 'KS_LOCK';
+// 폰 승인 기기 쪽 키 조각(phone.js). 해제 전에 읽어야 하므로 KS_LOCK 처럼 봉인하지 않는다
+const PHONE_KEY = 'KS_PHONE_KEY';
+const plainOnly = (n) => n === LOCK_ITEM || n === PHONE_KEY;
 const LOCK_MSG = '키링이 잠겨 있습니다. keyring.js unlock 으로 PIN 을 입력하십시오.';
 const PTRACE_FILE = '/proc/sys/kernel/yama/ptrace_scope';
 const RECENT_LINES = 5;
@@ -79,7 +84,7 @@ class LockedStore {
     const raw = this.inner.all();
     const sealed = {};
     Object.keys(raw).forEach((n) => {
-      if (n !== LOCK_ITEM && vault.isSealed(raw[n].pw)) {
+      if (!plainOnly(n) && vault.isSealed(raw[n].pw)) {
         sealed[n] = raw[n].pw;
       }
     });
@@ -95,7 +100,7 @@ class LockedStore {
 
   get(name, withPw) {
     const it = this.inner.get(name, withPw);
-    if (!it || !withPw || name === LOCK_ITEM || !vault.isSealed(it.pw)) {
+    if (!it || !withPw || plainOnly(name) || !vault.isSealed(it.pw)) {
       return it;
     }
     const c = this.cache[name];
@@ -108,10 +113,10 @@ class LockedStore {
     return it;
   }
 
-  /** KS_LOCK 이 아니면 값을 항상 암호화한다(ks1: 로 시작하는 실제 암호도 다시 암호화해 읽을 때 원래 값이 나오게) */
+  /** KS_LOCK · KS_PHONE_KEY 가 아니면 값을 항상 암호화한다(ks1: 로 시작하는 실제 암호도 다시 암호화해 읽을 때 원래 값이 나오게) */
   save(name, item) {
     delete this.cache[name];
-    if (name === LOCK_ITEM) {
+    if (plainOnly(name)) {
       return this.inner.save(name, item);
     }
     const [pw] = sealValues([{ name, user: item.user, site: item.site, pw: item.pw }]);
@@ -130,7 +135,7 @@ class LockedStore {
 
   /** 바탕 저장소의 all() 결과에서 ks1: 값을 한 번의 요청으로 풀어 바꾼다 */
   open(out) {
-    const names = Object.keys(out).filter((n) => n !== LOCK_ITEM && vault.isSealed(out[n].pw));
+    const names = Object.keys(out).filter((n) => !plainOnly(n) && vault.isSealed(out[n].pw));
     if (names.length) {
       const values = openValues(names.map((n) => Object.assign({}, out[n], { name: n })));
       names.forEach((n, i) => {
@@ -166,6 +171,15 @@ function lockConfig(inner) {
     throw new Error(`잠금 설정을 읽을 수 없음: keyring/${LOCK_ITEM}`);
   }
   return c;
+}
+
+/** KS_LOCK 에 폰 승인 등록이 있는지(읽지 못하면 false) */
+function phoneRegistered(base) {
+  try {
+    return Boolean((lockConfig(base) || {}).phone);
+  } catch (e) {
+    return false;
+  }
 }
 
 /** 잠금 상태: 'off'(사용 안 함) | 'locked' | 'open' */
@@ -299,19 +313,51 @@ function withMasterKey(cfg, pin, fn) {
   }
 }
 
+/**
+ * 폰 승인으로 받은 mk 로 fn(mk, hw) 를 실행한다(PIN 을 잊었을 때 새 PIN 저장). 설정 HMAC 이 맞아야 하고, 맞으면 PIN 실패 상태를 지운다.
+ * mk 는 부른 쪽이 지운다. hw 는 끝나면 0 으로 덮는다
+ */
+function withGivenKey(cfg, mk, fn) {
+  const mac = vault.settingsMac(mk, { idleSec: cfg.settings.idleSec, maxSec: cfg.settings.maxSec, hw: !!cfg.hw });
+  const a = Buffer.from(mac, 'hex');
+  const b = Buffer.from(String(cfg.mac), 'hex');
+  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
+    throw new Error('잠금 설정이 변조됨');
+  }
+  const hw = cfg.hw ? hwForUnlock() : null;
+  try {
+    clearFails();
+    return fn(mk, hw);
+  } finally {
+    if (hw) hw.fill(0);
+  }
+}
+
+/**
+ * PIN 으로 mk 를 풀어 fn(mk, hw, cfg) 를 실행한다(폰 승인 등록: keyring.js phone add). 실패 횟수 · 대기는 unlock 과 같다
+ * @return fn 의 결과
+ */
+function withPin(inner, pin, fn) {
+  const cfg = lockConfig(baseOf(inner));
+  if (!cfg) {
+    throw new Error('잠금을 쓰지 않습니다');
+  }
+  return withMasterKey(cfg, pin, (mk, hw) => fn(mk, hw, cfg));
+}
+
 /** KS_LOCK 저장(평문 JSON) */
 function saveConfig(base, cfg) {
   base.save(LOCK_ITEM, { user: '', site: '', memo: '', pw: JSON.stringify(cfg) });
 }
 
 /**
- * 남은 평문 값(KS_LOCK 제외)을 한 번의 요청으로 암호화해 저장한다. 사용자 · 사이트 · 메모 · 수정 시각은 그대로 둔다
+ * 남은 평문 값(KS_LOCK · KS_PHONE_KEY 제외)을 한 번의 요청으로 암호화해 저장한다. 사용자 · 사이트 · 메모 · 수정 시각은 그대로 둔다
  * (수정 시각은 동기화 충돌 판정에 쓰므로 바꾸지 않는다). 상주 프로그램이 열려 있어야 한다
  * @return {number} 암호화한 항목 수
  */
 function sealPlain(base) {
   const all = base.all();
-  const names = Object.keys(all).filter((n) => n !== LOCK_ITEM && typeof all[n].pw === 'string' && !vault.isSealed(all[n].pw));
+  const names = Object.keys(all).filter((n) => !plainOnly(n) && typeof all[n].pw === 'string' && !vault.isSealed(all[n].pw));
   if (!names.length) {
     return 0;
   }
@@ -327,7 +373,8 @@ function sealPlain(base) {
 
 /**
  * 잠금을 켠다. 순서: KS_LOCK 저장 -> 상주 프로그램 시작 -> 평문 항목 암호화(도중에 멈추면 unlock 이 나머지를 암호화)
- * @param {Object} opts {pin, idleSec, maxSec, kdf?}. kdf 는 코드에서만 지정(기본 vault.KDF)
+ * @param {Object} opts {pin, idleSec, maxSec, kdf?, withKey?}. kdf 는 코드에서만 지정(기본 vault.KDF).
+ *   withKey(mk, hw, cfg): 켠 뒤 mk 를 지우기 전에 부른다(잠금 탭의 폰 승인 등록)
  * @return {string[]}
  */
 function enable(inner, opts) {
@@ -370,6 +417,9 @@ function enable(inner, opts) {
       throw e;
     }
     const n = sealPlain(base);
+    if (o.withKey) {
+      o.withKey(mk, hw, cfg);
+    }
     return [`잠금을 켰습니다: 항목 ${n}개 암호화, ${settingsText(settings)}, ${hw ? 'Android Keystore 사용' : 'Android Keystore 사용 안 함 (PIN 8자리 이상)'}`];
   } finally {
     mk.fill(0);
@@ -387,6 +437,32 @@ function unlock(inner, pin) {
   withMasterKey(cfg, pin, (mk) => {
     agent.start(mk, cfg.settings);
   });
+  sealPlain(base);
+  return '잠금을 해제했습니다';
+}
+
+/**
+ * 폰 승인으로 연 mk 로 잠금을 해제한다(phone.js). 지금 KS_LOCK 의 설정 HMAC 이 이 mk 로 맞아야 한다(아니면 예외).
+ * 이미 열려 있으면 상주 프로그램을 다시 시작하지 않는다. PIN 실패 횟수는 건드리지 않는다
+ * @return {string} 결과 줄
+ */
+function openWithKey(inner, mk) {
+  const base = baseOf(inner);
+  const cfg = lockConfig(base);
+  if (!cfg) {
+    throw new Error('잠금을 쓰지 않습니다');
+  }
+  const mac = vault.settingsMac(mk, { idleSec: cfg.settings.idleSec, maxSec: cfg.settings.maxSec, hw: !!cfg.hw });
+  const a = Buffer.from(mac, 'hex');
+  const b = Buffer.from(String(cfg.mac), 'hex');
+  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
+    throw new Error('잠금 설정이 변조됨');
+  }
+  const r = agent.request({ op: 'status' });
+  if (r && r.ok) {
+    return '이미 잠금을 해제했습니다';
+  }
+  agent.start(mk, cfg.settings);
   sealPlain(base);
   return '잠금을 해제했습니다';
 }
@@ -421,19 +497,26 @@ function disable(inner) {
     const it = all[n];
     base.save(n, { user: it.user || '', site: it.site || '', memo: it.memo || '', mtime: it.mtime || '', pw: values[i] });
   });
+  const hadPhone = phoneRegistered(base);
   if (!base.remove(LOCK_ITEM)) {
     throw new Error(`잠금 설정을 지우지 못했습니다: keyring/${LOCK_ITEM} (값은 암호화 전 값으로 저장됨, 다시 실행하십시오)`);
   }
+  // 폰 승인 등록은 KS_LOCK 의 phone 항목과 함께 사라진다. 기기 쪽 키 조각도 지운다
+  if (base.get(PHONE_KEY, false)) {
+    base.remove(PHONE_KEY);
+  }
   clearFails();
   lockNow();
-  return [`잠금을 껐습니다: 항목 ${names.length}개를 암호화 전 값으로 저장`];
+  require('./phone').cancel();
+  return [`잠금을 껐습니다: 항목 ${names.length}개를 암호화 전 값으로 저장${hadPhone ? '. 폰 승인 등록도 지웠습니다' : ''}`];
 }
 
 /**
- * 잠금 설정 변경. 현재 PIN 이 필요하다(실패는 unlock 과 같이 센다). newPin 이 있으면 같은 mk 를 새 PIN 으로 다시 감싼다.
+ * 잠금 설정 변경. 현재 PIN 이 필요하다(실패는 unlock 과 같이 센다). PIN 을 잊었으면 PIN 대신 폰 승인으로 받은 mk(opts.mk)를 쓴다.
+ * newPin 이 있으면 같은 mk 를 새 PIN 으로 다시 감싼다.
  * 빠진 idleSec · maxSec 는 지금 값을 쓴다. 상주 프로그램을 새 설정으로 먼저 시작하고, 시작하면 KS_LOCK 을 저장한다
  * (시작에 실패하면 저장하지 않으므로 예전 설정 · 예전 PIN 이 그대로 유효하다. 이때 키링은 잠길 수 있다)
- * @param {Object} opts {pin, newPin?, idleSec?, maxSec?}
+ * @param {Object} opts {pin | mk, newPin?, idleSec?, maxSec?, withKey?}. withKey(mk, hw, cfg): 저장한 뒤 mk 를 지우기 전에 부른다
  * @return {string[]}
  */
 function changeSettings(inner, opts) {
@@ -454,7 +537,8 @@ function changeSettings(inner, opts) {
     idleSec: o.idleSec === undefined ? cfg.settings.idleSec : seconds(o.idleSec, '마지막 사용 후 시간'),
     maxSec: o.maxSec === undefined ? cfg.settings.maxSec : seconds(o.maxSec, '최대 시간'),
   };
-  withMasterKey(cfg, o.pin, (mk, hw) => {
+  const withKey = o.mk ? (fn) => withGivenKey(cfg, o.mk, fn) : (fn) => withMasterKey(cfg, o.pin, fn);
+  withKey((mk, hw) => {
     const next = Object.assign({}, cfg, {
       wrap: newPin !== null ? vault.wrap(mk, newPin, hw, cfg.kdf) : cfg.wrap,
       settings,
@@ -462,6 +546,9 @@ function changeSettings(inner, opts) {
     });
     agent.start(mk, settings);
     saveConfig(base, next);
+    if (o.withKey) {
+      o.withKey(mk, hw, next);
+    }
   });
   sealPlain(base);
   return [`잠금 설정을 바꿨습니다: ${settingsText(settings)}${newPin !== null ? ', PIN 변경' : ''}`];
@@ -510,6 +597,7 @@ function status(inner) {
     });
   }
   lines.push(cfg.hw ? 'Android Keystore: 사용' : 'Android Keystore: 사용 안 함 (PIN 8자리 이상)');
+  require('./phone').statusLines(cfg).forEach((l) => lines.push(l));
   if (open) {
     // 최대 시간(30일 상한 포함)에 따라 PIN 을 다시 입력해야 하는 때가 1일 안이면 알린다
     const left = r.unlockedAt + r.maxSec - Math.floor(Date.now() / 1000);
@@ -533,8 +621,9 @@ function status(inner) {
  *   0. 동기화 잠금(sync.lock)을 잡는다. 진행 중인 동기화가 있으면 거부한다(해지 뒤 기준 상태를 다시 쓰지 못하게). 모든 경로에서 놓는다
  *   1. Bitwarden · 폴더 연결 해지(기존 disconnect: 내부 항목 · 기준 상태 · 설정, 그리고 원래 수정 시각 기록부).
  *      다시 연결하면 첫 동기화(합치기)라 이 PC 에서 지운 항목이 다른 기기로 퍼지지 않는다.
- *      폴더는 초기화 표시(folder.markReset)를 남겨, 다시 연결한 뒤 첫 동기화가 폴더의 이 PC 예전 파일에서 항목을 받게 한다
- *   2. ks1: 값 항목 · KS_BW_* · KS_FOLDER_KEY 를 지우고, 모두 지웠으면 KS_LOCK · lock-fails.json 을 지운다(평문 항목은 남김)
+ *      폴더는 초기화 표시(folder.markReset)를 남겨, 다시 연결한 뒤 첫 동기화가 폴더의 이 PC 예전 파일에서 항목을 받게 한다.
+ *      해지 전에 비밀이 아닌 연결 설정(서버 · client_id · 기기 ID · 금고 폴더 선택 · 폴더 경로)을 reconnect 로 남긴다(common.reconnectKeep)
+ *   2. ks1: 값 항목 · KS_BW_* · KS_FOLDER_KEY · KS_PHONE_KEY(폰 승인 키 조각)를 지우고, 모두 지웠으면 KS_LOCK · lock-fails.json 을 지운다(평문 항목은 남김)
  *   3. 상주 프로그램 종료
  * @return {string[]} 결과 줄(지운 항목 이름 포함, 값 없음)
  */
@@ -556,16 +645,24 @@ function resetLost(inner) {
 
 /** resetLost 의 본문(sync.lock 을 잡은 뒤) */
 function resetLocked(base) {
+  const hadPhone = phoneRegistered(base);
   const c = readConfig();
   const was = [c.bitwarden && c.bitwarden.server ? 'Bitwarden' : '', c.folder && c.folder.path ? '폴더' : ''].filter(Boolean);
   const folder = require('./folder');
+  // 비밀이 아닌 연결 설정은 다시 연결할 때 칸을 채우도록 남긴다(값을 열지 않음)
+  const keep = reconnectKeep(c, base.get('KS_BW_API', false));
   require('./bitwarden').disconnect(base);
   folder.disconnect({ removeFile: false }, base);
   folder.markReset();
+  if (Object.keys(keep).length) {
+    const c2 = readConfig();
+    c2.reconnect = Object.assign({}, c2.reconnect, keep);
+    writeConfig(c2);
+  }
   fs.rmSync(path.join(confDir(), 'orig.json'), { force: true });
   const all = base.all();
-  const sealed = Object.keys(all).filter((n) => n !== LOCK_ITEM && vault.isSealed(all[n].pw)).sort();
-  const internal = Object.keys(all).filter((n) => /^KS_BW_/.test(n) || n === 'KS_FOLDER_KEY');
+  const sealed = Object.keys(all).filter((n) => !plainOnly(n) && vault.isSealed(all[n].pw)).sort();
+  const internal = Object.keys(all).filter((n) => /^KS_BW_/.test(n) || n === 'KS_FOLDER_KEY' || n === PHONE_KEY);
   const failed = [];
   sealed.concat(internal.filter((n) => !sealed.includes(n))).forEach((n) => {
     let ok = false;
@@ -589,16 +686,23 @@ function resetLocked(base) {
   lockNow();
   const users = sealed.filter((n) => !n.startsWith('KS_'));
   const plain = Object.keys(all).filter((n) => !n.startsWith('KS_') && !sealed.includes(n)).length;
+  require('./phone').cancel();
   const lines = [`PIN 분실 초기화: 암호화된 항목 ${users.length}개를 지우고 잠금을 껐습니다${users.length ? ` (${users.join(', ')})` : ''}`];
+  if (hadPhone) {
+    lines.push('폰 승인 등록도 지웠습니다');
+  }
   lines.push(`연결 해지: ${was.length ? was.join(' · ') : '연결된 동기화 없음'} (내부 항목 · 기준 상태 · 설정)`);
   if (plain) {
     lines.push(`암호화되지 않은 항목 ${plain}개는 그대로입니다`);
   }
   lines.push('keyring.js setup 에서 Bitwarden 이나 동기화 폴더를 다시 연결해 항목을 받으십시오. 동기화하지 않은 항목은 복구할 수 없습니다.');
+  if (Object.keys(keep).length) {
+    lines.push('서버 주소 · client_id · 폴더 경로는 칸에 채워 두었으니 비밀 값만 다시 입력하십시오.');
+  }
   return lines;
 }
 
 module.exports = {
   LOCK_ITEM, LockError, LockedStore,
-  lockConfig, lockState, enable, unlock, lockNow, disable, changeSettings, status, resetLost,
+  lockConfig, lockState, enable, unlock, openWithKey, withPin, lockNow, disable, changeSettings, status, resetLost, baseOf,
 };

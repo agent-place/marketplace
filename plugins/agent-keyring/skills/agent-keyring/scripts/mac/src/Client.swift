@@ -77,8 +77,18 @@ enum Client {
     // MARK: KS_LOCK
 
     enum LockRead { case absent, found(LockFile), broken }
+    enum LockReadRaw { case absent, found(String, LockFile), broken }
 
     static func readLock() -> LockRead {
+        switch readLockRaw() {
+        case .absent: return .absent
+        case .found(_, let f): return .found(f)
+        case .broken: return .broken
+        }
+    }
+
+    /// KS_LOCK 원문과 해석한 값. 원문은 폰 경로가 KS_LOCK 을 바꿀 때 예전 값 비교(bw.js lock-phone-save)에 쓴다
+    static func readLockRaw() -> LockReadRaw {
         var args = ["find-generic-password", "-s", "keyring/KS_LOCK", "-w"]
         if let kc = ProcessInfo.processInfo.environment["KS_KEYCHAIN"], !kc.isEmpty { args.append(kc) }
         let p = Process()
@@ -95,7 +105,7 @@ enum Client {
         guard p.terminationStatus == 0,
               let s = String(data: d, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines),
               let f = try? LockFile.decode(Data(s.utf8)) else { return .broken }
-        return .found(f)
+        return .found(s, f)
     }
 
     // MARK: 상주 프로그램 시작
@@ -171,7 +181,7 @@ enum Client {
 
     /// scripts/ 폴더(실행 파일 폴더의 윗 단계)
     static func scriptsDir() -> String {
-        // 앱 묶음 안(<scripts>/mac/AgentKeyring.app/Contents/MacOS/ksagent)이면 묶음의 두 단계 위, 아니면 실행 파일 폴더의 윗 단계
+        // 앱 묶음 안(<scripts>/mac/AgentKeyring.app/Contents/MacOS/keyring)이면 묶음의 두 단계 위, 아니면 실행 파일 폴더의 윗 단계
         var dir = (Proc.selfPath() as NSString).deletingLastPathComponent
         let up = { (p: String) in (p as NSString).deletingLastPathComponent }
         if dir.hasSuffix(".app/Contents/MacOS") {
@@ -265,7 +275,7 @@ enum Client {
     static func itemArgs(_ a: [String], _ cmd: String) -> (String, String, String, Bool) {
         let prompt = !a.contains("--no-prompt")
         let pos = a.filter { $0 != "--no-prompt" }
-        guard pos.count == 3 else { fail(L("사용법: ksagent \(cmd) NAME USER SITE [--no-prompt]", "Usage: ksagent \(cmd) NAME USER SITE [--no-prompt]"), 2) }
+        guard pos.count == 3 else { fail(L("사용법: keyring \(cmd) NAME USER SITE [--no-prompt]", "Usage: keyring \(cmd) NAME USER SITE [--no-prompt]"), 2) }
         return (pos[0], pos[1], pos[2], prompt)
     }
 
@@ -380,7 +390,7 @@ enum Client {
         do { try ensureOpen(prompt: true); exit(0) } catch { finish(error) }
     }
 
-    /// 표준 입력 {idleSec, maxSec[, kind]} -> 새 KS_LOCK JSON. 키체인에는 쓰지 않는다(bw.js 가 쓴다).
+    /// 표준 입력 {idleSec, maxSec[, kind][, phoneReg]} -> 새 KS_LOCK JSON. phoneReg 이면 폰 승인 등록 요청도 시작한다. 키체인에는 쓰지 않는다(bw.js 가 쓴다).
     /// 감싼 뒤 한 번 풀어(Touch ID 창 하나) 같은 마스터 키가 나오는지 확인하고 나서 상주 프로그램을 시작하고 출력한다.
     /// 승인을 받지 못하면 6, 풀린 키가 다르면 1. 어느 쪽이든 아무것도 출력 · 시작하지 않는다(bw.js 는 항목을 봉인하지 않음)
     static func cmdEnable() -> Never {
@@ -417,13 +427,17 @@ enum Client {
                                            "Could not verify the lock key (unwrapping gave a different key). The lock was not turned on"), 1)
             }
             try start(mk: mk, idleSec: idle, maxSec: maxS)
+            // 잠금 탭 [저장]: 같은 Touch ID 로 폰 승인 등록을 이어서 시작한다(결과 · 링크는 phone.json, 출력은 KS_LOCK 그대로)
+            if o["phoneReg"] as? Bool == true, let raw = String(data: data, encoding: .utf8) {
+                PhoneUnlock.startRegAfterSave(mk: mk, raw: raw)
+            }
             var d = data; d.append(10)
             FileHandle.standardOutput.write(d)
             exit(0)
         } catch { finish(error) }
     }
 
-    /// 표준 입력 {lock:<KS_LOCK>, idleSec, maxSec} -> 새 KS_LOCK JSON(같은 감싸기, 새 설정과 HMAC).
+    /// 표준 입력 {lock:<KS_LOCK>, idleSec, maxSec[, phoneReg]} -> 새 KS_LOCK JSON(같은 감싸기, 새 설정과 HMAC).
     /// Touch ID 로 마스터 키를 풀어 예전 HMAC 을 확인하고, 새 설정으로 상주 프로그램을 다시 시작한 뒤에 출력한다(키체인에는 쓰지 않음).
     /// 받지 못하면 6, 입력 · 설정 변조는 1
     static func cmdSettings() -> Never {
@@ -446,6 +460,10 @@ enum Client {
             next.mac = Vault.settingsMac(mk: mk, idleSec: idle, maxSec: maxS, kind: next.kind)
             let data = try next.encode()
             try start(mk: mk, idleSec: idle, maxSec: maxS)
+            // 폰 승인을 등록하지 않았으면 같은 Touch ID 로 등록을 이어서 시작한다(enable 과 같음)
+            if o["phoneReg"] as? Bool == true, next.phone == nil, let raw = String(data: data, encoding: .utf8) {
+                PhoneUnlock.startRegAfterSave(mk: mk, raw: raw)
+            }
             var d = data; d.append(10)
             FileHandle.standardOutput.write(d)
             exit(0)

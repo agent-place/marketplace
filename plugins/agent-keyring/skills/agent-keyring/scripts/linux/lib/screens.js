@@ -6,7 +6,8 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { Field, Check, Link, Note, Tabs, runForm } = require('./form');
-const { checkItem, inspectSecret, readConfig, writeConfig, home, openUrl, isTermux } = require('./common');
+const { textWidth } = require('./width');
+const { checkItem, inspectSecret, readConfig, writeConfig, reconnectHint, dropReconnect, home, openUrl, isTermux } = require('./common');
 const { describeStore } = require('./store');
 const { tr } = require('./i18n');
 
@@ -146,6 +147,9 @@ function lockTabState(store) {
     connected: st !== 'off',
     state: st,
     hw: Boolean(cfg && cfg.hw),
+    phone: Boolean(cfg && cfg.phone),
+    // 폰 승인 패스키 ID 앞 8자(상태 줄). 비밀 값 아님
+    phoneCred: cfg && cfg.phone ? String(cfg.phone.cred).slice(0, 8) : '',
     status: st === 'off' ? tr('잠금 사용 안 함') : st === 'open' ? tr('잠금 사용 중 (열림)') : tr('잠금 사용 중 (잠김)'),
     values: { pin: '', newPin: '', confirm: '', idleD: idle.d, idleH: idle.h, idleM: idle.m, maxD: max.d, maxH: max.h, maxM: max.m },
   };
@@ -181,14 +185,17 @@ function syncState(store, want) {
     st = null;
   }
   const folderOn = Boolean(f.path);
-  const dir = folder.shown(f.path || expandHome(folder.DEFAULT_DIR));
+  // PIN 분실 초기화 뒤면 남겨 둔 연결 설정으로 칸을 채운다(연결된 탭은 지금 설정 그대로)
+  const re = reconnectHint();
+  const reBw = !bwOn && re.bitwarden ? re.bitwarden : {};
+  const dir = folder.shown(f.path || (re.folder && re.folder.path) || expandHome(folder.DEFAULT_DIR));
   return {
     tab: TABS.includes(want) ? want : folderOn && !bwOn ? 'folder' : 'bitwarden',
     bitwarden: {
       connected: bwOn,
       hasSecret: Boolean(api && (api.pw || apiSealed)),
       status: bwStatusText(bwOn),
-      values: { server: (c.bitwarden && c.bitwarden.server) || BW_DEFAULT, id: api ? api.user : '', secret: '', pw: '' },
+      values: { server: (c.bitwarden && c.bitwarden.server) || reBw.server || BW_DEFAULT, id: api ? api.user : reBw.id || '', secret: '', pw: '' },
     },
     folder: {
       connected: folderOn,
@@ -266,9 +273,23 @@ async function saveBitwarden(v, store) {
     bw.saveSetup(store, server, id, secret);
     return { message: 'Bitwarden client_secret 을 바꿨습니다.' };
   }
+  // PIN 분실 초기화 전과 같은 서버 · client_id 로 다시 연결하면 기기 ID · 금고 폴더 선택을 되살린다
+  const re = reconnectHint().bitwarden;
+  const c0 = readConfig();
+  if (re && !c0.bitwarden && re.server === server && re.id === id) {
+    c0.bitwarden = {};
+    ['deviceId', 'folder', 'extraFolders'].forEach((k) => {
+      if (re[k] !== undefined) {
+        c0.bitwarden[k] = re[k];
+      }
+    });
+    writeConfig(c0);
+  }
   bw.saveSetup(store, server, id, secret);
   try {
-    return { message: await bw.unlock(store, v.pw), next: 'folders' };
+    const message = await bw.unlock(store, v.pw);
+    writeConfig(dropReconnect(readConfig(), 'bitwarden'));
+    return { message, next: 'folders' };
   } catch (e) {
     // 마스터 암호 틀림(종료 코드 5)은 마스터 암호 칸
     e.field = e.ksCode === 5 ? 'pw' : '';
@@ -285,9 +306,13 @@ async function saveBitwarden(v, store) {
  * @param {{pin, newPin, confirm, idleD, idleH, idleM, maxD, maxH, maxM}} v 칸 값
  * @param {boolean} hw 잠금을 켤 때 Keystore 를 쓸 수 있는지(PIN 자릿수)
  * @param {Function} [busy] 입력 확인을 마치고 PIN 계산(enable · changeSettings) 직전에 부를 함수(Promise 가능. "처리 중…" 표시)
+ * @param {Object} [ph] 폰 승인 결과를 받을 객체. 폰 승인이 등록돼 있지 않으면 PIN 으로 연 마스터 키로 등록 요청을 시작해
+ *   ph.request({id, url, exp})에 둔다(시작하지 못하면 ph.error).
+ *   사용 중 + 폰 승인 등록됨 + 현재 PIN 을 비우고 새 PIN 을 넣었으면(PIN 분실) 저장하지 않고 ph.byPhone({newPin, idleSec, maxSec})에 두고 [] 를 돌려준다.
+ *   부른 쪽이 폰 승인으로 mk 를 받아 lockstore.changeSettings({mk, ...})로 저장한다
  * @return {Promise<string[]>} 결과 줄
  */
-async function saveLock(state, v, store, hw, busy) {
+async function saveLock(state, v, store, hw, busy, ph) {
   const L = require('./lockstore');
   const vault = require('./vault');
   const times = [v.idleD, v.idleH, v.idleM, v.maxD, v.maxH, v.maxM].map((x) => String(x || '').trim());
@@ -325,13 +350,15 @@ async function saveLock(state, v, store, hw, busy) {
       await busy();
     }
     try {
-      return L.enable(store, { pin: v.pin, idleSec, maxSec });
+      return L.enable(store, { pin: v.pin, idleSec, maxSec, withKey: registerWith(store, ph) });
     } catch (e) {
       throw pinField(e);
     }
   }
-  if (!v.pin) {
-    throw setupError('현재 PIN 을 입력하십시오', 'pin');
+  // PIN 분실 + 폰 승인 등록됨: 현재 PIN 대신 폰 승인으로 확인하고 새 PIN 을 저장한다
+  const byPhone = !v.pin && state.phone && Boolean(v.newPin);
+  if (!v.pin && !byPhone) {
+    throw setupError(state.phone ? '현재 PIN 을 입력하십시오 (PIN 을 잊었으면 비워 두고 새 PIN 을 넣어 저장하면 폰 승인으로 확인합니다)' : '현재 PIN 을 입력하십시오', 'pin');
   }
   if (v.newPin) {
     const bad = vault.checkPin(v.newPin, state.hw);
@@ -342,14 +369,154 @@ async function saveLock(state, v, store, hw, busy) {
   if ((v.newPin || v.confirm) && v.confirm !== v.newPin) {
     throw setupError('새 PIN 확인이 새 PIN 과 다릅니다', 'pinConfirm');
   }
+  if (byPhone) {
+    if (ph) {
+      ph.byPhone = { newPin: v.newPin, idleSec, maxSec };
+    }
+    return [];
+  }
   if (busy) {
     await busy();
   }
+  let lines;
   try {
-    return L.changeSettings(store, { pin: v.pin, newPin: v.newPin || undefined, idleSec, maxSec });
+    lines = L.changeSettings(store, {
+      pin: v.pin, newPin: v.newPin || undefined, idleSec, maxSec,
+      withKey: !state.phone ? registerWith(store, ph) : undefined,
+    });
   } catch (e) {
     throw pinField(e);
   }
+  return lines;
+}
+
+/** 잠금 켜기 · 설정 변경이 mk 를 지우기 전에 부를 폰 승인 등록 시작 함수. 실패는 ph.error 에 두고 잠금 결과는 그대로 */
+function registerWith(store, ph) {
+  return (mk, hw, cfg) => {
+    try {
+      const r = require('./phone').startRegister(require('./lockstore').baseOf(store), cfg, mk, hw);
+      if (ph) {
+        ph.request = r;
+      }
+    } catch (e) {
+      if (ph) {
+        ph.error = e.message;
+      }
+    }
+  };
+}
+
+/**
+ * 폰 승인 대기 화면: 링크와 터미널 QR(qrencode 가 있고 창이 넓을 때)을 보이고 결과를 기다린다.
+ *   reg: 등록(결과 파일 phone.json). Esc · [나중에]는 요청을 취소한다(등록하지 않음)
+ *   unlock: 잠금 해제(결과 파일). Esc · [닫기]로 닫아도 대기 프로세스가 응답을 받는다
+ *   pin: PIN 분실 뒤 새 PIN 저장(req.wait 로 이 프로세스에서 mk 를 받음). Esc · [취소]는 요청을 취소한다
+ * @param {{id, url, exp, wait?}} req phone.startRegister · startUnlock · startKey 결과
+ * @param {string} kind 'reg' | 'unlock' | 'pin'
+ * @param {string} [headline] 맨 위 줄(잠금 탭 [저장] 결과 등)
+ * @return {Promise<{status: 'ok'|'fail'|'closed'|'later', message: string, mk?: Buffer}>} pin 이 ok 면 mk(부른 쪽이 0 으로 덮음)
+ */
+async function phoneScreen(req, kind, term, headline) {
+  const phone = require('./phone');
+  const qr = phone.qrLines(req.url);
+  const cols = () => (term && term.screen && term.screen.cols) || process.stdout.columns || 80;
+  const leftSec = () => Math.max(0, req.exp - Math.floor(Date.now() / 1000));
+  const left = () => phone.minutes(leftSec());
+  const head = kind === 'reg'
+    ? tr('패스키를 쓸 폰으로 QR 을 찍거나 링크를 열고, 패스키를 고르거나 만든 뒤 지문으로 승인하십시오.')
+    : kind === 'pin'
+      ? tr('패스키를 등록한 폰으로 QR 을 찍거나 링크를 열고 지문으로 승인하십시오. 승인하면 새 PIN 을 저장합니다.')
+      : tr('패스키를 등록한 폰으로 QR 을 찍거나 링크를 열고 지문으로 승인하십시오.');
+  // pin: 이 프로세스에서 응답을 기다린다(취소하면 cancelled)
+  let cancelled = false;
+  let got = null;
+  const waiting = kind === 'pin' ? req.wait(() => cancelled).then((x) => { got = x; return x; }) : null;
+  const body = new Note({
+    key: 'phoneBody',
+    lines: () => {
+      const out = [];
+      if (headline) {
+        headline.split('\n').forEach((l) => out.push({ text: tr(l), style: '' }));
+        out.push({ text: '', style: '' });
+      }
+      if (kind === 'reg') {
+        out.push({ text: tr('폰 승인을 등록하면 이 기기 앞에 없을 때도 폰 지문으로 키링을 열 수 있습니다. 원하지 않으면 [나중에] 를 누르십시오.'), style: 'dim' });
+      }
+      out.push({ text: head, style: '' });
+      if (qr && textWidth(qr[0]) <= cols() - 4) {
+        qr.forEach((l) => out.push({ text: l, style: '' }));
+      } else {
+        out.push({ text: qr ? tr('창이 좁아 QR 을 그리지 못했습니다. 창을 넓히거나 링크를 쓰십시오.') : tr('QR 을 그리려면 qrencode 를 설치하십시오 (링크는 아래).'), style: 'dim' });
+      }
+      out.push({ text: req.url, style: 'dim' });
+      return out;
+    },
+  });
+  const waitLine = () => {
+    const sec = leftSec();
+    return [{ text: sec >= 60 ? tr('폰 응답 기다리는 중 ({0}분 {1}초 남음)', Math.floor(sec / 60), sec % 60) : tr('폰 응답 기다리는 중 ({0}초 남음)', sec), style: 'dim' }];
+  };
+  const stopKind = kind === 'reg' || kind === 'pin';
+  const r = await runForm({
+    title: `agent-keyring  ${kind === 'reg' ? tr('폰 승인 등록') : kind === 'pin' ? tr('폰 승인으로 새 PIN 저장') : tr('폰 승인으로 잠금 해제')}`,
+    items: [body],
+    info: waitLine(),
+    help: kind === 'reg' ? tr('Esc 나중에 (요청을 취소하고 등록하지 않음)') : kind === 'pin' ? tr('Esc 취소') : tr('Esc 닫기 (닫아도 {0}분 동안 응답을 받음)', left()),
+    buttons: [{ label: kind === 'reg' ? tr('나중에') : kind === 'pin' ? tr('취소') : tr('닫기'), action: () => ({ done: null }) }],
+    poll: {
+      ms: 400,
+      fn: async () => {
+        if (kind === 'pin') {
+          if (got) {
+            return { done: { status: got.ok ? 'ok' : 'fail', message: got.msg, mk: got.mk } };
+          }
+          return { message: waitLine() };
+        }
+        const st = phone.readState();
+        if (!st || st.id !== req.id) {
+          return { done: { status: 'fail', message: '다른 폰 요청이 시작되어 이 요청은 끝났습니다' } };
+        }
+        if (st.state === 'ok' || st.state === 'fail') {
+          return { done: { status: st.state, message: st.msg || '' } };
+        }
+        if (Math.floor(Date.now() / 1000) > req.exp + 15) {
+          return { done: { status: 'fail', message: '폰 응답을 시간 안에 받지 못했습니다' } };
+        }
+        return { message: waitLine() };
+      },
+    },
+  }, term);
+  if (r) {
+    return r;
+  }
+  if (kind === 'pin') {
+    // 취소: 기다리는 쪽이 끝날 때까지 기다리고, 그 사이 받은 키는 지운다
+    cancelled = true;
+    const x = await waiting;
+    if (x && x.mk) {
+      x.mk.fill(0);
+    }
+    return { status: 'later', message: '폰 승인 요청을 취소했습니다' };
+  }
+  if (stopKind) {
+    // [나중에]: 요청을 취소한다. 그 사이 등록이 끝났으면 그 결과
+    phone.cancel(req.id);
+    const st = phone.readState();
+    if (st && st.id === req.id && st.state === 'ok') {
+      return { status: 'ok', message: st.msg || '' };
+    }
+    return { status: 'later', message: '폰 승인을 등록하지 않았습니다' };
+  }
+  return { status: 'closed', message: '' };
+}
+
+/** 잠금 해제 대기 화면을 닫았을 때 결과 줄(링크와 확인 명령) */
+function pendingLines(req) {
+  return [
+    `폰 승인 링크(${require('./phone').minutes(Math.max(0, req.exp - Math.floor(Date.now() / 1000)))}분 안에 폰에서 열고 지문으로 승인):`,
+    req.url,
+    '결과 확인: keyring.js phone wait',
+  ];
 }
 
 /** 해지 확인 화면. 폴더는 체크(기본 해제)로 폴더의 이 PC 파일도 지울지 고른다. 잠금 탭은 잠금 끄기. 취소하면 null, 해지하면 {removeFile} */
@@ -377,18 +544,23 @@ async function confirmDisconnect(tab, term) {
 
 /**
  * PIN 분실 확인 화면. 이 기기의 암호화된 항목을 모두 지우고 Bitwarden · 폴더 연결을 해지한다는 경고를 보인다(처음 커서는 [취소]).
+ * 폰 승인을 등록했으면 초기화 대신 폰 승인으로 새 PIN 을 저장하는 길을 안내한다
  * @return {Promise<boolean>} [초기화]를 고르면 true
  */
-async function confirmForgot(term) {
+async function confirmForgot(term, hasPhone) {
   const r = await runForm({
     title: `agent-keyring  ${tr('PIN 을 잊으셨나요?')}`,
     items: [],
     info: [
       { text: tr('이 기기의 암호화된 항목을 모두 지우고 Bitwarden · 폴더 연결을 해지한 뒤 잠금을 끕니다.'), style: 'warn' },
       { text: tr('Bitwarden 이나 동기화 폴더로 동기화하지 않은 항목은 복구할 수 없습니다.'), style: 'warn' },
+    ].concat(hasPhone ? [
+      { text: tr('폰 승인 등록도 지웁니다. 초기화 대신 [취소] 뒤 현재 PIN 칸을 비우고 새 PIN 을 넣어 [저장] 하면 폰 승인으로 새 PIN 을 저장합니다(항목 유지).'), style: '' },
+    ] : []).concat([
       { text: tr('초기화한 뒤 셋업에서 Bitwarden 이나 폴더를 다시 연결해 항목을 받으십시오.'), style: 'dim' },
+      { text: tr('서버 주소 · client_id · 폴더 경로는 남겨 두므로 비밀 값만 다시 입력합니다.'), style: 'dim' },
       { text: tr('폴더를 다시 연결하면 폴더에 남은 이 PC 의 예전 파일에 있던 항목도 돌아옵니다.'), style: 'dim' },
-    ],
+    ]),
     start: 'cancel',
     help: tr('←/→ 버튼  Enter 확인  Esc 취소'),
     buttons: [
@@ -480,7 +652,7 @@ async function syncScreen(req, store, term) {
   };
   const lf = {
     hint: new Note({ key: 'lockHint', lines: lockHint }),
-    pin: new Field({ key: 'pin', label: on ? tr('현재 PIN') : tr('PIN'), secret: true, digits: true }),
+    pin: new Field({ key: 'pin', label: on ? tr('현재 PIN') : tr('PIN'), secret: true, digits: true, placeholder: on && lk.phone ? tr('잊었으면 비우고 새 PIN -> 폰 승인') : '' }),
     newPin: new Field({ key: 'newPin', label: tr('새 PIN'), secret: true, digits: true, placeholder: tr('비워 두면 바꾸지 않음'), show: () => on }),
     confirm: new Field({ key: 'pinConfirm', label: on ? tr('새 PIN 확인') : tr('PIN 확인'), secret: true, digits: true }),
     idleD: new Field({ key: 'idleD', label: tr('마지막 사용 후 - 일'), value: lv.idleD, digits: true }),
@@ -490,6 +662,14 @@ async function syncScreen(req, store, term) {
     maxH: new Field({ key: 'maxH', label: tr('- 시간'), value: lv.maxH, digits: true }),
     maxM: new Field({ key: 'maxM', label: tr('- 분'), value: lv.maxM, digits: true }),
     total: new Note({ key: 'lockTotal', lines: [{ text: tr('합계 최대 30일'), style: 'dim' }] }),
+    // 폰 승인 상태 줄(등록 칸은 없음: 등록 안 됐으면 [저장]에 이어 등록 화면이 뜬다. Mac 잠금 탭과 같음)
+    phoneHint: new Note({
+      key: 'lockPhoneHint',
+      lines: () => [{
+        text: lk.phone ? tr('폰 승인: 등록됨 (패스키 {0})', lk.phoneCred) : tr('폰 승인: 등록 안 됨 · 저장하면 등록 화면이 이어집니다'),
+        style: '',
+      }],
+    }),
     lost: new Note({ key: 'lockLost', lines: [{ text: tr('PIN 을 잃으면 동기화하지 않은 항목은 복구할 수 없습니다.'), style: 'dim' }] }),
     // Termux: Android 가 배경 프로세스를 정리하면 상주 프로그램이 끝나 잠긴다
     termux: new Note({
@@ -507,8 +687,15 @@ async function syncScreen(req, store, term) {
         ['pin', 'newPin', 'confirm', 'idleD', 'idleH', 'idleM', 'maxD', 'maxH', 'maxM'].forEach((k) => {
           v[k] = lf[k].value;
         });
-        const lines = await saveLock(lk, v, store, Boolean(hwNow().available), () => showBusy(form));
-        return { done: { status: 'saved', tab, message: lines.join('\n') } };
+        const ph = {};
+        const lines = await saveLock(lk, v, store, Boolean(hwNow().available), () => showBusy(form), ph);
+        if (ph.byPhone) {
+          return { done: { status: 'pinByPhone', tab, req: ph.byPhone } };
+        }
+        if (ph.error) {
+          lines.push(`폰 승인 등록을 시작하지 못했습니다: ${ph.error}`);
+        }
+        return { done: { status: 'saved', tab, message: lines.join('\n'), phone: ph.request } };
       }
       if (tab === 'folder') {
         judged = ff.path.value;
@@ -552,7 +739,7 @@ async function syncScreen(req, store, term) {
       groups: [
         [apiKeyLink, bf.server, bf.id, bf.secret, bf.pw],
         [ff.path, ff.name, ff.pass, ff.confirm],
-        [lf.hint, lf.pin, lf.newPin, lf.confirm, lf.idleD, lf.idleH, lf.idleM, lf.maxD, lf.maxH, lf.maxM, lf.total, lf.lost, lf.termux],
+        [lf.hint, lf.pin, lf.newPin, lf.confirm, lf.idleD, lf.idleH, lf.idleM, lf.maxD, lf.maxH, lf.maxM, lf.total, lf.phoneHint, lf.lost, lf.termux],
       ],
       start,
       info,
@@ -585,7 +772,7 @@ async function syncScreen(req, store, term) {
     if (r.status === 'forgot') {
       info = undefined;
       start = 'forgot';
-      if (await confirmForgot(term)) {
+      if (await confirmForgot(term, state.lock.phone)) {
         try {
           const lines = require('./lockstore').resetLost(store);
           return { status: 'saved', tab: 'lock', message: lines.join('\n'), disconnected: true };
@@ -595,7 +782,41 @@ async function syncScreen(req, store, term) {
       }
       continue;
     }
+    if (r.status === 'pinByPhone') {
+      // PIN 분실 + 폰 승인: 폰 승인으로 mk 를 받아 새 PIN 을 저장한다. 실패 · 취소면 셋업 화면으로 돌아와 이유를 보인다
+      info = undefined;
+      start = 'tab';
+      const L = require('./lockstore');
+      let req;
+      try {
+        req = require('./phone').startKey(L.baseOf(store));
+      } catch (e) {
+        info = [{ text: tr(e.message), style: 'err' }];
+        continue;
+      }
+      const p = await phoneScreen(req, 'pin', term);
+      if (p.status !== 'ok') {
+        info = [{ text: tr(p.message), style: 'err' }];
+        continue;
+      }
+      try {
+        const lines = L.changeSettings(store, Object.assign({ mk: p.mk }, r.req));
+        return { status: 'saved', tab: 'lock', message: [p.message].concat(lines).join('\n') };
+      } catch (e) {
+        info = [{ text: tr(e.message), style: 'err' }];
+        continue;
+      } finally {
+        p.mk.fill(0);
+      }
+    }
     if (r.status !== 'disconnect') {
+      if (r.phone) {
+        // 잠금 탭 [저장]으로 시작한 폰 승인 등록: 등록 화면에서 결과를 받아 결과 줄에 더한다([나중에]는 요청 취소)
+        const req = r.phone;
+        delete r.phone;
+        const p = await phoneScreen(req, 'reg', term, r.message);
+        r.message = [r.message, p.status === 'ok' ? p.message : `${p.message} (나중에 등록: keyring.js phone add)`].filter(Boolean).join('\n');
+      }
       return r;
     }
     const c = await confirmDisconnect(r.tab, term);
@@ -647,26 +868,91 @@ async function foldersScreen(req, store, term) {
 /**
  * 잠금 해제 화면: PIN 칸 하나. 맞으면 상주 프로그램을 시작하고 {status: 'saved', message}, 취소하면 {status: 'cancel'}.
  * 틀리거나 대기 중이면(lockstore 오류 문장에 연속 실패 횟수 · 남은 초) 화면에 보이고 PIN 칸을 비워 다시 받는다.
+ * 폰 승인을 등록했으면 [폰 승인] 버튼이 있고, PIN 을 비우고 Enter 해도 폰 승인으로 넘어간다(대기 화면).
+ * 대기 화면을 닫으면 {status: 'pending', message: 링크와 확인 명령}. 폰 승인이 실패하면 이 화면으로 돌아와 이유를 보인다.
  * PIN 은 이 화면에서만 받는다(인자 · 환경 변수 · 표준 입력으로 받지 않음)
  */
 async function unlockScreen(req, store, term) {
   const L = require('./lockstore');
+  const phone = require('./phone');
+  const base = L.baseOf(store);
+  const hasPhone = phone.registered(base);
+  let info = [{ text: tr('직접 요청하지 않은 잠금 해제 창이면 취소하십시오.'), style: 'dim' }];
+  for (;;) {
+    const pin = new Field({ key: 'pin', label: tr('PIN'), secret: true, digits: true, placeholder: hasPhone ? tr('비우고 Enter 면 폰 승인') : '' });
+    const result = await runForm({
+      title: `agent-keyring  ${tr('키링 잠금 해제')}`,
+      items: [pin],
+      info,
+      help: hasPhone ? tr('Enter 잠금 해제 (PIN 을 비우면 폰 승인)  Esc 취소') : tr('Enter 잠금 해제  Esc 취소'),
+      buttons: [
+        {
+          label: tr('잠금 해제'),
+          action: async (form) => {
+            if (!pin.value) {
+              if (hasPhone) {
+                return { done: { status: 'phone' } };
+              }
+              return { message: [{ text: tr('PIN 을 입력하십시오'), style: 'err' }], error: 'pin', focus: 'pin' };
+            }
+            await showBusy(form);
+            try {
+              return { done: { status: 'saved', message: L.unlock(store, pin.value) } };
+            } catch (e) {
+              pin.value = '';
+              return { message: [{ text: tr(e.message), style: 'err' }], error: 'pin', focus: 'pin' };
+            }
+          },
+        },
+        { key: 'phone', label: tr('폰 승인'), show: () => hasPhone, action: () => ({ done: { status: 'phone' } }) },
+        { label: tr('취소'), action: () => ({ done: { status: 'cancel' } }) },
+      ],
+    }, term);
+    if (!result || result.status !== 'phone') {
+      return result || { status: 'cancel' };
+    }
+    let r;
+    try {
+      r = phone.startUnlock(base);
+    } catch (e) {
+      info = [{ text: tr(e.message), style: 'err' }];
+      continue;
+    }
+    const p = await phoneScreen(r, 'unlock', term);
+    if (p.status === 'ok') {
+      return { status: 'saved', message: p.message };
+    }
+    if (p.status === 'closed') {
+      return { status: 'pending', message: pendingLines(r).join('\n') };
+    }
+    info = [{ text: tr(p.message), style: 'err' }];
+  }
+}
+
+/**
+ * 폰 승인 등록 화면(keyring.js phone add): PIN 화면 -> PIN 으로 연 마스터 키로 등록 요청 시작 -> 등록 화면(QR · 링크)
+ * @param {{page?: string}} req 승인 페이지 주소(없으면 기본)
+ * @return {Promise<{status: 'saved'|'later'|'fail'|'cancel', message?: string}>}
+ */
+async function phoneAddScreen(req, store, term) {
+  const L = require('./lockstore');
   const pin = new Field({ key: 'pin', label: tr('PIN'), secret: true, digits: true });
   const result = await runForm({
-    title: `agent-keyring  ${tr('키링 잠금 해제')}`,
+    title: `agent-keyring  ${tr('폰 승인 등록')}`,
     items: [pin],
-    info: [{ text: tr('직접 요청하지 않은 잠금 해제 창이면 취소하십시오.'), style: 'dim' }],
-    help: tr('Enter 잠금 해제  Esc 취소'),
+    info: [{ text: tr('PIN 으로 확인한 뒤 등록 QR 을 보입니다.'), style: 'dim' }],
+    help: tr('Enter 다음  Esc 취소'),
     buttons: [
       {
-        label: tr('잠금 해제'),
+        label: tr('다음'),
         action: async (form) => {
           if (!pin.value) {
             return { message: [{ text: tr('PIN 을 입력하십시오'), style: 'err' }], error: 'pin', focus: 'pin' };
           }
           await showBusy(form);
           try {
-            return { done: { status: 'saved', message: L.unlock(store, pin.value) } };
+            const r = L.withPin(store, pin.value, (mk, hw, cfg) => require('./phone').startRegister(L.baseOf(store), cfg, mk, hw, { page: req && req.page }));
+            return { done: { status: 'started', req: r } };
           } catch (e) {
             pin.value = '';
             return { message: [{ text: tr(e.message), style: 'err' }], error: 'pin', focus: 'pin' };
@@ -676,7 +962,11 @@ async function unlockScreen(req, store, term) {
       { label: tr('취소'), action: () => ({ done: { status: 'cancel' } }) },
     ],
   }, term);
-  return result || { status: 'cancel' };
+  if (!result || result.status !== 'started') {
+    return result || { status: 'cancel' };
+  }
+  const p = await phoneScreen(result.req, 'reg', term);
+  return { status: p.status === 'ok' ? 'saved' : p.status === 'later' ? 'later' : 'fail', message: p.message };
 }
 
 /** ~ 로 시작하는 폴더 경로를 홈 폴더로 */
@@ -685,4 +975,4 @@ function expandHome(p) {
   return s === '~' ? home() : s.startsWith('~/') ? path.join(home(), s.slice(2)) : s;
 }
 
-module.exports = { saveScreen, syncScreen, syncState, saveFolder, saveBitwarden, saveLock, foldersScreen, unlockScreen, expandHome };
+module.exports = { saveScreen, syncScreen, syncState, saveFolder, saveBitwarden, saveLock, foldersScreen, unlockScreen, phoneScreen, phoneAddScreen, expandHome };

@@ -3,7 +3,7 @@
 # 동기화 폴더가 연결돼 있으면 폴더 받기 -> Bitwarden(연결돼 있으면) -> 폴더 쓰기 순서다. 2.x 의 age · git 동기화와 PC 승인은 3.0.0 부터 없다
 # 사용: sync.sh                    동기화. 결과를 화면과 설정 폴더의 last-sync.log 에 남기고 끝에 "== 결과: 종료 코드 N · <UTC 시각> ==" 줄을 붙인다
 #       sync.sh --notice           목록(kc.js list)이 부른다. 마지막 동기화가 실패했으면 [agent-keyring 알림] 줄을 낸다. 동기화는 시작하지 않는다
-#       sync.sh --after-unlock     잠금 해제 직후 ksagent 가 분리 실행한다. 남은 평문 항목을 봉인하고(bw.js lock-reseal), Bitwarden 이나 동기화 폴더가 연결돼 있으면
+#       sync.sh --after-unlock     잠금 해제 직후 keyring 이 분리 실행한다. 남은 평문 항목을 봉인하고(bw.js lock-reseal), Bitwarden 이나 동기화 폴더가 연결돼 있으면
 #                                  주기와 관계없이 받기(동기화)를 한 번 한다. 출력은 설정 폴더의 pull.out 에만 남기고, Touch ID 창은 띄우지 않는다(KS_NO_PROMPT=1)
 #       sync.sh --pull list|miss   자동 동기화. 목록(list) · 찾는 항목이 없을 때(miss) 부른다. Bitwarden 이나 동기화 폴더가 연결돼 있고 자동 동기화를 끄지 않았을 때,
 #                                  동기화 폴더에 다른 기기 파일이 새로 들어왔으면(bw.js folder-status --fresh) 바로, Bitwarden 이 연결돼 있으면 마지막 동기화(또는 시작)가

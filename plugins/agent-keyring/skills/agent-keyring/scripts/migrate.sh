@@ -52,7 +52,7 @@ for row in $rows; do
   memo=$(attr "$user" "$old" icmt)
   ks_pw_read "$old" "$user"
   rc=$?
-  # 잠김 문구는 ksagent 가 표준 오류로 냈다. 남은 항목도 열 수 없으므로 멈춘다
+  # 잠김 문구는 keyring 이 표준 오류로 냈다. 남은 항목도 열 수 없으므로 멈춘다
   (( rc == 6 )) && { locked=1; break; }
   (( rc == 0 )) || { print "건너뜀: $old (암호를 읽지 못함)"; failed=1; continue; }
   pw=$REPLY
