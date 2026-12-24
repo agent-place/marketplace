@@ -269,6 +269,21 @@ final class AgentServer: NSObject {
         return d
     }
 
+    /// 다음 잠금까지 남은 초와, 그 잠금이 유휴 잠금인지(최대 시간보다 먼저 오는지). 잠겨 있으면 nil. q 에서 부른다
+    func nextLock() -> (left: Int, idle: Bool)? {
+        if locked { return nil }
+        let maxAt = unlockedAt + limit()
+        let idleAt = idleSec > 0 ? lastUsed + idleSec : Int.max
+        return (min(maxAt, idleAt) - Agent.now(), idleAt < maxAt)
+    }
+
+    /// 메뉴 [계속 쓰기]: 마지막 사용 시각을 지금으로 바꿔 유휴 시간을 다시 센다(최대 시간은 그대로). q 에서 부른다
+    func keepAlive() {
+        if locked || closing { return }
+        lastUsed = Agent.now()
+        schedule()
+    }
+
     /// 만료됐으면 원인과 종료 여부(max 가 먼저), 아니면 nil.
     /// 최대 시간 만료는 잠겨 있어도 종료다. 유휴 만료는 풀려 있을 때만 보며, 최대 시간이 있으면 잠금, 없으면(또는 exitOnLock) 종료다
     func expiry() -> (reason: String, exit: Bool)? {
@@ -494,10 +509,18 @@ final class AgentServer: NSObject {
             close(fd)
             return
         }
+        // 시험 빌드 전용: 메뉴 [계속 쓰기] 누르기
+        if let r = req as? [String: Any], r["op"] as? String == "test-keep" {
+            DispatchQueue.main.sync { self.menuBar?.keepUsing() }
+            _ = IO.writeAll(fd, Data("{\"ok\":true}\n".utf8))
+            close(fd)
+            return
+        }
         if let r = req as? [String: Any], r["op"] as? String == "test-menu" {
             let titles: [String] = DispatchQueue.main.sync { self.menuBar?.update(); return self.menuBar?.titles() ?? [] }
             let icon: String = DispatchQueue.main.sync { self.menuBar?.iconName ?? "" }
-            var d = IO.json(["ok": true, "titles": titles, "icon": icon]); d.append(10)
+            let warn: String = DispatchQueue.main.sync { self.menuBar?.warnMode ?? "" }
+            var d = IO.json(["ok": true, "titles": titles, "icon": icon, "warn": warn]); d.append(10)
             _ = IO.writeAll(fd, d)
             close(fd)
             return

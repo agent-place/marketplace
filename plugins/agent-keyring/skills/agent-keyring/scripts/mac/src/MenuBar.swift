@@ -3,7 +3,9 @@ import AppKit
 
 // 메뉴 막대 아이콘과 메뉴(serve 프로세스, 메인 스레드).
 //  - 아이콘: 풀림 key.2.on.ring.fill, 잠김 key.2.on.ring(기호가 없으면 key.fill · key)
-//  - 풀림 첫 줄: 잠금 해제됨 · <남은 시간> 뒤 잠김 (남은 시간 = min(유휴 만료, 최대 만료))
+//  - 풀림 첫 줄: 잠금 해제됨 · <남은 시간> 뒤 잠김 (남은 시간 = min(유휴 만료, 최대 만료). 1분 미만은 초)
+//  - 잠금 경고: 다음 잠금까지 60초 이하면 아이콘이 0.5초 간격으로 깜빡인다(동작 줄이기면 주황 아이콘 고정).
+//    곧 올 잠금이 유휴 잠금이면 계속 쓰기(유휴 시간을 다시 셈)를 보인다. 최대 시간은 미루지 않는다
 //  - 잠김: 잠김 · <원인> <HH:mm>, 잠금 해제…(Touch ID), 최근 요청(지우지 않음), 설정…
 //  - 모든 상태: 키링 끝내기(상주 프로그램 종료)
 //  - 최근 요청 5개: <이름> · <프로그램> · <HH:mm> (최신 먼저)
@@ -19,6 +21,13 @@ final class MenuBar: NSObject, NSMenuDelegate {
     static let iconLocked = "key.2.on.ring"
     /// 지금 쓰는 기호 이름(시험용 확인)
     var iconName = ""
+    /// 잠금 경고 시작(다음 잠금까지 남은 초)
+    static let warnSec = 60
+    /// 잠금 경고 표시: ""(없음) · "blink"(깜빡임) · "steady"(동작 줄이기, 주황 아이콘). 시험용 확인
+    var warnMode = ""
+    /// 경고 전에는 경고 시작 시각에 한 번, 경고 중에는 0.5초마다
+    var warnTimer: Timer?
+    var dim = false
 
     init(server: AgentServer) {
         self.server = server
@@ -38,6 +47,7 @@ final class MenuBar: NSObject, NSMenuDelegate {
     /// 남은 시간 표기. 한국어 `N일 N시간` · `N시간 N분` · `N분`, 영문 `Nd Nh` · `Nh Nm` · `Nm`
     static func remaining(_ sec: Int, korean: Bool) -> String {
         let s = max(0, sec)
+        if s < 60 { return korean ? "\(s)초" : "\(s)s" }
         let d = s / 86400, h = s % 86400 / 3600
         if d > 0 { return korean ? "\(d)일 \(h)시간" : "\(d)d \(h)h" }
         let m = s % 3600 / 60
@@ -84,11 +94,60 @@ final class MenuBar: NSObject, NSMenuDelegate {
 
     // MARK: 메뉴
 
-    /// 상태 스냅샷(q). 잠김 여부, 남은 초, 최근 요청(최신 먼저)
-    func snapshot() -> (Bool, Int, [[String: Any]]) {
+    /// 상태 스냅샷(q). 잠김 여부, 남은 초, 다음 잠금이 유휴 잠금인지, 최근 요청(최신 먼저)
+    func snapshot() -> (Bool, Int, Bool, [[String: Any]]) {
         server.q.sync {
-            (server.locked, server.deadline() - Agent.now(), Array(server.recent.suffix(MenuBar.recentShown).reversed()))
+            (server.locked, server.deadline() - Agent.now(), server.nextLock()?.idle ?? false,
+             Array(server.recent.suffix(MenuBar.recentShown).reversed()))
         }
+    }
+
+    /// 시스템 설정 손쉬운 사용의 동작 줄이기
+    static func reduceMotion() -> Bool {
+        #if KS_TEST
+        // 시험 빌드 전용: 동작 줄이기를 흉내 낸다
+        if FileManager.default.fileExists(atPath: Wrap.confDir() + "/test-reduce-motion") { return true }
+        #endif
+        return NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+    }
+
+    /// 잠금 경고를 켜거나 끈다. 경고 전이면 경고 시작 시각에 다시 갱신하도록 맞춘다
+    func applyWarn(locked: Bool, left: Int) {
+        warnTimer?.invalidate()
+        warnTimer = nil
+        dim = false
+        item.button?.alphaValue = 1
+        guard !locked, left <= MenuBar.warnSec else {
+            warnMode = ""
+            item.button?.contentTintColor = nil
+            if !locked {
+                let t = Timer(timeInterval: TimeInterval(left - MenuBar.warnSec), repeats: false) { [weak self] _ in self?.update() }
+                RunLoop.main.add(t, forMode: .common)
+                warnTimer = t
+            }
+            return
+        }
+        if MenuBar.reduceMotion() {
+            warnMode = "steady"
+            item.button?.contentTintColor = .systemOrange
+        } else {
+            warnMode = "blink"
+            item.button?.contentTintColor = nil
+        }
+        let t = Timer(timeInterval: 0.5, repeats: true) { [weak self] _ in self?.warnTick() }
+        RunLoop.main.add(t, forMode: .common)
+        warnTimer = t
+    }
+
+    /// 경고 중 0.5초마다: 경고가 끝났으면(잠김 · 사용으로 밀림) 전체 갱신, 아니면 깜빡이고 열린 메뉴의 첫 줄(남은 초)을 바꾼다
+    func warnTick() {
+        let (locked, left): (Bool, Int) = server.q.sync { (server.locked, server.deadline() - Agent.now()) }
+        if locked || left > MenuBar.warnSec { update(); return }
+        if warnMode == "blink" {
+            dim.toggle()
+            item.button?.alphaValue = dim ? 0.25 : 1
+        }
+        menu.items.first?.title = MenuBar.headline(remaining: left)
     }
 
     func setIcon(locked: Bool) {
@@ -112,11 +171,13 @@ final class MenuBar: NSObject, NSMenuDelegate {
 
     /// 아이콘과 메뉴 갱신(메인 스레드)
     func update() {
-        let (locked, left, recent) = snapshot()
+        let (locked, left, idleNext, recent) = snapshot()
         setIcon(locked: locked)
+        applyWarn(locked: locked, left: left)
         menu.removeAllItems()
         add(locked ? MenuBar.lockedHeadline(Agent.lastExit()) : MenuBar.headline(remaining: left), nil)
         if locked { add(L("잠금 해제…", "Unlock…"), #selector(unlockNow)) }
+        if warnMode != "" && idleNext { add(L("계속 쓰기", "Keep Using"), #selector(keepUsing)) }
         if !recent.isEmpty {
             menu.addItem(.separator())
             for e in recent { add(MenuBar.recentLine(e), nil) }
@@ -133,6 +194,13 @@ final class MenuBar: NSObject, NSMenuDelegate {
     func menuNeedsUpdate(_ menu: NSMenu) { update() }
 
     // MARK: 동작
+
+    /// 계속 쓰기: 유휴 시간을 다시 센다. 경고가 풀리면 아이콘 · 메뉴를 다시 그린다
+    @objc func keepUsing() {
+        let s = server
+        s.q.sync { s.keepAlive() }
+        update()
+    }
 
     @objc func lockNow() {
         let s = server
