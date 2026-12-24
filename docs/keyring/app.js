@@ -112,6 +112,8 @@
   }
 
   function init() {
+    // 화면 문구의 언어를 알린다(브라우저가 번역을 권하지 않게)
+    document.documentElement.lang = KO ? 'ko' : 'en';
     document.title = 'agent-keyring';
     $('title').textContent = T('에이전트 키링 승인', 'Agent keyring approval');
     $('go').textContent = T('지문으로 승인', 'Approve with fingerprint');
