@@ -116,9 +116,11 @@ Registration (once, at the Mac)
 
 Unlocking (while away)
 1. When the user asks to "unlock with the phone", the AI runs `lock.sh unlock --phone`
-2. The AI passes the printed link to the conversation. The link is valid for 5 minutes
+2. The AI passes the printed link to the conversation. The link is valid for 5 minutes. If the tool can run commands in the background, start `lock.sh phone wait` in the background. Then end the response
 3. The user opens the link on the phone, presses [Approve with fingerprint] and authenticates with the fingerprint
-4. The AI runs `lock.sh phone wait` (timeout 330000 or more). 0 means unlocked, 6 means denied or timed out
+4. When the background wait reports completion, or when the user says they approved, the AI runs `lock.sh phone wait` (timeout 330000 or more). 0 means unlocked, 6 means denied or timed out
+
+- Why `phone wait` is not run in the foreground in the response that passes the link: a user reading the conversation remotely or on the phone receives the message only when the response ends. Waiting in the same response lets the 5 minutes pass while the link is unseen
 
 - Why the link is printed first and the command exits: the AI's command tool shows output only after the command ends. A detached waiting process receives the response and leaves the result in `phone.json` in the settings folder. A new request ends the old waiting process
 - The AI runs `unlock --phone` only when the user asks (same rule as `unlock`). If the user receives an approval link they did not ask for, tell them not to open it

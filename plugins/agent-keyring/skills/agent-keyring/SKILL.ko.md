@@ -222,14 +222,14 @@ node $D/linux/keyring.js list --site https://api.github.com/user --query "깃허
    macOS 에서 종료 코드 6 이면 키링이 Touch ID 로 잠겨 있고 잠금 해제를 받지 못한 것이다(표준 오류 `키링이 잠겨 있습니다. Touch ID 로 잠금 해제를 승인한 뒤 다시 시도하십시오.`, 영문 OS 는 `The keyring is locked. Approve the unlock with Touch ID, then try again.`. 취소 · 60초 무응답 · 창을 띄울 수 없는 SSH 세션).
    사용자에게 한 줄로 알리고 Touch ID 승인을 부탁한 뒤 같은 명령을 한 번 다시 실행한다(창이 다시 뜬다). 취소했거나 다시 6 이면 멈추고 알린다.
    `$D/lock.sh status | lock | unlock` 은 상태 확인 · 지금 잠그기 · 잠금 해제 창이다. 사용자가 요청하지 않았으면 `unlock` 을 실행하지 않고, 요청하지 않은 Touch ID 창이 보이면 승인하지 말고 취소하라고 안내한다.
-   사용자가 Mac 앞에 없어 "폰으로 잠금 해제" 를 요청하면 `$D/lock.sh unlock --phone` 으로 받은 승인 링크를 대화에 그대로 전달하고, 이어서 `$D/lock.sh phone wait`(timeout 330000 이상)로 결과를 기다린다. 0 이면 원래 명령을 다시 실행하고, 6 이면 멈추고 알린다. 폰 승인을 등록했으면 6 의 표준 오류 다음 줄에 `폰 승인으로 열려면: lock.sh unlock --phone` 이 붙는다.
+   사용자가 Mac 앞에 없어 "폰으로 잠금 해제" 를 요청하면 `$D/lock.sh unlock --phone` 으로 받은 승인 링크를 대화에 그대로 전달하고 `$D/lock.sh phone wait`(timeout 330000 이상)로 결과를 기다린다. 링크를 전달한 응답에서는 `phone wait` 를 포그라운드로 실행하지 않는다. 원격 · 폰으로 대화를 보는 사용자에게는 응답이 끝나야 메시지가 전달되므로, 같은 응답에서 기다리면 링크가 보이지 않은 채 승인 시간이 지난다. 백그라운드 실행을 지원하는 도구(Claude Code `run_in_background` 등)면 `phone wait` 를 백그라운드로 실행하고 응답을 끝낸 뒤 완료 알림에서 이어 가고, 지원하지 않으면 응답을 끝내고 사용자가 승인했다고 하면 `phone wait` 를 실행한다. 0 이면 원래 명령을 다시 실행하고, 6 이면 멈추고 알린다. 폰 승인을 등록했으면 6 의 표준 오류 다음 줄에 `폰 승인으로 열려면: lock.sh unlock --phone` 이 붙는다.
    "폰 승인 등록해줘" 면 `$D/lock.sh phone add` 를 실행한다(timeout 600000. Mac 앞에서 Touch ID 승인 뒤 등록 창. SSH 세션이면 종료 코드 1). "폰 승인 지워줘" 면 `$D/lock.sh phone remove`.
    macOS 에서 종료 코드 1 과 `이 Mac 에서 잠금 키를 쓸 수 없습니다` 면 다른 Mac 에서 옮겨 온 잠금 설정이다. 다시 실행하지 않고 그 문구(셋업 창 [키링 초기화])를 그대로 알린다.
    잠금 켜기 · 끄기 · 초기화는 셋업 창에서 사용자가 한다. 자세한 내용은 `references/macos-lock.ko.md`.
    리눅스에서 종료 코드 6 이면 키링이 PIN 으로 잠겨 있다(표준 오류 `키링이 잠겨 있습니다. keyring.js unlock 으로 PIN 을 입력하십시오.`. 동기화는 같은 문구를 담은 `실패:` 줄과 종료 코드 6).
    AI 가 실행한 명령은 터미널이 아니므로 잠금 해제 화면 없이 6 으로 끝난다. `save` · `import apply` 도 저장 창을 열거나 원본을 읽기 전에 6 으로 끝난다.
    사용자에게 한 줄로 알리고 `node $D/linux/keyring.js unlock` 으로 PIN 화면을 띄운다(timeout 300000). 잠금을 해제하면(종료 코드 0) 같은 명령을 한 번 다시 실행한다.
-   폰 승인을 등록한 기기에서 SSH 로 실행했거나 PIN 화면을 띄울 곳이 없으면 `unlock` 이 폰 승인 링크를 출력하고 끝난다(종료 코드 0). 그 링크를 대화에 그대로 전달하고 `node $D/linux/keyring.js phone wait`(timeout 330000 이상)로 결과를 기다린 뒤, 0 이면 같은 명령을 다시 실행하고 6 이면 멈추고 알린다. SSH 너머의 리눅스에서는 처음부터 `unlock --phone` 을 써도 된다. 폰 승인을 등록했으면 6 의 표준 오류에 `폰 승인으로 열려면: keyring.js unlock --phone` 줄이 붙는다.
+   폰 승인을 등록한 기기에서 SSH 로 실행했거나 PIN 화면을 띄울 곳이 없으면 `unlock` 이 폰 승인 링크를 출력하고 끝난다(종료 코드 0). 그 링크를 대화에 그대로 전달하고 `node $D/linux/keyring.js phone wait`(timeout 330000 이상)로 결과를 기다린다(기다리는 방식은 위 macOS 와 같다). 0 이면 같은 명령을 다시 실행하고 6 이면 멈추고 알린다. SSH 너머의 리눅스에서는 처음부터 `unlock --phone` 을 써도 된다. 폰 승인을 등록했으면 6 의 표준 오류에 `폰 승인으로 열려면: keyring.js unlock --phone` 줄이 붙는다.
    "폰 승인 등록해줘" 면 `node $D/linux/keyring.js phone add` 로 PIN 화면 뒤 등록 화면을 띄운다(timeout 600000. 셋업처럼 터미널 창에 띄우고, 띄울 곳이 없거나 터미널 없는 SSH 명령이면 종료 코드 1 이므로 사용자가 기기 터미널이나 `ssh -t` 로 직접 실행하도록 안내). 종료 코드 3 은 이미 등록된 것이다. 문구를 그대로 알리고, 사용자가 다시 등록하겠다고 하면 `phone add --replace` 로 실행한다. "폰 승인 지워줘" 면 `phone remove`.
    취소했거나 다시 6 이면 멈추고 알린다. 사용자가 요청하지 않은 잠금 해제 화면이 보이면 취소하라고 안내한다
    사용자가 PIN 을 잊었다고 하면 셋업 화면(`keyring.js setup`)을 띄우고, 폰 승인을 등록했으면 잠금 탭에서 현재 PIN 을 비우고 새 PIN 을 넣어 저장하는 방법(폰 승인으로 확인, 항목 유지)을, 아니면 [PIN 분실]을 안내한다(`references/linux.ko.md` "잠금(PIN)"). AI 가 초기화하지 않는다
