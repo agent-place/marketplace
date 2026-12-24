@@ -4,6 +4,7 @@ import AppKit
 // 메뉴 막대 아이콘과 메뉴(serve 프로세스, 메인 스레드).
 //  - 아이콘: 풀림 key.2.on.ring.fill, 잠김 key.2.on.ring(기호가 없으면 key.fill · key)
 //  - 풀림 첫 줄: 잠금 해제됨 · <남은 시간> 뒤 잠김 (남은 시간 = min(유휴 만료, 최대 만료). 1분 미만은 초)
+//  - 아이콘에 마우스를 올리면 도움말 풍선에 남은 시간을 초 단위까지 보인다(올려 둔 동안 1초마다 갱신)
 //  - 잠금 경고: 다음 잠금까지 60초 이하면 아이콘이 0.5초 간격으로 깜빡인다(동작 줄이기면 주황 아이콘 고정).
 //    곧 올 잠금이 유휴 잠금이면 계속 쓰기(유휴 시간을 다시 셈)를 보인다. 최대 시간은 미루지 않는다
 //  - 잠김: 잠김 · <원인> <HH:mm>, 잠금 해제…(Touch ID), 최근 요청(지우지 않음), 설정…
@@ -28,6 +29,8 @@ final class MenuBar: NSObject, NSMenuDelegate {
     /// 경고 전에는 경고 시작 시각에 한 번, 경고 중에는 0.5초마다
     var warnTimer: Timer?
     var dim = false
+    /// 마우스를 올려 둔 동안 1초마다 도움말 풍선을 갱신한다
+    var hoverTimer: Timer?
 
     init(server: AgentServer) {
         self.server = server
@@ -37,6 +40,10 @@ final class MenuBar: NSObject, NSMenuDelegate {
         menu.autoenablesItems = false
         item.menu = menu
         update()
+        // 마우스 올림 · 내림을 받는다(도움말 풍선의 초 단위 남은 시간)
+        if let b = item.button {
+            b.addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self, userInfo: nil))
+        }
         // 남은 시간은 1분마다 갱신(메뉴를 열 때도 갱신한다)
         let t = Timer(timeInterval: 60, repeats: true) { [weak self] _ in self?.update() }
         RunLoop.main.add(t, forMode: .common)
@@ -54,6 +61,41 @@ final class MenuBar: NSObject, NSMenuDelegate {
         if h > 0 { return korean ? "\(h)시간 \(m)분" : "\(h)h \(m)m" }
         let n = max(1, (s + 59) / 60)
         return korean ? "\(n)분" : "\(n)m"
+    }
+
+    /// 초 단위까지의 남은 시간. 한국어 `N일 N시간 N분 N초`, 영문 `Nd Nh Nm Ns`(앞의 0 단위는 뺀다)
+    static func remainingExact(_ sec: Int, korean: Bool) -> String {
+        let s = max(0, sec)
+        let d = s / 86400, h = s % 86400 / 3600, m = s % 3600 / 60, x = s % 60
+        var p: [String] = []
+        if d > 0 { p.append(korean ? "\(d)일" : "\(d)d") }
+        if d > 0 || h > 0 { p.append(korean ? "\(h)시간" : "\(h)h") }
+        if d > 0 || h > 0 || m > 0 { p.append(korean ? "\(m)분" : "\(m)m") }
+        p.append(korean ? "\(x)초" : "\(x)s")
+        return p.joined(separator: " ")
+    }
+
+    /// 도움말 풍선 문구: 풀림이면 초 단위 남은 시간, 잠김이면 메뉴 첫 줄과 같다
+    func tipText() -> String {
+        let (locked, left): (Bool, Int) = server.q.sync { (server.locked, server.deadline() - Agent.now()) }
+        if locked { return MenuBar.lockedHeadline(Agent.lastExit()) }
+        let r = MenuBar.remainingExact(left, korean: Wrap.korean())
+        return L("잠금 해제됨 · \(r) 뒤 잠김", "Unlocked · locks in \(r)")
+    }
+
+    func refreshTip() { item.button?.toolTip = tipText() }
+
+    @objc func mouseEntered(_ event: NSEvent) {
+        refreshTip()
+        hoverTimer?.invalidate()
+        let t = Timer(timeInterval: 1, repeats: true) { [weak self] _ in self?.refreshTip() }
+        RunLoop.main.add(t, forMode: .common)
+        hoverTimer = t
+    }
+
+    @objc func mouseExited(_ event: NSEvent) {
+        hoverTimer?.invalidate()
+        hoverTimer = nil
     }
 
     static func headline(remaining sec: Int) -> String {
@@ -173,6 +215,7 @@ final class MenuBar: NSObject, NSMenuDelegate {
     func update() {
         let (locked, left, idleNext, recent) = snapshot()
         setIcon(locked: locked)
+        refreshTip()
         applyWarn(locked: locked, left: left)
         menu.removeAllItems()
         add(locked ? MenuBar.lockedHeadline(Agent.lastExit()) : MenuBar.headline(remaining: left), nil)

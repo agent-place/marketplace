@@ -143,6 +143,7 @@ Removing the registration
   - First line: `잠김 · <reason> <HH:mm>` (Locked; `Locked · <reason> <HH:mm>` on an English OS)
   - `잠금 해제…` (Unlock…): opens the Touch ID window and unlocks
   - Recent requests (not cleared by locking), `설정…`, `키링 끝내기`
+- Hovering the mouse over the icon shows a tooltip with the remaining time down to the second (`잠금 해제됨 · 1시간 23분 45초 뒤 잠김`; `Unlocked · locks in 1h 23m 45s` on an English OS). It refreshes every second while the mouse stays. While locked it matches the first menu line
 - Lock warning
   - When the next lock is 1 minute or less away, the icon blinks every 0.5 seconds. With `Reduce motion` on under Accessibility in System Settings, it shows an orange icon instead of blinking
   - The first line is then in seconds (`잠금 해제됨 · N초 뒤 잠김`; `Unlocked · locks in Ns` on an English OS)

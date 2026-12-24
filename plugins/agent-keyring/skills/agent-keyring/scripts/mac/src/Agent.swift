@@ -520,7 +520,8 @@ final class AgentServer: NSObject {
             let titles: [String] = DispatchQueue.main.sync { self.menuBar?.update(); return self.menuBar?.titles() ?? [] }
             let icon: String = DispatchQueue.main.sync { self.menuBar?.iconName ?? "" }
             let warn: String = DispatchQueue.main.sync { self.menuBar?.warnMode ?? "" }
-            var d = IO.json(["ok": true, "titles": titles, "icon": icon, "warn": warn]); d.append(10)
+            let tip: String = DispatchQueue.main.sync { self.menuBar?.item.button?.toolTip ?? "" }
+            var d = IO.json(["ok": true, "titles": titles, "icon": icon, "warn": warn, "tip": tip]); d.append(10)
             _ = IO.writeAll(fd, d)
             close(fd)
             return
