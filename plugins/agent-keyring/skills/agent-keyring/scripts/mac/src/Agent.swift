@@ -427,9 +427,10 @@ final class AgentServer: NSObject {
          "maxAt": unlockedAt + limit(), "expiresAt": deadline(), "nonce": nonce, "pid": Int(getpid()), "recent": recent]
     }
 
-    func note(_ op: String, _ names: [String], proc: String) {
+    /// 사용 기록. touch 가 false 면(백그라운드 동기화의 bg 요청) 기록만 남기고 마지막 사용 시각은 그대로 둔다(유휴 잠금을 미루지 않음)
+    func note(_ op: String, _ names: [String], proc: String, touch: Bool = true) {
         let at = Agent.now()
-        lastUsed = at
+        if touch { lastUsed = at }
         for n in names {
             recent.append(["op": op, "name": n, "proc": proc, "at": at])
             if recent.count > Agent.recentMax { recent.removeFirst() }
@@ -480,7 +481,7 @@ final class AgentServer: NSObject {
                     }
                 }
             }
-            note(op, names, proc: proc)
+            note(op, names, proc: proc, touch: r["bg"] as? Bool != true)
             var res: [String: Any] = ["ok": true, "values": values]
             if !tampered.isEmpty { res["tampered"] = tampered }
             return (res, false)

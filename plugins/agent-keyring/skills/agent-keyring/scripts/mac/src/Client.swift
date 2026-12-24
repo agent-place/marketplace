@@ -334,7 +334,10 @@ enum Client {
             exit(0)
         }
         do {
-            var d = try send(["op": op, "items": items], prompt: prompt)
+            // KS_BG=1: 잠금 해제 뒤 받기 · 자동 받기 같은 백그라운드 동기화. 상주 프로그램이 마지막 사용 시각을 바꾸지 않는다
+            var req: [String: Any] = ["op": op, "items": items]
+            if ProcessInfo.processInfo.environment["KS_BG"] == "1" { req["bg"] = true }
+            var d = try send(req, prompt: prompt)
             _ = try parse(d)
             d.append(10)
             FileHandle.standardOutput.write(d)

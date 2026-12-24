@@ -16,7 +16,7 @@ Even when locked, the resident program and the menu bar icon stay, and only the 
 
   | Field | Rule |
   |---|---|
-  | 마지막 사용 후 (After last use) | Locks once this time has passed since the last request. If all are empty, the lock does not use idle time |
+  | 마지막 사용 후 (After last use) | Locks once this time has passed since the last request. Background syncs such as the pull right after unlocking and automatic pulls do not count as requests. If all are empty, the lock does not use idle time |
   | 최대 유지 (Maximum) | Ends the keyring once this time has passed since unlocking (see "Lifetime rules" below). If all are empty, there is no maximum time (it exits after the time since last use, with a 30-day cap since unlocking) |
   | Limit | Each group totals 30 days (2,592,000 seconds) or less. When turning the lock on, fill in at least one time field |
 

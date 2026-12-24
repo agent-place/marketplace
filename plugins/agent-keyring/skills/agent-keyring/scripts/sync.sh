@@ -84,7 +84,8 @@ fi
 if [[ ${1:-} == --after-unlock ]]; then
   mkdir -p "$conf_dir"
   out=$conf_dir/pull.out
-  export KS_NO_PROMPT=1
+  # KS_BG=1: 사용자가 직접 한 작업이 아니므로 키링 잠금의 마지막 사용 시각을 바꾸지 않는다(유휴 잠금을 미루지 않음)
+  export KS_NO_PROMPT=1 KS_BG=1
   {
     osascript -l JavaScript "$dir/bw.js" lock-reseal
     rc=$?
@@ -137,7 +138,7 @@ if [[ ${1:-} == --pull ]]; then
   out=$conf_dir/pull.out
   rm -f "$out" "$out.done"
   # 출력은 파일로만 보내 부른 쪽(목록)이 끝나기를 기다리지 않게 한다
-  ( KS_NO_PROMPT=1 zsh "${0:A}" < /dev/null > "$out" 2>&1; print $? > "$out.done" ) < /dev/null > /dev/null 2>&1 &!
+  ( KS_NO_PROMPT=1 KS_BG=1 zsh "${0:A}" < /dev/null > "$out" 2>&1; print $? > "$out.done" ) < /dev/null > /dev/null 2>&1 &!
   wait_s=${KS_PULL_WAIT:-15}
   for (( i = 0; i < wait_s * 5; i++ )); do
     [[ -e $out.done ]] && break
