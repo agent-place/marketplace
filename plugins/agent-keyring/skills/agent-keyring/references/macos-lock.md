@@ -143,6 +143,11 @@ Removing the registration
   - First line: `잠김 · <reason> <HH:mm>` (Locked; `Locked · <reason> <HH:mm>` on an English OS)
   - `잠금 해제…` (Unlock…): opens the Touch ID window and unlocks
   - Recent requests (not cleared by locking), `설정…`, `키링 끝내기`
+- Lock warning
+  - When the next lock is 1 minute or less away, the icon blinks every 0.5 seconds. With `Reduce motion` on under Accessibility in System Settings, it shows an orange icon instead of blinking
+  - The first line is then in seconds (`잠금 해제됨 · N초 뒤 잠김`; `Unlocked · locks in Ns` on an English OS)
+  - If the next lock comes from the time-after-last-use rule, `계속 쓰기` (`Keep Using` in English) appears. Choosing it sets the last-use time to now and stops the warning. The maximum time cannot be postponed, so it does not appear then
+  - Locks that cannot be predicted, such as sleep, screen lock and user switch, get no warning
 - Turning the lock off and keyring reset also end the resident program, so no icon stays. From the command line, `$D/mac/AgentKeyring.app/Contents/MacOS/keyring quit` ends it
 - Recent requests contain no values. Only the name, the requesting program and the time are shown
 

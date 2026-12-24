@@ -260,6 +260,9 @@ Ask the agent "키링 잠금 켜줘" (turn on the keyring lock), or open the set
 - The icon stays after locking. It disappears once the maximum time has passed or after "키링 끝내기" (Quit Keyring). On a macOS without the key-ring symbol, the `key.fill` and `key` symbols are used instead
 - Menu while unlocked: "잠금 해제됨 · N분 뒤 잠김" (unlocked, locks in N minutes), the 5 latest requests (name · program · time), "지금 잠그기" (Lock Now), "설정…" (Settings…), "키링 끝내기" (Quit Keyring)
 - Menu while locked: "잠김 · <reason> <time>" (locked), "잠금 해제…" (Unlock…), recent requests, "설정…", "키링 끝내기". "잠금 해제…" shows the Touch ID window
+- Lock warning: when the next lock is 1 minute or less away, the icon blinks. If "Reduce motion" is on under Accessibility in System Settings, it shows an orange icon instead of blinking. The first menu line then reads "잠금 해제됨 · N초 뒤 잠김" (unlocked, locks in N seconds)
+- During the warning, if the next lock comes from the time-after-last-use rule, the menu shows "계속 쓰기" (Keep Using). Choosing it sets the last-use time to now and stops the warning. A lock from the maximum time cannot be postponed, so "계속 쓰기" is not shown
+- Locks that cannot be predicted, such as sleep, screen lock and user switch, get no warning
 - Recent requests do not show values. Turning the lock off and keyring reset also end the resident program. From the command line, `scripts/mac/AgentKeyring.app/Contents/MacOS/keyring quit` ends it
 
 **Moving to a new Mac**
@@ -758,6 +761,8 @@ Detailed changes for each version and the actions needed when upgrading are reco
 
 | Version | Main changes |
 |---|---|
+| 3.7.0 | macOS menu bar lock warning: the icon blinks from 1 minute before locking (an orange icon with "Reduce motion"), menu "계속 쓰기" (Keep Using) postpones a lock from the time-after-last-use rule, remaining time under 1 minute in seconds |
+| 3.6.0 | Phone approval (optional, macOS and Linux): unlock with a phone fingerprint, registration after [저장] (Save) in the Lock tab, `phone add`, `phone remove`, on Linux a new PIN through phone approval when the PIN is lost, a resident program started from SSH exits when it locks, executable name `keyring`, guidance for cleaning up leftovers of old versions |
 | 3.5.0 | macOS lock improvements. The resident program and the menu bar icon stay after locking (key-ring icon, "잠금 해제…" (Unlock…), "키링 끝내기" (Quit Keyring)), lifetime rules (with and without a maximum time), the resident program became the app bundle "키링" (`scripts/mac/AgentKeyring.app`), `ksagent quit`, a locked resident program unlocks itself with Touch ID, an empty maximum means no maximum time. Automatic reclaim of a stale `sync.lock` whose holder process no longer exists (macOS, Linux) |
 | 3.4.0 | Added the macOS Touch ID lock (optional, off by default). Passwords are encrypted (`ks1:`) with a master key wrapped by a Secure Enclave key and unlocked with Touch ID. Lock tab in the setup window (time rules: after last use, maximum), `scripts/lock.sh status`, `lock`, `unlock`, immediate lock on sleep, screen lock and user switch, menu bar, exit code 6 while locked, one pull after unlocking, [Reset lock]. Not available on Macs without Secure Enclave |
 | 3.3.0 | Added the Linux PIN lock (optional, off by default): Lock tab in the setup window, `keyring.js unlock`, `lock`, `status`, exit code 6 while locked (sync included), PIN screen and rerun for commands run directly in a terminal, one pull after unlocking, [Forgot PIN] reset on the Lock tab, last lock reason in `status`. On Termux, Android Keystore is used when Termux:API is installed. Skill docs (SKILL.md, references) rewritten in English with the Korean sources (`*.ko.md`) kept alongside; the agent replies in the language asked for in the conversation or the language of the OS locale |
