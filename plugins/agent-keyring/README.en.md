@@ -103,8 +103,10 @@ Ask the agent "Turn on the keyring lock", or run `keyring.js setup` to open the 
 
 - Lock not in use: enter PIN and Confirm PIN
 - Lock in use: Current PIN is required. Fill in New PIN and Confirm new PIN only when changing the PIN
-- [Turn off]: stores every value unencrypted again and stops using the lock. It works only while the keyring is unlocked
+- [Turn off]: stores every value unencrypted again and stops using the lock. The phone approval registration is removed too. It works only while the keyring is unlocked
 - [Forgot PIN]: resets the lock without the PIN when you have forgotten it. Shown while the lock is in use (see "Lost PIN" below)
+- Phone approval: the Lock tab shows only a one-line registration status. Saving with phone approval not registered is followed by the registration screen (link and QR code). Open it on the phone and approve with the fingerprint to register. If you choose [Later] (Esc), it moves on without registering, and you register later with `keyring.js phone add`
+- Once phone approval is registered, the phone fingerprint unlocks the keyring where the PIN cannot be entered (agent commands over SSH, servers without a screen). If you forget the PIN, you can also set a new PIN without resetting (see "Lost PIN" below). From the second device on, registration uses the same passkey
 - The Lock tab shows "If you lose the PIN, items that were never synced cannot be recovered."
 
 Times are entered in days, hours and minutes fields.
@@ -128,10 +130,13 @@ Times are entered in days, hours and minutes fields.
 | Command | Action |
 |---|---|
 | `keyring.js unlock` | Shows the PIN screen. The PIN is accepted only on this screen, never from command arguments or environment variables |
+| `keyring.js unlock --phone` | Shows a phone fingerprint approval link and exits at once. Check the result with `keyring.js phone wait`. Where the PIN screen cannot be shown, `keyring.js unlock` switches to this as well (when phone approval is registered) |
+| `keyring.js phone add` | Shows the phone approval registration screen after checking the PIN. If already registered, it ends with exit code 3; with `--replace`, it removes the old registration and registers again |
+| `keyring.js phone remove` | Removes the phone approval registration |
 | `keyring.js lock` | Locks immediately |
 | `keyring.js status` | Shows the lock state, when it will lock, recent requests, and whether Android Keystore is used. While locked, it shows why and when the keyring last locked (e.g. "마지막 잠김: 미사용 시간 초과 (2026-12-22 09:30)" (last locked: inactivity timeout)) |
 
-- While locked, commands that need a value print "키링이 잠겨 있습니다. keyring.js unlock 으로 PIN 을 입력하십시오." (the keyring is locked; enter the PIN with keyring.js unlock) and exit with code 6. The agent tells you, shows the PIN screen, and runs the same command once more after the keyring is unlocked
+- While locked, commands that need a value print "키링이 잠겨 있습니다. keyring.js unlock 으로 PIN 을 입력하십시오." (the keyring is locked; enter the PIN with keyring.js unlock) and exit with code 6. If phone approval is registered, "폰 승인으로 열려면: keyring.js unlock --phone" (to unlock with phone approval: keyring.js unlock --phone) is shown too. The agent tells you, shows the PIN screen, and runs the same command once more after the keyring is unlocked
 - Saving (`save`) exits with code 6 before the save window opens, and importing from plaintext files (`import apply`) before it reads the source files
 - A command you run yourself in a terminal shows the PIN screen when it meets the lock, and runs once more after the keyring is unlocked. Cancelling the screen exits with code 6. Runs without a terminal, such as the agent or cron, never show the screen
 - Sync while locked prints a "실패:" (failed) line containing the same message and exits with code 6 (with Bitwarden, a sync folder, or both connected)
@@ -168,13 +173,16 @@ Times are entered in days, hours and minutes fields.
 
 If you forget the PIN, reset it with [Forgot PIN] on the Lock tab of the setup window, then get the items back through sync. The reset runs only from the setup window. No command is provided, so the agent cannot run it.
 
+If phone approval is registered, you can set a new PIN without resetting. On the Lock tab, leave Current PIN empty, enter New PIN and Confirm new PIN, and choose [Save]: the phone approval screen opens. Approving with the fingerprint on the phone changes the PIN to the new one and the items stay as they are.
+
 - It runs only after you choose [Reset] on the confirmation screen. The button selected first is [Cancel]
 - It works without the PIN or Android Keystore. It also runs while locked or after the Keystore key is lost
 - If a sync is in progress, the reset does not run and shows "A sync is in progress" with the path of the sync lock folder (`sync.lock`). Nothing is deleted. A lock left by a sync that was killed is reclaimed automatically when its holder process no longer exists (judged by the process number in `sync.lock/owner`; with no number, when the folder is older than 10 seconds). A lock held by a live process is left as is
 - Steps
   1. Disconnects Bitwarden and the sync folder (internal items, sync baseline, original modification time record, settings). This device's file in the folder is not deleted
-  2. Deletes the encrypted items, the Bitwarden and folder sync internal items (`KS_BW_*`, `KS_FOLDER_KEY`), the lock settings (`KS_LOCK`) and the PIN failure record. Unencrypted items remain. However, an item whose real password starts with `ks1:` cannot be told apart from an encrypted value, so it is deleted too
+  2. Deletes the encrypted items, the Bitwarden and folder sync internal items (`KS_BW_*`, `KS_FOLDER_KEY`), the lock settings (`KS_LOCK`, including the phone approval registration) and the PIN failure record. Unencrypted items remain. However, an item whose real password starts with `ks1:` cannot be told apart from an encrypted value, so it is deleted too
   3. Stops the resident process
+- Before disconnecting, the non-secret connection settings (Bitwarden server URL, client_id, device ID, vault folders to sync, sync folder path) are kept in the settings file (`reconnect` in `config.json`). When reconnecting, those setup window fields are already filled, so only the client_secret, master password and sync password need to be entered again. Reconnecting with the same server and client_id also restores the device ID and the vault folder choice. Each kept setting is removed once that side is reconnected
 - When you reconnect Bitwarden or the sync folder in the setup window afterwards, the first sync brings the items back. Because the baseline was removed, the items deleted on this device are not deleted on other devices
 - Reconnecting the sync folder also brings back the items in this device's previous file in the folder. The same holds when you reconnect under a different device name. If the previous file is damaged, a warning is shown and the sync goes on. It is copied to `folder/reset-prev-<time>.keyring` in the config folder before being overwritten. If it was made with a different sync password, enter that password on the Folder tab of the setup window and choose [Save] without [Disconnect], or move the file out of the folder, then sync again
 - Do not use [Disconnect] on the Folder tab until the first sync after reconnecting has finished. Disconnecting and then reconnecting deletes the items left in the previous file on other devices as well
@@ -184,11 +192,11 @@ If you forget the PIN, reset it with [Forgot PIN] on the Lock tab of the setup w
 
 On macOS, saved passwords can be locked with Touch ID. It is off by default, and while the lock is not set up, the output and behavior of every command are the same as in 3.3.0.
 
-When the lock is set up, the password of each item is encrypted (`ks1:`, AES-256-GCM) with a per-device master key and stored in the keychain. The master key is wrapped with a Secure Enclave key of this Mac. Once Touch ID approves, the resident program (`ksagent`) keeps it in memory only.
+When the lock is set up, the password of each item is encrypted (`ks1:`, AES-256-GCM) with a per-device master key and stored in the keychain. The master key is wrapped with a Secure Enclave key of this Mac. Once Touch ID approves, the resident program (`keyring`) keeps it in memory only.
 
 User names, websites and memos are not encrypted. The list can therefore be viewed while locked.
 
-The resident program is the app bundle `scripts/mac/AgentKeyring.app` (executable `Contents/MacOS/ksagent`). Activity Monitor and the Touch ID window show its display name "키링" ("Agent Keyring" on an English OS). Even when locked, the resident program and the menu bar icon stay, and only the master key is cleared from memory.
+The resident program is the app bundle `scripts/mac/AgentKeyring.app` (executable `Contents/MacOS/keyring`). Activity Monitor and the Touch ID window show its display name "키링" ("Agent Keyring" on an English OS). Even when locked, the resident program and the menu bar icon stay, and only the master key is cleared from memory.
 
 **Setup**
 
@@ -203,9 +211,10 @@ Ask the agent "키링 잠금 켜줘" (turn on the keyring lock), or open the set
 - Recommended example: 15 minutes after last use, 4 hours maximum
 - Saving with the maximum empty shows "최대 사용 안 함" (maximum not used) in the result message
 - [Save]: when the lock is not in use, turns it on and encrypts every plaintext item in the keychain. When it is in use, changes only the times. Turning the lock on and changing settings need Touch ID approval
+- When phone approval is not registered, saving is followed by the phone approval registration window (link and QR code). Touch ID is not asked for again. If you choose [Later], it moves on without registering, and you register later with `lock.sh phone add`. The Lock tab shows a one-line registration status
 - When turning the lock on, it first checks once with Touch ID that unlocking works, before encrypting anything. If not approved, nothing changes
-- [Turn off]: turns every value back into plaintext and stops using the lock. A confirmation screen comes first
-- [Reset lock]: resets when Touch ID cannot unlock (see "Lock reset" below)
+- [Turn off lock (keep data)]: turns every value back into plaintext and stops using the lock. Items and sync connections are kept, and the phone approval registration is removed. A confirmation screen comes first
+- [Reset keyring]: when Touch ID cannot unlock, deletes the encrypted items and sync connection info and resets (see "Keyring reset" below)
 - "Settings…" in the menu bar also opens the Lock tab
 
 **Usage**
@@ -222,6 +231,9 @@ Ask the agent "키링 잠금 켜줘" (turn on the keyring lock), or open the set
 | `scripts/lock.sh status` | Shows the lock state, when it will lock, and recent requests. While locked, it shows why and when the keyring last locked |
 | `scripts/lock.sh lock` | Locks immediately |
 | `scripts/lock.sh unlock` | Shows the Touch ID window and unlocks |
+| `scripts/lock.sh unlock --phone` | Shows a phone fingerprint approval link and exits at once. Check the result with `lock.sh phone wait` |
+| `scripts/lock.sh phone add` | Shows the phone approval registration window (link and QR code) after checking with Touch ID. If already registered, it asks whether to register again. It can be run only in front of the Mac screen |
+| `scripts/lock.sh phone remove` · `phone wait` | Removes the phone approval registration · waits for the result |
 
 **Lifetime rules**
 
@@ -236,9 +248,11 @@ Ask the agent "키링 잠금 켜줘" (turn on the keyring lock), or open the set
 **Exit code 6**
 
 - When the unlock is not granted (Touch ID cancelled, no response for 60 seconds, an SSH session that cannot show the window, a background run), the command prints "키링이 잠겨 있습니다. Touch ID 로 잠금 해제를 승인한 뒤 다시 시도하십시오." (the keyring is locked; approve the unlock with Touch ID, then try again) and exits with code 6. On an English OS it prints "The keyring is locked. Approve the unlock with Touch ID, then try again."
+- If phone approval is registered, "폰 승인으로 열려면: lock.sh unlock --phone" (to unlock with phone approval: lock.sh unlock --phone) is shown on the next line too
 - The agent tells you, asks you to approve Touch ID, and runs the same command once more after approval
 - If a Touch ID window you did not ask for appears, cancel it instead of approving. Other programs can show a window that looks the same
 - A session without a screen (SSH) gets no window on the Mac's screen even when a locked resident program exists, and exits with code 6
+- A resident program started from an SSH session (for example after a phone approval unlock) exits when it locks instead of staying locked. Later requests at the Mac show the Touch ID window. `status` shows locked and the reason
 
 **Menu bar**
 
@@ -246,26 +260,27 @@ Ask the agent "키링 잠금 켜줘" (turn on the keyring lock), or open the set
 - The icon stays after locking. It disappears once the maximum time has passed or after "키링 끝내기" (Quit Keyring). On a macOS without the key-ring symbol, the `key.fill` and `key` symbols are used instead
 - Menu while unlocked: "잠금 해제됨 · N분 뒤 잠김" (unlocked, locks in N minutes), the 5 latest requests (name · program · time), "지금 잠그기" (Lock Now), "설정…" (Settings…), "키링 끝내기" (Quit Keyring)
 - Menu while locked: "잠김 · <reason> <time>" (locked), "잠금 해제…" (Unlock…), recent requests, "설정…", "키링 끝내기". "잠금 해제…" shows the Touch ID window
-- Recent requests do not show values. Turning the lock off and lock reset also end the resident program. From the command line, `scripts/mac/AgentKeyring.app/Contents/MacOS/ksagent quit` ends it
+- Recent requests do not show values. Turning the lock off and keyring reset also end the resident program. From the command line, `scripts/mac/AgentKeyring.app/Contents/MacOS/keyring quit` ends it
 
 **Moving to a new Mac**
 
 - The lock key cannot be taken out of the Secure Enclave, so it cannot move to another Mac. On a Mac where only the lock settings came along through a keychain restore or transfer, the Lock tab shows "이 Mac 에서 잠금 키를 쓸 수 없습니다" (the lock key cannot be used on this Mac) and encrypted items cannot be opened
-- On that Mac, a command that reads a value shows, without a Touch ID window, "The lock key cannot be used on this Mac (settings moved from another Mac). Set it up again with [Reset lock] on the Lock tab of the setup window." (in Korean on a Korean OS) and exits with code 1
-- Before moving, sync the items with Bitwarden or a sync folder. On the new Mac, run [Reset lock], connect sync again to receive the items, and turn the lock on again
+- On that Mac, a command that reads a value shows, without a Touch ID window, "The lock key cannot be used on this Mac (settings moved from another Mac). Set it up again with [Reset keyring] on the Lock tab of the setup window." (in Korean on a Korean OS) and exits with code 1
+- Before moving, sync the items with Bitwarden or a sync folder. On the new Mac, run [Reset keyring], connect sync again to receive the items, and turn the lock on again
 - You can also turn the lock off on the old Mac (items return to plaintext) and then move
 
-**Lock reset**
+**Keyring reset**
 
-Reset can only be run from [Reset lock] on the setup window's Lock tab. No command is provided, so that the agent cannot run it.
+Reset can only be run from [Reset keyring] on the setup window's Lock tab. No command is provided, so that the agent cannot run it.
 
 - It runs only after you choose [Reset] on the confirmation screen. It works without Touch ID and can run while locked
 - If a sync is in progress, it does not reset and shows "동기화가 진행 중입니다" (a sync is in progress) with the path of `sync.lock`. If no sync is running, delete the shown folder and run again
 - If any item could not be read, it does not reset. Check keychain access and run again
 - Order of execution
   1. Disconnects the Bitwarden and sync folder connections. This Mac's file in the folder is not deleted
-  2. Deletes the encrypted items, the internal items of Bitwarden and folder sync (`KS_BW_*`, `KS_FOLDER_KEY`) and the lock settings (`KS_LOCK`). Items that are not encrypted stay
+  2. Deletes the encrypted items, the internal items of Bitwarden and folder sync (`KS_BW_*`, `KS_FOLDER_KEY`) and the lock settings (`KS_LOCK`, including the phone approval registration). Items that are not encrypted stay
   3. Stops the resident program
+- Before disconnecting, the non-secret connection settings (Bitwarden server URL, client_id, device ID, vault folders to sync, sync folder path) are kept in the settings file (`reconnect` in `config.json`). When reconnecting, those setup window fields are already filled, so only the client_secret, master password and sync password need to be entered again. Reconnecting with the same server and client_id also restores the device ID and the vault folder choice. Each kept setting is removed once that side is reconnected
 - Afterwards, connecting Bitwarden or the sync folder again in the setup window receives the items with the first sync. Items that were in this Mac's old file left in the folder also come back, without deletion records
 - If the old file is corrupted or unreadable, a warning is shown. Before overwriting, it is copied to `folder/reset-prev-<time>.keyring` in the config folder, and if the copy fails nothing is written. If the file was made with a different sync password, on the setup window's Folder tab enter that password and press [Save] without [Disconnect], or move the file out of the folder and sync again
 - Do not use [Disconnect] on the Folder tab until the first sync after reconnecting has finished. Disconnecting and then reconnecting deletes the items left in the old file on other devices as well
@@ -285,6 +300,7 @@ Reset can only be run from [Reset lock] on the setup window's Lock tab. No comma
 - An already-locked resident program keeps the first lock reason
 - The Windows `sync.lock` is not yet reclaimed automatically. macOS and Linux reclaim a stale `sync.lock` whose holder process no longer exists
 - Screen lock and sleep lock the keyring at once. Unlocking locally and then using values over SSH works only while the Mac's screen stays unlocked
+- Whether a resident program started from an SSH session receives the Mac's screen lock and sleep signals has not been checked (not measured). If it does not, it exits only at the idle time or the maximum time
 - The real behavior of Touch ID, a closed lid, sleep, user switch, the menu bar, SSH and restart is not covered by the automated tests and is checked by a person
 
 ### Other agents (manual installation)
@@ -725,7 +741,7 @@ If the item does not exist or the spec is invalid, the script exits with code 44
 | The list shows "주소가 다른 후보" (candidates with a different address) | No item matches the target address. The agent asks whether to use a candidate item for that address. Save a matching item, or fix the candidate item's website |
 | A Linux command exits with code 6 and shows "키링이 잠겨 있습니다" (the keyring is locked) | The keyring is locked by the PIN lock. Enter the PIN with `keyring.js unlock`, then run the command again. For a cron job, connect over SSH or similar and unlock |
 | A macOS command exits with code 6 and shows "Touch ID 로 잠금 해제를 승인한 뒤" (approve the unlock with Touch ID) | The keyring is locked by the Touch ID lock and the unlock was not granted. Approve the Touch ID window and run the same command again. An SSH session cannot show the Touch ID window; unlock with `scripts/lock.sh unlock` in a local terminal on the Mac, then run the same command again. Screen lock and sleep lock the keyring at once, so this works only while the Mac's screen stays unlocked |
-| The Lock tab or a command's output (exit code 1) shows "이 Mac 에서 잠금 키를 쓸 수 없습니다" (the lock key cannot be used on this Mac) | These are lock settings moved from another Mac. Run [Reset lock], then connect sync again (section 2 "macOS Touch ID lock") |
+| The Lock tab or a command's output (exit code 1) shows "이 Mac 에서 잠금 키를 쓸 수 없습니다" (the lock key cannot be used on this Mac) | These are lock settings moved from another Mac. Run [Reset keyring], then connect sync again (section 2 "macOS Touch ID lock") |
 | The unlock screen shows "PIN 을 여러 번 틀려 N초 뒤에 다시 시도할 수 있습니다" (wrong PIN too many times, try again in N seconds) | The PIN was wrong 10 times in a row. Enter it again after the shown time |
 | Forgot the Linux PIN | Reset with [Forgot PIN] on the Lock tab of the setup window, then reconnect Bitwarden or the sync folder ("Lost PIN" under "Linux" in section 2). Items never synced cannot be recovered |
 | The Linux keyring locked earlier than expected | Check the reason on the "마지막 잠김:" (last locked) line of `keyring.js status`. If it says "상주 프로그램이 강제 종료됨" (the resident process was killed), run `termux-wake-lock` on Termux and exclude Termux from battery optimization |

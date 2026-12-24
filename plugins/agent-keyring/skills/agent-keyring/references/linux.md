@@ -58,16 +58,21 @@ When on, item passwords are encrypted (`ks1:`) with a master key created per dev
   - The PIN and times are taken only in that window. Never take them from the conversation, command arguments or environment variables
   - When the lock is not in use: `PIN`, `PIN 확인` (Confirm PIN). When in use: `현재 PIN` (Current PIN, required), `새 PIN` (New PIN), `새 PIN 확인` (Confirm new PIN) (only when changing)
   - Time fields: `마지막 사용 후` (After last use; days, hours, minutes; if all empty, no idle-time lock), `최대 유지` (Unlocked at most; days, hours, minutes; if all empty, 30 days). Each total is 30 days or less. When turning it on, fill at least one time field
-  - `[끄기]` (Turn off): returns all values to plaintext and turns the lock off. Works only while unlocked (while locked, the window shows the locked message and changes nothing)
+  - `[끄기]` (Turn off): returns all values to plaintext and turns the lock off. The phone approval registration is removed too. Works only while unlocked (while locked, the window shows the locked message and changes nothing)
   - `[PIN 분실]` (Forgot PIN): shown while the lock is in use (open or locked). Runs the reset in "Lost PIN" below after a confirmation screen
+  - Phone approval status line: `폰 승인: 등록됨 (패스키 XXXXXXXX)` (phone approval: registered (passkey XXXXXXXX); `Phone approval: registered (passkey XXXXXXXX)` on an English OS) or `폰 승인: 등록 안 됨 · 저장하면 등록 화면이 이어집니다` (phone approval: not registered · saving opens the registration screen next; English OS: `Phone approval: not registered · Save opens the registration screen next`). There is no separate phone approval field. If not registered, the registration screen follows [저장] (Save) (see "Phone approval" below)
   - At the bottom of the Lock tab is the line `PIN 을 잃으면 동기화하지 않은 항목은 복구할 수 없습니다.` (if you lose the PIN, items never synced cannot be recovered). On Termux, a line recommending `termux-wake-lock` and battery-optimization exclusion is shown too
 - Commands
 
   | Command | Action |
   |---|---|
   | `$K unlock` | Opens the PIN screen (same order as the input windows, timeout 300000). If the PIN is correct, it starts the background process and prints `잠금을 해제했습니다` (unlocked). If sync is connected, one pull starts in the background ("Pull after unlocking" below). If the lock is not in use, `잠금을 쓰지 않습니다` (lock not in use); if already open, `이미 잠금을 해제했습니다` (already unlocked) (all exit code 0). Cancel 1, no terminal to open 3 (`직접 실행:` command). The PIN is never taken from arguments, environment variables or standard input |
+  | `$K unlock --phone` | Prints a phone approval link and exits right away (exit code 0). The result comes from `$K phone wait`. If phone approval is not registered, a registration hint and exit code 3 |
+  | `$K phone add [--replace] [--page URL]` | Registers phone approval: the PIN screen, then the registration screen (QR code and link). Without a terminal, it opens in a terminal the user can see, like setup (tmux, Termux or a desktop window) (timeout 600000, including the PIN entry time). Registered 0, [Later], rejected, timed out or cancelled 6, already registered 3, an SSH command without a terminal or no terminal to open 1 |
+  | `$K phone remove` | Removes the phone approval registration (including `KS_PHONE_KEY`). It is removed without authentication (it does not lower security) |
+  | `$K phone wait [seconds]` | Waits for the result of the last phone request (unlock or registration). 0 success, 6 rejected or timed out (reason on standard error), 1 no pending request. Without seconds, 310 |
   | `$K lock` | Locks now (ends the background process). `잠갔습니다` (locked) or `이미 잠겨 있습니다` (already locked) |
-  | `$K status` | `잠금: 사용 안 함` (lock: not in use), `잠금: 잠김 (keyring.js unlock)` (lock: locked), `잠금: 열림, ... 최대 YYYY-MM-DD HH:MM까지` (lock: open, ... until YYYY-MM-DD HH:MM at most). When locked, the last exit reason `마지막 잠김: <원인> (YYYY-MM-DD HH:MM)` (last locked: reason (time)). When open, the 5 most recent requests, and `N시간 뒤 잠김` (locks in N hours) if it locks within 1 day. Whether Android Keystore is used. A warning line if `kernel.yama.ptrace_scope` is 0 |
+  | `$K status` | `잠금: 사용 안 함` (lock: not in use), `잠금: 잠김 (keyring.js unlock)` (lock: locked), `잠금: 열림, ... 최대 YYYY-MM-DD HH:MM까지` (lock: open, ... until YYYY-MM-DD HH:MM at most). When locked, the last exit reason `마지막 잠김: <원인> (YYYY-MM-DD HH:MM)` (last locked: reason (time)). When open, the 5 most recent requests, and `N시간 뒤 잠김` (locks in N hours) if it locks within 1 day. Whether Android Keystore is used. Phone approval as `폰 승인: 등록됨 (패스키 XXXXXXXX, keyring.js unlock --phone)` (phone approval: registered) or `폰 승인: 등록 안 됨 (keyring.js phone add)` (phone approval: not registered), plus a line while a request is waiting. A warning line if `kernel.yama.ptrace_scope` is 0 |
 
 - Reasons on `마지막 잠김:` (last locked)
 
@@ -101,11 +106,47 @@ When on, item passwords are encrypted (`ks1:`) with a master key created per dev
 - A lock turned on with Android Keystore calls `termux-keystore` directly to unlock, also from a shell reached over SSH (which may lack `TERMUX_VERSION`). Unlocking waits up to 10 seconds for Keystore (the Keystore check on the Lock tab waits 3 seconds)
 - If a real password starts with `ks1:`, saving and using it work, but Bitwarden upload and folder writes treat it as ciphertext and refuse it (`암호화된 값은 보내지 않음: NAME` (encrypted values are not sent)). That item is not synced
 
+### Phone approval
+Unlocks with the phone fingerprint where the PIN cannot be entered (an AI command over SSH, a server without a screen, or the user away from the device). The PIN keeps working.
+The approval page, relay and formats are the same as on macOS ("Phone approval" in `references/macos-lock.md`).
+The approval page shows the requesting device as `<host name> · <distribution name> · <6 characters of the device mark>` (on Termux, `Termux · <manufacturer model> · Android <version> · <device mark>`).
+
+- Registration
+  - First time turning the lock on: the registration screen follows [Save] on the Lock tab of the setup window. The PIN entered for the save is the registration confirmation, so the PIN is not asked for again. It also appears when saving a settings change while phone approval is not registered
+  - Separately, later: when the user says "폰 승인 등록해줘" (register phone approval), the AI runs `$K phone add`. After the PIN screen (`PIN 으로 확인한 뒤 등록 QR 을 보입니다.`; English: `After the PIN check, the registration QR code is shown.`), the same registration screen appears and the command ends with a result line
+    - If already registered, it prints the registration info and `다시 등록하려면: keyring.js phone add --replace` (to register again: ...) and ends with exit code 3. Tell the user, and if they want to register again, run it with `--replace`. The old registration is replaced when the new registration finishes; if it does not finish, the old one stays as it is
+    - For an SSH command without a terminal, the PIN screen cannot be shown and it ends with exit code 1. Tell the user to run it directly in a terminal on the device (or with `ssh -t`)
+  - The registration screen shows the link, a terminal QR code (when `qrencode` is installed and the window is wide enough; it fits an 80-column terminal) and the remaining time. Open it on the phone, choose or create the passkey, and approve with the fingerprint to register
+  - The approval page remembers the passkey the phone browser used last, so the second device onward registers with the same passkey (a [Create a new passkey] button is there too). Each device uses its own salt, so the per-device values are unrelated even with the same passkey
+  - Esc [Later]: cancels the request and does not register. Approving on the phone after closing does not register. The result line gets `폰 승인을 등록하지 않았습니다 (나중에 등록: keyring.js phone add)` (phone approval was not registered (register later: keyring.js phone add))
+- Removal: for "폰 승인 지워줘" (remove phone approval), run `$K phone remove`. Turning the lock off and the lost-PIN reset also remove the registration. Removal also cancels a pending phone request, so a late approval neither restores the registration nor unlocks the keyring
+- Unlock path (`$K unlock`)
+  | Situation | Behavior |
+  |---|---|
+  | Run directly in a terminal | PIN screen. Leaving the PIN empty and pressing Enter, or [Phone approval], opens the phone waiting screen |
+  | Command over SSH without a terminal (`SSH_CONNECTION` set, no `SSH_TTY`) | No PIN screen; prints a phone approval link (no Termux session or desktop window either) |
+  | Other commands without a terminal | PIN screen in tmux, Termux or a desktop window as before. If none can be opened, standard error `PIN 화면을 띄울 터미널이 없어 폰 승인으로 넘깁니다` (no terminal for the PIN screen, switching to phone approval) and a phone approval link |
+  | Not registered | Never switches to the phone. If no window can be opened, exit code 3 and a registration hint line |
+
+  `KS_UNLOCK_METHOD=pin` never switches to the phone; `phone` always prints a phone approval link (same as `--phone`)
+- If phone approval is registered, a command that ends locked (exit code 6) adds the line `폰 승인으로 열려면: keyring.js unlock --phone` (to unlock with phone approval: keyring.js unlock --phone) to standard error. If it is not registered, the AI says it cannot be opened now, and tells the user that they can unlock with the PIN in a terminal on the device, or that if they say "폰 승인 등록해줘" (register phone approval) next time, the keyring can be opened from outside with the phone
+- After unlocking, one pull starts in the background if sync is connected (same as the PIN unlock). Phone failures do not count toward PIN failures
+- Protection scope
+  - Device share: a lock turned on with Android Keystore uses the same Keystore secret as the lock; otherwise the internal base-store item `keyring/KS_PHONE_KEY` (random 32 bytes, not sealed). It cannot open without the PRF value of the phone passkey
+  - Malware running as the same user can read `KS_PHONE_KEY`. It still cannot open the keyring without the phone fingerprint approval
+  - `KS_PHONE_KEY` is not synced to Bitwarden or the folder (`KS_` internal item). Turning the lock off and the lost-PIN reset remove it. Changing the PIN keeps the registration
+  - Each unlock rotates the salt, so an old approval value cannot be reused
+
 ### Lost PIN
 If the PIN is forgotten, the encrypted values saved on this device cannot be decrypted. Items synced through Bitwarden or a sync folder remain in Bitwarden and on other devices.
 When the user says they forgot the PIN, open `$K setup` and tell them to choose `[PIN 분실]` (Forgot PIN) on the Lock tab. The user chooses the reset in the window. It cannot be run as a command (the AI does not run it).
 
-- Confirmation screen: states that every encrypted item on this device is deleted, Bitwarden and the folder are disconnected and the lock is turned off, that items never synced cannot be recovered, and that reconnecting the folder also brings back the items in this PC's previous file in the folder. The cursor starts on `[취소]` (Cancel)
+- If phone approval is registered, a new PIN can be saved without resetting (items kept). On the Lock tab, leave Current PIN empty, enter the new PIN and Confirm new PIN, and press [Save]: the phone approval screen opens, and approving with the fingerprint on the phone saves the new PIN
+  - The Current PIN field shows `forgot? leave empty, new PIN -> phone` (Korean: `잊었으면 비우고 새 PIN -> 폰 승인`). The `[PIN 분실]` confirmation screen has the same hint line
+  - The phone approval value is received only in this process and re-wraps the master key with the new PIN (it is not handed to a waiting process). On approval, the PIN failure count is cleared and the salt is rotated
+  - Esc [Cancel] cancels the request and returns to the setup screen
+
+- Confirmation screen: states that every encrypted item on this device is deleted, Bitwarden and the folder are disconnected and the lock is turned off, that items never synced cannot be recovered, and that reconnecting the folder also brings back the items in this PC's previous file in the folder. If phone approval is registered, it also states that the registration is deleted and shows the way to save a new PIN above. The cursor starts on `[취소]` (Cancel)
 - Works without the PIN or Android Keystore (including while locked and when the Keystore key is lost)
 - If a sync is in progress (`sync.lock` in the config folder), the reset does not run and shows `동기화가 진행 중입니다 (<sync.lock path>). 동기화가 끝난 뒤 다시 실행하십시오. 진행 중인 동기화가 없으면 이 폴더를 지운 뒤 다시 실행하십시오.` (a sync is in progress (<path>); run it again after the sync ends; if no sync is running, delete this folder and run it again). Nothing is deleted. During the reset, `sync.lock` is held so that no sync can run in between
   - A `sync.lock` left behind by a sync that was killed (for example, a process killed on Termux) is reclaimed automatically. The holder's process number is written to `sync.lock/owner`; if that process no longer exists (or, with no `owner`, the folder is older than 10 seconds), the lock counts as stale, is removed, and the command continues. A lock held by a live process is left as is
@@ -114,7 +155,9 @@ When the user says they forgot the PIN, open `$K setup` and tell them to choose 
   2. Delete encrypted (`ks1:`) items, `KS_BW_*` and `KS_FOLDER_KEY`; once all are deleted, delete `KS_LOCK` and `lock-fails.json`. Unencrypted items remain
      - A plaintext item whose real password starts with `ks1:` cannot be told apart from an encrypted value, so it is deleted too (its name appears in the result line)
   3. Stop the background process
-- Result lines: `PIN 분실 초기화: 암호화된 항목 N개를 지우고 잠금을 껐습니다 (이름, ...)` (lost-PIN reset: deleted N encrypted items and turned the lock off (names)), `연결 해지: ...` (disconnected: ...), and a reconnect hint. Report them as they are
+- The phone approval registration (including `KS_PHONE_KEY`) is deleted too
+- Result lines: `PIN 분실 초기화: 암호화된 항목 N개를 지우고 잠금을 껐습니다 (이름, ...)` (lost-PIN reset: deleted N encrypted items and turned the lock off (names)), `폰 승인 등록도 지웠습니다` (the phone approval registration was deleted too) if phone approval was registered, `연결 해지: ...` (disconnected: ...), a reconnect hint, and, when connection settings were kept, `서버 주소 · client_id · 폴더 경로는 칸에 채워 두었으니 비밀 값만 다시 입력하십시오.` (the server URL, client_id and folder path are filled in; enter only the secrets again). Report them as they are
+- Before disconnecting, the non-secret connection settings (Bitwarden server URL, client_id, device ID, vault folders to sync, sync folder path) are kept in the settings file (`reconnect` in `config.json`). When reconnecting, those setup window fields are already filled, so only the client_secret, master password and sync password need to be entered again. Reconnecting with the same server and client_id also restores the device ID and the vault folder choice. Each kept setting is removed once that side is reconnected
 - When Bitwarden or the sync folder is then reconnected in setup, the first sync (merge) brings the items back. Because the baseline was removed, items deleted on this device are not deleted on other devices. Turn the lock on again if needed
 - After the folder is reconnected, the first sync merges this PC's previous file in the folder like another device's file (no baseline), so items that existed only in that file come back too. The same holds when the folder is reconnected under a different device name (the file under the old name stays)
   - This first sync does not use the previous file as the prior record, so it leaves no deletion markers in this PC's file. Unless one of the no-write cases below applies, this PC's file is written and the reset marker cleared (when the previous file was merged, was damaged, or is not in the folder)

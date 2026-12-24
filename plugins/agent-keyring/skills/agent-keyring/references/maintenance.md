@@ -1,4 +1,4 @@
-# Updates, cleaning up old shell load lines, migrating old items
+# Updates, cleaning up leftovers of old versions, cleaning up old shell load lines, migrating old items
 <!-- Translated from maintenance.ko.md (source). Edit the Korean file first, then update this file. -->
 
 `$D` is `scripts/` in the skill folder, and `$PS` is `powershell.exe -NoProfile -ExecutionPolicy Bypass -File` (start of SKILL.md). Never print or record secret values.
@@ -25,9 +25,9 @@ $PS $D/windows/update.ps1              # Windows: apply new version
 - If `unknown`, do not report the failed version check and continue the current task (still report "changes applied this time" below)
 - Changes: after the first line, the matching version sections are picked from `CHANGELOG.md` in the skill folder and shown. Summarize them for the user
   - `== 이번에 적용된 변경 내역 (<이전> → <현재>) ==` (changes applied this time, previous → current): the version changed since the last check (including plugin auto-updates).
-    After finishing the current task, tell the user briefly what changed, and point out `- 올릴 때:` (when upgrading) lines separately as to-dos
+    After finishing the current task, tell the user briefly what changed, and point out `- 올릴 때:` (when upgrading) and `- 정리:` (cleanup) lines separately as to-dos (for `- 정리:`, see "Cleaning up leftovers of old versions" below)
   - `== 새 버전 변경 내역 (<현재> → <최신>) ==` (changes in the new version, current → latest): with the new-version notice, summarize what changes and ask whether to apply
-  - `== 적용한 변경 내역 (<이전> → <최신>) ==` (applied changes, previous → latest): right after applying. Report what changed and the `- 올릴 때:` to-dos
+  - `== 적용한 변경 내역 (<이전> → <최신>) ==` (applied changes, previous → latest): right after applying. Report what changed and the `- 올릴 때:` and `- 정리:` to-dos
   - The last seen version is kept in macOS `~/.cache/agent-keyring/seen-version`, Windows `%LOCALAPPDATA%\agent-keyring\seen-version`
 - The full changes per version are in `CHANGELOG.md` in the skill folder. When releasing a new version, add a section at the top of this file
 - A manual install (`~/.claude/skills/agent-keyring`, etc.) replaces the skill folder with the latest version from GitHub. The previous version is kept outside the skill folder
@@ -38,6 +38,49 @@ $PS $D/windows/update.ps1              # Windows: apply new version
 - When run from the Claude Code plugin cache, list and update checks delete version folders lower than this version. Folders whose version is used by a live process (`.in_use`) or pointed to by the install info are kept and checked again next time
 - An install made with Gemini CLI's `gemini skills install` (`~/.gemini/skills/agent-keyring`) has no separate update command, so replace the skill folder with the latest version as with a manual install
 - The config file and saved items are not changed. After applying, it takes effect from a new shell
+
+## Cleaning up leftovers of old versions
+After upgrading, clean up the files and processes that old versions left behind. Run it when the user asks, as in "구버전 정리해줘" (clean up old versions), or when the applied changes contain a `- 정리:` line.
+First find the targets below and show them as a list, and delete only what the user agrees to. Secret values are not read (for the keychain, only item names are checked).
+
+**1. Old version folders in the plugin cache**
+- Location: `~/.claude/plugins/cache/<marketplace>/agent-keyring/<version>/` (Windows `%USERPROFILE%\.claude\plugins\cache\...`)
+- Folders to keep: the folder that `installPath` in `~/.claude/plugins/installed_plugins.json` points to, and the skill folder currently running
+- The other version folders are deleted automatically at list and update checks ("Updates" above). A folder that still remains is there because a process in `.in_use/<PID>` is alive
+  ```bash
+  ls -d ~/.claude/plugins/cache/*/agent-keyring/*/
+  grep -o '"installPath": *"[^"]*agent-keyring[^"]*"' ~/.claude/plugins/installed_plugins.json
+  ls <version folder>/.in_use/ 2>/dev/null           # the file names are PIDs
+  ps -p <PID> -o pid=,comm=                          # the executable of that PID
+  ```
+- A PID in `.in_use` is a process that loaded that version. It may be Claude Code or another agent or tool. Show the executable path as is and say "if you end or restart this program, the folder is deleted at the next list or update check". Do not delete the folder of a live process
+- For a folder that remains although all PIDs have ended, get the user's consent and delete it with `rm -rf`
+
+**2. Leftovers of 2.x sync (age, git)**
+Not used since 3.0.0 ("Migrating from 2.x sync" in `references/sync.md`). First check that every PC has synced with Bitwarden or a sync folder.
+- Files: `sync-repo/`, `sync-base.age` and `config.json.bak-2x-sync` in the config folder (`~/.config/agent-keyring/`, Windows `%APPDATA%\agent-keyring\`)
+- Keychain and credential items: `keyring/KS_AGE_KEY`, `keyring/KS_GH_TOKEN`, `keyring/KS_GIT_TOKEN`
+  ```bash
+  ls -d ~/.config/agent-keyring/{sync-repo,sync-base.age,config.json.bak-2x-sync} 2>/dev/null
+  for n in KS_AGE_KEY KS_GH_TOKEN KS_GIT_TOKEN; do security find-generic-password -s "keyring/$n" >/dev/null 2>&1 && echo "keyring/$n"; done
+  ```
+- On Windows, check the target names with `cmdkey /list | findstr KS_`
+- Internal items (`KS_`) are not handled by the keyring delete command. With consent, delete files with `rm -rf` (Windows `Remove-Item -Recurse`) and items with the OS tools: macOS `security delete-generic-password -s "keyring/<name>"`, Windows `cmdkey /delete:<target name shown in the list>`
+- `secrets.json.age` and `recipients.txt` in the old git repository or shared folder are deleted by the owner of that repository or folder. Only tell them the location
+
+**3. Resident programs of old versions**
+The lock resident program does not change by itself when the version is upgraded. A resident program started from an old version folder runs the old code until it locks or ends, and that folder stays too.
+  ```bash
+  pgrep -fl 'agent-keyring/.*(MacOS/keyring|MacOS/ksagent|mac/ksagent) (serve|phone-serve)'   # macOS
+  pgrep -fl 'agent-keyring/.*linux/lib/(agent|phone)\.js'                                      # Linux
+  ```
+- If the version in the printed path differs from the current skill folder, it is an old resident program. With consent, end it: on macOS with `<that path> quit` (the old name `ksagent` works the same), on Linux with `node $D/linux/keyring.js lock`, and if it still remains, `kill <PID>`
+- Ending it locks the keyring. The next command that needs a value starts the new version's resident program (macOS Touch ID, Linux PIN)
+
+After cleaning up, report one line each on what was deleted and what was kept (with the reason for keeping).
+
+**The `- 정리:` line in the changes**
+When a new version leaves files, items or processes made by a previous version, the CHANGELOG section for that version gets a `- 정리:` line with the target and how to check it. If an applied change has this line, point it out as a to-do like the `- 올릴 때:` line, check as in the steps above, and clean up after getting consent.
 
 ## Cleaning up old shell load lines (when upgraded from 2.1.x or earlier)
 2.1.x and earlier put load code in `~/.zshrc` and the PowerShell profile that loaded all items into environment variables at shell startup.

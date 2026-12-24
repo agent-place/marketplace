@@ -1,4 +1,4 @@
-# 업데이트 · 예전 셸 로드 줄 정리 · 예전 항목 옮기기
+# 업데이트 · 구버전 잔여물 정리 · 예전 셸 로드 줄 정리 · 예전 항목 옮기기
 
 `$D` 는 스킬 폴더의 `scripts/`, `$PS` 는 `powershell.exe -NoProfile -ExecutionPolicy Bypass -File` 이다(SKILL.ko.md 첫머리). 비밀 값은 출력 · 기록하지 않는다.
 
@@ -24,9 +24,9 @@ $PS $D/windows/update.ps1              # Windows: 새 버전 적용
 - `unknown` 이면 버전 확인 실패는 알리지 않고 하던 작업을 계속한다(아래 "이번에 적용된 변경 내역" 은 그래도 알린다)
 - 변경 내역: 첫 줄 뒤에 스킬 폴더의 `CHANGELOG.md` 에서 해당 버전 절을 골라 보여 준다. 사용자에게 요약해 전한다
   - `== 이번에 적용된 변경 내역 (<이전> → <현재>) ==`: 지난번 확인 뒤 버전이 바뀌었다(플러그인 자동 업데이트 포함).
-    하던 작업을 마친 뒤 바뀐 점을 짧게 알리고, `- 올릴 때:` 줄은 할 일로 따로 짚는다
+    하던 작업을 마친 뒤 바뀐 점을 짧게 알리고, `- 올릴 때:` · `- 정리:` 줄은 할 일로 따로 짚는다(`- 정리:` 는 아래 "구버전 잔여물 정리")
   - `== 새 버전 변경 내역 (<현재> → <최신>) ==`: 새 버전 알림과 함께 무엇이 바뀌는지 요약해 보여 주고 적용할지 묻는다
-  - `== 적용한 변경 내역 (<이전> → <최신>) ==`: 적용 직후. 바뀐 점과 `- 올릴 때:` 할 일을 알린다
+  - `== 적용한 변경 내역 (<이전> → <최신>) ==`: 적용 직후. 바뀐 점과 `- 올릴 때:` · `- 정리:` 할 일을 알린다
   - 지난번에 본 버전은 macOS `~/.cache/agent-keyring/seen-version`, Windows `%LOCALAPPDATA%\agent-keyring\seen-version` 에 둔다
 - 버전별 변경 내역 전체는 스킬 폴더의 `CHANGELOG.md`. 새 버전을 낼 때 이 파일 맨 위에 절을 더한다
 - 수동 설치(`~/.claude/skills/agent-keyring` 등)는 GitHub 최신본으로 스킬 폴더를 바꾼다. 이전 버전은 스킬 폴더 밖
@@ -37,6 +37,49 @@ $PS $D/windows/update.ps1              # Windows: 새 버전 적용
 - Claude Code 플러그인 캐시에서 실행하면 목록 · 업데이트 확인 때 이 버전보다 낮은 버전 폴더를 지운다. 그 버전을 쓰는 프로세스(`.in_use`)가 살아 있거나 설치 정보가 가리키는 폴더는 남기고 다음에 다시 본다
 - Gemini CLI 의 `gemini skills install` 로 설치한 곳(`~/.gemini/skills/agent-keyring`)은 업데이트 명령이 따로 없으므로 수동 설치와 같이 스킬 폴더를 최신본으로 바꾼다
 - 설정 파일과 저장된 항목은 바뀌지 않는다. 적용 뒤에는 새 셸부터 반영된다
+
+## 구버전 잔여물 정리
+버전을 올린 뒤 예전 버전이 남긴 파일 · 프로세스를 정리한다. "구버전 정리해줘" 같은 요청이 있거나, 적용한 변경 내역에 `- 정리:` 줄이 있을 때 실행한다.
+먼저 아래 대상을 찾아 목록으로 보여 주고, 사용자가 동의한 것만 지운다. 비밀 값은 읽지 않는다(키체인은 항목 이름만 확인).
+
+**1. 플러그인 캐시의 예전 버전 폴더**
+- 위치: `~/.claude/plugins/cache/<마켓플레이스>/agent-keyring/<버전>/`(Windows `%USERPROFILE%\.claude\plugins\cache\...`)
+- 남길 폴더: `~/.claude/plugins/installed_plugins.json` 의 `installPath` 가 가리키는 폴더, 지금 실행 중인 스킬 폴더
+- 나머지 버전 폴더는 목록 · 업데이트 확인 때 자동으로 지운다(위 "업데이트"). 그래도 남은 폴더는 `.in_use/<PID>` 의 프로세스가 살아 있어서다
+  ```bash
+  ls -d ~/.claude/plugins/cache/*/agent-keyring/*/
+  grep -o '"installPath": *"[^"]*agent-keyring[^"]*"' ~/.claude/plugins/installed_plugins.json
+  ls <버전 폴더>/.in_use/ 2>/dev/null                 # 파일 이름이 PID
+  ps -p <PID> -o pid=,comm=                          # 그 PID 의 실행 파일
+  ```
+- `.in_use` 의 PID 는 그 버전을 불러온 프로세스다. Claude Code 일 수도, 다른 에이전트 · 도구일 수도 있다. 실행 파일 경로를 그대로 보여 주고 "이 프로그램을 끝내거나 다시 시작하면 다음 목록 · 업데이트 확인 때 지워집니다" 라고 알린다. 살아 있는 프로세스의 폴더는 지우지 않는다
+- PID 가 모두 끝났는데 남은 폴더는 사용자 동의를 받고 `rm -rf` 로 지운다
+
+**2. 2.x 동기화(age · git) 잔여물**
+3.0.0 부터 쓰지 않는다(`references/sync.ko.md` 의 "2.x 동기화에서 옮기기"). 모든 PC 가 Bitwarden 이나 동기화 폴더로 동기화했는지 먼저 확인한다.
+- 파일: 설정 폴더(`~/.config/agent-keyring/`, Windows `%APPDATA%\agent-keyring\`)의 `sync-repo/` · `sync-base.age` · `config.json.bak-2x-sync`
+- 키체인 · 자격 증명 항목: `keyring/KS_AGE_KEY` · `keyring/KS_GH_TOKEN` · `keyring/KS_GIT_TOKEN`
+  ```bash
+  ls -d ~/.config/agent-keyring/{sync-repo,sync-base.age,config.json.bak-2x-sync} 2>/dev/null
+  for n in KS_AGE_KEY KS_GH_TOKEN KS_GIT_TOKEN; do security find-generic-password -s "keyring/$n" >/dev/null 2>&1 && echo "keyring/$n"; done
+  ```
+- Windows 는 `cmdkey /list | findstr KS_` 로 대상 이름을 확인한다
+- 내부 항목(`KS_`)은 키링 삭제 명령이 다루지 않는다. 동의하면 파일은 `rm -rf`(Windows `Remove-Item -Recurse`), 항목은 OS 도구로 지운다: macOS `security delete-generic-password -s "keyring/<이름>"`, Windows `cmdkey /delete:<목록에 나온 대상 이름>`
+- 예전 git 저장소 · 공유 폴더의 `secrets.json.age` · `recipients.txt` 는 그 저장소 · 폴더의 주인이 지운다. 위치를 알려 주기만 한다
+
+**3. 예전 버전의 상주 프로그램**
+잠금 상주 프로그램은 버전을 올려도 스스로 바뀌지 않는다. 예전 버전 폴더에서 시작한 상주 프로그램은 잠기거나 끝날 때까지 예전 코드로 동작하고, 그 폴더도 남는다.
+  ```bash
+  pgrep -fl 'agent-keyring/.*(MacOS/keyring|MacOS/ksagent|mac/ksagent) (serve|phone-serve)'   # macOS
+  pgrep -fl 'agent-keyring/.*linux/lib/(agent|phone)\.js'                                      # 리눅스
+  ```
+- 출력 경로의 버전이 지금 스킬 폴더와 다르면 예전 상주 프로그램이다. 동의하면 macOS 는 `<그 경로> quit`(예전 이름 `ksagent` 도 같음), 리눅스는 `node $D/linux/keyring.js lock` 뒤에도 남으면 `kill <PID>` 로 끝낸다
+- 끝내면 키링이 잠긴다. 다음에 값이 필요한 명령이 새 버전 상주 프로그램을 시작한다(macOS Touch ID, 리눅스 PIN)
+
+정리한 뒤 무엇을 지웠고 무엇을 남겼는지(남긴 이유 포함) 한 줄씩 알린다.
+
+**변경 내역의 `- 정리:` 줄**
+새 버전에서 이전 버전이 남긴 파일 · 항목 · 프로세스가 생기면 CHANGELOG 해당 버전 절에 `- 정리:` 줄로 대상과 확인 방법을 적는다. 적용한 변경 내역에 이 줄이 있으면 `- 올릴 때:` 줄처럼 할 일로 짚고, 위 절차대로 확인한 뒤 동의를 받아 정리한다.
 
 ## 예전 셸 로드 줄 정리 (2.1.x 이하에서 올렸을 때)
 2.1.x 이하는 셸이 시작될 때 모든 항목을 환경 변수로 올리는 로드 코드를 `~/.zshrc` · PowerShell 프로필에 넣었다.
