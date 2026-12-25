@@ -233,6 +233,7 @@ Ask the agent "키링 잠금 켜줘" (turn on the keyring lock), or open the set
 | `scripts/lock.sh unlock` | Shows the Touch ID window and unlocks |
 | `scripts/lock.sh unlock --phone` | Shows a phone fingerprint approval link and exits at once. Check the result with `lock.sh phone wait` |
 | `scripts/lock.sh phone add` | Shows the phone approval registration window (link and QR code) after checking with Touch ID. If already registered, it asks whether to register again. It can be run only in front of the Mac screen |
+| `scripts/lock.sh settings --phone --idle 6h` | Shows a phone approval link for changing the lock times and exits at once. The phone page shows the new values, and approving with the fingerprint saves them. `--idle` (after last use) · `--max` (max hold), times like `1d2h30m` · `6h` · `45m` · `0` (off) |
 | `scripts/lock.sh phone remove` · `phone wait` | Removes the phone approval registration · waits for the result |
 
 **Lifetime rules**
@@ -762,6 +763,7 @@ Detailed changes for each version and the actions needed when upgrading are reco
 
 | Version | Main changes |
 |---|---|
+| 3.8.0 | Change lock times with phone approval (macOS): `lock.sh settings --phone`, the approval page shows the new values, a fingerprint approval per change. The phone link output now says to pass the link first and run phone wait in the background |
 | 3.7.1 | Phone approval unlock guidance fix: the AI does not wait on `phone wait` in the response that passes the approval link (runs it in the background and ends the response). Fixes the link not reaching remote or phone users |
 | 3.7.0 | macOS menu bar lock warning: the icon blinks from 1 minute before locking (an orange icon with "Reduce motion"), menu "계속 쓰기" (Keep Using) postpones a lock from the time-after-last-use rule, remaining time under 1 minute in seconds, hovering over the icon shows the remaining time in seconds |
 | 3.6.0 | Phone approval (optional, macOS and Linux): unlock with a phone fingerprint, registration after [저장] (Save) in the Lock tab, `phone add`, `phone remove`, on Linux a new PIN through phone approval when the PIN is lost, a resident program started from SSH exits when it locks, executable name `keyring`, guidance for cleaning up leftovers of old versions |

@@ -77,6 +77,9 @@ button:active { transform: scale(.98); }
 button:disabled { opacity: .45; cursor: default; transform: none; }
 button.alt { padding: 12px 16px; font-size: 15px; color: var(--accent); background: transparent; border: 1px solid var(--line); }
 
+.cfg .changed { font-weight: 600; }
+.cfg .same { color: var(--muted); }
+
 /* 진행 · 결과 */
 .state { margin: 6px 0 0; min-height: 1.5em; text-align: center; font-size: 15px; color: var(--muted); }
 .state:empty { display: none; }

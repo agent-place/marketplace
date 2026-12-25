@@ -28,7 +28,7 @@ Even when locked, the resident program and the menu bar icon stay, and only the 
 - [잠금 끄기 (데이터 유지)] (Turn off lock (keep data)): turns every value back into plaintext and turns the lock off. Items and sync connections are kept, and the phone approval registration is removed. A confirmation window comes first. If locked, Touch ID approval is requested first
 - [키링 초기화] (Reset keyring): see "Keyring reset" below
 - Saving with the maximum empty shows `최대 사용 안 함` (maximum not used) in the result message
-- The AI does not choose the times or settings. The user enters them in the window. `lock.sh` cannot turn the lock on or off or change settings
+- The AI does not choose the times or settings. The user enters them in the window, or the AI requests a phone approval with the values the user stated ("Settings change" under "Phone approval" below). `lock.sh` cannot turn the lock on or off
 
 ## Unlocking and time rules
 - While the lock is in use, when a command that needs a value (`with-keyring.sh`, `save.sh`, `edit.sh`, `rename.sh`, `sync.sh`, `import.sh`, `migrate.sh`) meets a locked value, a Touch ID window opens automatically. The window reason is `에이전트 키링 잠금 해제` (`Unlock agent keyring` on an English OS)
@@ -79,6 +79,7 @@ If phone approval is registered, the line `To unlock with phone approval: lock.s
 | `$D/lock.sh unlock` | Opens the Touch ID window and unlocks. If already unlocked, 0 without a window. 6 if not granted |
 | `$D/lock.sh unlock --phone` | Prints a phone approval link and exits at once (see "Phone approval" below). If already unlocked, 0 without a link |
 | `$D/lock.sh phone add [--page URL]` | Registers phone approval (at the Mac). After Touch ID, opens the `Register Phone Approval` window and waits for the result. Registered 0, [Later], denied or timed out 6, a session without a screen (SSH and so on) 1 |
+| `$D/lock.sh settings --phone [--idle TIME] [--max TIME]` | Prints a phone approval link for a time settings change and exits at once ("Settings change" below). TIME is `1d2h30m` · `6h` · `45m` · `0` (off), at most 30 days. A field not given keeps its current value. Same values: 0 without a link; bad format or both 0: 2; phone approval not registered: 1 |
 | `$D/lock.sh phone remove` | Removes the phone approval registration. It does not lower security, so it is removed without authentication |
 | `$D/lock.sh phone wait [SEC]` | Waits for the result of the last phone request (registration or approval). 0 on success, 6 if denied or timed out |
 
@@ -124,6 +125,17 @@ Unlocking (while away)
 
 - Why the link is printed first and the command exits: the AI's command tool shows output only after the command ends. A detached waiting process receives the response and leaves the result in `phone.json` in the settings folder. A new request ends the old waiting process
 - The AI runs `unlock --phone` only when the user asks (same rule as `unlock`). If the user receives an approval link they did not ask for, tell them not to open it
+
+Settings change (away from the Mac)
+1. When the user asks to change the lock times, the AI runs `lock.sh settings --phone --idle <time>` (or `--max`) with the values the user stated. If it is unclear which field they mean, ask first
+2. Pass the link and wait as for the unlock (background `phone wait`, end the response)
+3. The approval page title is `키링 잠금 설정 변경` (Change keyring lock settings), and the `바뀌는 설정` (New settings) field shows lines like `마지막 사용 후: 2시간 → 6시간` and `최대 유지: 1일 (그대로)`. If the values differ from the request, do not approve
+4. On approval the waiting process opens the master key with the phone value, saves the new settings and rotates the salt. Result line: `잠금 설정을 바꿨습니다: 마지막 사용 후 6시간, 최대 유지 1일 (열려 있는 키링에 적용)` (changed the lock settings ... applied to the unlocked keyring). If the keyring is locked it ends with `(다음 잠금 해제부터 적용)` (applies from the next unlock)
+
+- Why each change needs its own approval instead of allowing it for the whole session: in a session opened with phone approval, the AI or another process runs the commands. If the session state alone allowed changes, the lock times could keep growing without the user knowing
+- The phone response carries the approved values, and they are saved only when they match the request. If the lock settings changed after the request (another change, a registration change, the salt rotation of an unlock), nothing is saved
+- A running unlocked agent restarts with the new settings (same as Lock tab [Save]). The max hold start time is reset then
+- Turning the lock on or off and registering phone approval still happen only at the Mac
 - Changing the approval page URL requires registering the passkey again (the passkey is bound to the page domain). `--page` is for another URL used in tests
 
 Removing the registration

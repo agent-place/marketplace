@@ -251,7 +251,7 @@ function phoneLink(base) {
   }
   out(`폰 승인 링크(${phone.minutes(r.exp - Math.floor(Date.now() / 1000))}분 안에 폰에서 열고 지문으로 승인):`);
   out(r.url);
-  out('결과 확인: keyring.js phone wait');
+  out('링크를 사용자에게 먼저 전달하십시오. 결과 확인: keyring.js phone wait (백그라운드로 실행)');
   return 0;
 }
 

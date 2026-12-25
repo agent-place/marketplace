@@ -23,12 +23,13 @@ var KS = (function () {
   function rnd(n) { return crypto.getRandomValues(new Uint8Array(n)); }
 
   // 요청(v2, URL # 뒤 base64url 바이트) 해석과 검사. 형식이 하나라도 어긋나면 예외
-  // [0]=2 [1]=op(1 reg · 2 unlock) [2]=중계 번호(RELAYS) [3..18]=rid(중계 경로 = b64u(rid)) [19..22]=exp(u32 BE)
+  // [0]=2 [1]=op(1 reg · 2 unlock · 3 cfg) [2]=중계 번호(RELAYS) [3..18]=rid(중계 경로 = b64u(rid)) [19..22]=exp(u32 BE)
   // [23..87]=epk(65, 압축 안 함) [88..119]=s1(salt) [120]=n [121..]=기기 표시(UTF-8, n <= 96)
+  // cfg 는 기기 표시 뒤에 16바이트: 지금 idleSec · maxSec, 새 idleSec · maxSec(각 u32 BE, 30일 이하)
   function parseRequest(hash, nowSec) {
     var b = fromB64u(hash);
     if (b.length < 121 || b[0] !== 2) throw new Error('version');
-    var op = b[1] === 1 ? 'reg' : b[1] === 2 ? 'unlock' : '';
+    var op = b[1] === 1 ? 'reg' : b[1] === 2 ? 'unlock' : b[1] === 3 ? 'cfg' : '';
     if (!op) throw new Error('op');
     if (b[2] >= RELAYS.length) throw new Error('relay');
     var rid = b.slice(3, 19);
@@ -36,10 +37,17 @@ var KS = (function () {
     var epk = b.slice(23, 88);
     if (epk[0] !== 4) throw new Error('epk');
     var n = b[120];
-    if (n > 96 || b.length !== 121 + n) throw new Error('name');
-    var name = new TextDecoder('utf-8', { fatal: true }).decode(b.slice(121));
+    var extra = op === 'cfg' ? 16 : 0;
+    if (n > 96 || b.length !== 121 + n + extra) throw new Error('name');
+    var name = new TextDecoder('utf-8', { fatal: true }).decode(b.slice(121, 121 + n));
+    var cfg = null;
+    if (extra) {
+      var u = function (i) { var o = 121 + n + i * 4; return (b[o] * 16777216) + (b[o + 1] << 16) + (b[o + 2] << 8) + b[o + 3]; };
+      cfg = { idleOld: u(0), maxOld: u(1), idle: u(2), max: u(3) };
+      if ([cfg.idleOld, cfg.maxOld, cfg.idle, cfg.max].some(function (x) { return x > 2592000; }) || (!cfg.idle && !cfg.max)) throw new Error('cfg');
+    }
     if (exp < nowSec) throw new Error('expired');
-    return { v: 2, op: op, rid: b64u(rid), relay: RELAYS[b[2]] + b64u(rid), exp: exp, epk: b64u(epk), s1: b64u(b.slice(88, 120)), name: name };
+    return { v: 2, op: op, rid: b64u(rid), relay: RELAYS[b[2]] + b64u(rid), exp: exp, epk: b64u(epk), s1: b64u(b.slice(88, 120)), name: name, cfg: cfg };
   }
 
   // 다음 salt(s2) = SHA-256("agent-keyring/phone-s2" || rid). 링크에 담지 않고 양쪽이 계산한다

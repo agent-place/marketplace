@@ -233,6 +233,7 @@ macOS에서는 저장한 암호를 Touch ID로 잠글 수 있다. 기본값은 �
 | `scripts/lock.sh unlock` | Touch ID 창을 표시해 잠금을 해제한다 |
 | `scripts/lock.sh unlock --phone` | 폰 지문 승인 링크를 표시하고 바로 끝난다. 결과는 `lock.sh phone wait` 로 확인한다 |
 | `scripts/lock.sh phone add` | Touch ID로 확인한 뒤 폰 승인 등록 창(링크와 QR)을 표시한다. 이미 등록돼 있으면 다시 등록할지 묻는다. Mac 화면 앞에서만 실행할 수 있다 |
+| `scripts/lock.sh settings --phone --idle 6h` | 잠금 시간 설정을 바꾸는 폰 승인 링크를 표시하고 바로 끝난다. 폰 페이지에 바뀌는 값이 보이고, 지문으로 승인하면 저장된다. `--idle`(마지막 사용 후) · `--max`(최대 유지), 시간은 `1d2h30m` · `6h` · `45m` · `0`(사용 안 함) |
 | `scripts/lock.sh phone remove` · `phone wait` | 폰 승인 등록 삭제 · 결과 대기 |
 
 **유지 시간 규칙**
@@ -758,6 +759,7 @@ Invoke-WithKeyring GITHUB:PW { Invoke-RestMethod https://api.github.com/user -He
 
 | 버전 | 주요 변경 |
 |---|---|
+| 3.8.0 | 폰 승인으로 잠금 시간 변경(macOS): `lock.sh settings --phone`, 승인 페이지에 바뀌는 값 표시, 변경마다 지문 승인. 폰 승인 링크 출력의 안내 문구를 "링크를 먼저 전달하고 phone wait 는 백그라운드로" 로 수정 |
 | 3.7.1 | 폰 승인 해제 안내 수정: 승인 링크를 전달한 응답에서 `phone wait` 를 기다리지 않음(백그라운드 실행 후 응답 종료). 원격 · 폰 사용자에게 링크가 보이지 않던 문제 |
 | 3.7.0 | macOS 메뉴 막대 잠금 경고: 잠기기 1분 전부터 아이콘 깜빡임("동작 줄이기"면 주황색 아이콘), 메뉴 "계속 쓰기"(마지막 사용 후 시간 잠금을 미룸), 1분 미만 남은 시간은 초 단위, 아이콘에 마우스를 올리면 초 단위 남은 시간 |
 | 3.6.0 | 폰 승인(선택, macOS · 리눅스): 폰 지문으로 잠금 해제, 잠금 탭 [저장] 뒤 등록 · `phone add` · `phone remove`, 리눅스 PIN 분실 시 폰 승인으로 새 PIN, SSH에서 시작한 상주 프로그램은 잠길 때 종료, 실행 파일 이름 `keyring`, 구버전 잔여물 정리 안내 |

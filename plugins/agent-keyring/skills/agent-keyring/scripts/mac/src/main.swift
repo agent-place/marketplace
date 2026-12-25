@@ -95,6 +95,8 @@ case "phone-add":
     PhoneUnlock.cmdAdd(Array(args.dropFirst()))
 case "phone-unlock":
     PhoneUnlock.cmdUnlock()
+case "phone-settings":
+    PhoneUnlock.cmdSettings(Array(args.dropFirst()))
 case "phone-remove":
     PhoneUnlock.cmdRemove()
 case "phone-cancel":

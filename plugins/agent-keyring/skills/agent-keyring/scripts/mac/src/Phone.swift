@@ -139,8 +139,9 @@ enum PhoneUnlock {
     }
 
     /// 요청(v2): 링크 # 뒤에 바이트를 이어 붙여 base64url 로 담는다(QR 을 작게).
-    /// [0]=2 [1]=op(1 reg · 2 unlock) [2]=중계 번호 [3..18]=rid(중계 경로 = b64u(rid)) [19..22]=exp(u32 BE) [23..87]=epk(65) [88..119]=s1 [120]=n [121..]=기기 표시(UTF-8, n 바이트)
-    static func makeRequest(page: String, op: String, s1: Data, name: String) throws -> Request {
+    /// [0]=2 [1]=op(1 reg · 2 unlock · 3 cfg) [2]=중계 번호 [3..18]=rid(중계 경로 = b64u(rid)) [19..22]=exp(u32 BE) [23..87]=epk(65) [88..119]=s1 [120]=n [121..]=기기 표시(UTF-8, n 바이트)
+    /// cfg 는 기기 표시 뒤에 바뀌는 설정 16바이트(지금 idleSec · maxSec, 새 idleSec · maxSec, 각 u32 BE)를 붙인다. 승인 페이지가 이 값을 보인다
+    static func makeRequest(page: String, op: String, s1: Data, name: String, cfg: Data? = nil) throws -> Request {
         let eph = P256.KeyAgreement.PrivateKey()
         let rid = rnd(16)
         let relay = relays[0] + b64u(rid)
@@ -148,7 +149,7 @@ enum PhoneUnlock {
         var shown = name
         while shown.utf8.count > maxName { shown.removeLast() }
         let nm = Data(shown.utf8)
-        var b = Data([2, op == "reg" ? 1 : 2, 0])
+        var b = Data([2, op == "reg" ? 1 : op == "cfg" ? 3 : 2, 0])
         b.append(rid)
         let e = UInt32(truncatingIfNeeded: exp)
         b.append(contentsOf: [UInt8(e >> 24), UInt8((e >> 16) & 0xff), UInt8((e >> 8) & 0xff), UInt8(e & 0xff)])
@@ -156,6 +157,7 @@ enum PhoneUnlock {
         b.append(s1)
         b.append(UInt8(nm.count))
         b.append(nm)
+        if let cfg = cfg { b.append(cfg) }
         return Request(eph: eph, rid: rid, op: op, relay: relay, exp: exp, url: page + "#" + b64u(b))
     }
 
@@ -371,7 +373,7 @@ enum PhoneUnlock {
                     "Phone registration link (open it on the phone within \(minutes(waitSec)) min, pick or create the passkey, then approve with the fingerprint):"))
             print(r.url)
             if FileManager.default.fileExists(atPath: qrPath) { print("QR: \(qrPath)") }
-            print(L("결과 확인: lock.sh phone wait", "Check the result: lock.sh phone wait"))
+            print(L("링크를 사용자에게 먼저 전달하십시오. 결과 확인: lock.sh phone wait (백그라운드로 실행)", "Pass the link to the user first. Check the result: lock.sh phone wait (run in the background)"))
             exit(0)
         } catch { Client.finish(error) }
     }
@@ -411,7 +413,7 @@ enum PhoneUnlock {
             print(L("폰 승인 링크(\(minutes(waitSec))분 안에 폰에서 열고 지문으로 승인):",
                     "Phone approval link (open it on the phone within \(minutes(waitSec)) min and approve with the fingerprint):"))
             print(r.url)
-            print(L("결과 확인: lock.sh phone wait", "Check the result: lock.sh phone wait"))
+            print(L("링크를 사용자에게 먼저 전달하십시오. 결과 확인: lock.sh phone wait (백그라운드로 실행)", "Pass the link to the user first. Check the result: lock.sh phone wait (run in the background)"))
             exit(0)
         } catch { Client.finish(error) }
     }
@@ -473,7 +475,12 @@ enum PhoneUnlock {
         }
         // 기다리는 사이 [나중에]로 취소했거나 새 요청이 왔으면 응답을 적용하지 않는다
         guard current(id) else { exit(0) }
-        let (ok, msg) = op == "reg" ? finishReg(o, lock: lock, raw: raw, body: b) : finishUnlock(o, lock: lock, raw: raw, body: b)
+        let (ok, msg): (Bool, String)
+        switch op {
+        case "reg": (ok, msg) = finishReg(o, lock: lock, raw: raw, body: b)
+        case "cfg": (ok, msg) = finishSettings(o, lock: lock, raw: raw, body: b)
+        default: (ok, msg) = finishUnlock(o, lock: lock, raw: raw, body: b)
+        }
         finishState(id, op, ok: ok, msg)
         exit(0)
     }
@@ -539,6 +546,133 @@ enum PhoneUnlock {
             }
         }
         return (true, L("폰 승인으로 키링 잠금을 해제했습니다", "Unlocked the keyring with phone approval") + note)
+    }
+
+    // MARK: 잠금 설정 변경
+
+    /// 시간 표기: 1d2h30m · 6h · 45m · 0 · off(0 은 사용 안 함). 30일 이하. 형식이 틀리면 nil
+    static func parseDuration(_ s: String) -> Int? {
+        if s == "0" || s == "off" { return 0 }
+        guard let re = try? NSRegularExpression(pattern: "^(?:(\\d{1,3})d)?(?:(\\d{1,4})h)?(?:(\\d{1,6})m)?$"),
+              let m = re.firstMatch(in: s, range: NSRange(s.startIndex..., in: s)), !s.isEmpty else { return nil }
+        var total = 0
+        for (i, unit) in [86_400, 3_600, 60].enumerated() {
+            if let r = Range(m.range(at: i + 1), in: s), let n = Int(s[r]) { total += n * unit }
+        }
+        return total > 0 && total <= Vault.maxSec ? total : nil
+    }
+
+    /// 사람이 읽는 시간. 0 은 사용 안 함
+    static func durationText(_ sec: Int) -> String {
+        if sec <= 0 { return L("사용 안 함", "off") }
+        let d = sec / 86_400, h = sec % 86_400 / 3_600, m = sec % 3_600 / 60
+        var parts: [String] = []
+        if d > 0 { parts.append(L("\(d)일", "\(d)d")) }
+        if h > 0 { parts.append(L("\(h)시간", "\(h)h")) }
+        if m > 0 || parts.isEmpty { parts.append(L("\(max(1, m))분", "\(max(1, m))m")) }
+        return parts.joined(separator: " ")
+    }
+
+    static func settingsText(idle: Int, max: Int) -> String {
+        L("마지막 사용 후 \(durationText(idle)), 최대 유지 \(durationText(max))",
+          "after last use \(durationText(idle)), max hold \(durationText(max))")
+    }
+
+    static func u32(_ v: Int) -> Data {
+        let e = UInt32(truncatingIfNeeded: v)
+        return Data([UInt8(e >> 24), UInt8((e >> 16) & 0xff), UInt8((e >> 8) & 0xff), UInt8(e & 0xff)])
+    }
+
+    /// phone-settings [--idle DUR] [--max DUR]: 잠금 시간 설정을 바꾸는 폰 승인 링크를 출력한다. 승인 페이지에 바뀌는 값이 보이고,
+    /// 지문으로 승인하면 대기 프로세스가 새 설정을 저장한다(Touch ID 로 저장하는 잠금 탭과 같은 수준의 사람 확인). 결과는 phone-wait.
+    /// 값은 사용자가 정한 것만 넣는다. 주지 않은 칸은 지금 값을 유지한다
+    static func cmdSettings(_ a: [String]) -> Never {
+        let usage = L("사용법: keyring phone-settings [--idle 시간] [--max 시간] (시간: 1d2h30m · 6h · 45m · 0(사용 안 함))",
+                      "Usage: keyring phone-settings [--idle DUR] [--max DUR] (DUR: 1d2h30m · 6h · 45m · 0 (off))")
+        var idleArg: Int?, maxArg: Int?
+        var i = 0
+        while i < a.count {
+            guard i + 1 < a.count, let v = parseDuration(a[i + 1]) else { fail(usage, 2) }
+            switch a[i] {
+            case "--idle" where idleArg == nil: idleArg = v
+            case "--max" where maxArg == nil: maxArg = v
+            default: fail(usage, 2)
+            }
+            i += 2
+        }
+        guard idleArg != nil || maxArg != nil else { fail(usage, 2) }
+        let (raw, lock) = lockRaw()
+        guard let ph = lock.phone else {
+            fail(L("폰 승인이 등록돼 있지 않습니다. Mac 앞에서 셋업 창의 잠금 탭으로 바꾸십시오.",
+                   "Phone approval is not registered. Change the settings at the Mac in the setup window's Lock tab."), 1)
+        }
+        let cur = lock.settings
+        let idle = idleArg ?? cur.idleSec, maxS = maxArg ?? cur.maxSec
+        guard idle > 0 || maxS > 0 else {
+            fail(L("마지막 사용 후와 최대 유지를 모두 끌 수는 없습니다", "After last use and max hold cannot both be off"), 2)
+        }
+        if idle == cur.idleSec && maxS == cur.maxSec {
+            print(L("이미 같은 설정입니다: ", "Already set: ") + settingsText(idle: idle, max: maxS))
+            exit(0)
+        }
+        do {
+            let macKey = try loadMacKey(ph.se)
+            guard let s1 = fromB64u(ph.s1), s1.count == 32, validPage(ph.page) else {
+                throw ClientError.failed(L("폰 승인 설정 형식 오류", "Malformed phone approval settings"), 1)
+            }
+            let cfg = u32(cur.idleSec) + u32(cur.maxSec) + u32(idle) + u32(maxS)
+            let r = try makeRequest(page: ph.page, op: "cfg", s1: s1, name: deviceName(macKey.publicKey), cfg: cfg)
+            try spawnServe(r, extra: ["lock": raw, "s2": b64u(s2(r.rid)), "idle": idle, "max": maxS])
+            print(L("잠금 설정 변경: ", "Lock settings change: ") + settingsText(idle: cur.idleSec, max: cur.maxSec) + " -> " + settingsText(idle: idle, max: maxS))
+            print(L("폰 승인 링크(\(minutes(waitSec))분 안에 폰에서 열고 바뀌는 설정을 확인한 뒤 지문으로 승인):",
+                    "Phone approval link (open it on the phone within \(minutes(waitSec)) min, check the new settings, then approve with the fingerprint):"))
+            print(r.url)
+            print(L("링크를 사용자에게 먼저 전달하십시오. 결과 확인: lock.sh phone wait (백그라운드로 실행)", "Pass the link to the user first. Check the result: lock.sh phone wait (run in the background)"))
+            exit(0)
+        } catch { Client.finish(error) }
+    }
+
+    /// 설정 변경 승인 처리. 폰 응답에는 승인한 값(idle · max)이 함께 와야 하고 요청 값과 같아야 한다.
+    /// 요청 뒤 KS_LOCK 이 바뀌었으면(다른 설정 변경 · 등록 변경 · salt 교체) 저장하지 않는다
+    static func finishSettings(_ o: [String: Any], lock: LockFile, raw: String, body b: [String: String]) -> (Bool, String) {
+        guard let ph = lock.phone, b["cred"] == ph.cred,
+              let p1 = b["p1"].flatMap(fromB64u), let p2 = b["p2"].flatMap(fromB64u), p1.count == 32, p2.count == 32,
+              let s2 = o["s2"] as? String, let idle = o["idle"] as? Int, let maxS = o["max"] as? Int,
+              idle >= 0, maxS >= 0, idle <= Vault.maxSec, maxS <= Vault.maxSec else {
+            return (false, L("폰 승인 응답 형식 오류", "Malformed phone approval response"))
+        }
+        guard b["idle"] == String(idle), b["max"] == String(maxS) else {
+            return (false, L("폰에서 승인한 값이 요청과 달라 저장하지 않았습니다", "The values approved on the phone differ from the request; nothing was saved"))
+        }
+        guard let macKey = try? loadMacKey(ph.se), let mk = unwrap(ph, macKey: macKey, prf: p1) else {
+            return (false, L("폰 승인 값으로 마스터 키를 열지 못했습니다", "Could not open the master key with the phone approval"))
+        }
+        guard lock.macValid(mk: mk) else { return (false, L("잠금 설정이 변조됨", "The lock settings were tampered with")) }
+        guard case .found(let curRaw, _) = Client.readLockRaw(), curRaw == raw else {
+            return (false, L("요청 뒤 잠금 설정이 바뀌어 이 승인은 쓸 수 없습니다", "The lock settings changed after the request; this approval cannot be used"))
+        }
+        var next = lock
+        next.settings = .init(idleSec: idle, maxSec: maxS)
+        next.mac = Vault.settingsMac(mk: mk, idleSec: idle, maxSec: maxS, kind: next.kind)
+        // salt 교체: 다음 salt(p2)로 다시 감싼다(잠금 해제와 같음)
+        guard let w = try? wrap(mk: mk, macPub: macKey.publicKey, prf: p2) else {
+            return (false, L("폰 승인 사본을 다시 감싸지 못했습니다", "Could not rewrap the phone approval copy"))
+        }
+        next.phone?.s1 = s2; next.phone?.wepk = w.wepk; next.phone?.box = w.box
+        if let why = saveLock(expect: raw, next: next) {
+            return (false, L("잠금 설정을 저장하지 못했습니다: ", "Could not save the lock settings: ") + why)
+        }
+        // 열려 있는 상주 프로그램은 새 설정으로 다시 시작한다(잠금 탭 [저장]과 같음). 잠겨 있거나 없으면 다음 잠금 해제부터 적용한다
+        var applied = L(" (다음 잠금 해제부터 적용)", " (applies from the next unlock)")
+        if let st = Client.ping(), !Client.isLocked(st) {
+            do {
+                try Client.start(mk: mk, idleSec: idle, maxSec: maxS)
+                applied = L(" (열려 있는 키링에 적용)", " (applied to the unlocked keyring)")
+            } catch {
+                applied = L(" (저장했으나 열려 있는 키링에 적용하지 못함, 다음 잠금 해제부터 적용)", " (saved, but not applied to the unlocked keyring; applies from the next unlock)")
+            }
+        }
+        return (true, L("잠금 설정을 바꿨습니다: ", "Changed the lock settings: ") + settingsText(idle: idle, max: maxS) + applied)
     }
 
     /// unlock.lock 안에서, 풀린 상주 프로그램이 없으면 상주 프로그램을 시작한다(Touch ID 로 먼저 열렸으면 그대로, 잠긴 상주 프로그램은 바꿈)

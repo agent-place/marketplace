@@ -17,6 +17,29 @@
   function knownCred() { try { return localStorage.getItem(CRED_KEY) || ''; } catch (e) { return ''; } }
   function remember(raw) { try { localStorage.setItem(CRED_KEY, KS.b64u(raw)); } catch (e) { /* 저장 못 해도 등록은 됨 */ } }
 
+  // 잠금 시간 표기. 0 은 사용 안 함
+  function dur(sec) {
+    if (!sec) return T('사용 안 함', 'off');
+    var d = Math.floor(sec / 86400), h = Math.floor(sec % 86400 / 3600), m = Math.floor(sec % 3600 / 60), p = [];
+    if (d) p.push(d + T('일', 'd'));
+    if (h) p.push(h + T('시간', 'h'));
+    if (m || !p.length) p.push(Math.max(1, m) + T('분', 'm'));
+    return p.join(' ');
+  }
+
+  // 설정 변경 요청의 바뀌는 값을 줄마다 보인다(바뀌지 않는 칸은 그대로 표시)
+  function showCfg(c) {
+    var box = $('cfg');
+    box.textContent = '';
+    [[T('마지막 사용 후', 'After last use'), c.idleOld, c.idle], [T('최대 유지', 'Max hold'), c.maxOld, c.max]].forEach(function (r) {
+      var line = document.createElement('div');
+      line.className = r[1] === r[2] ? 'same' : 'changed';
+      line.textContent = r[0] + ': ' + (r[1] === r[2] ? dur(r[2]) + T(' (그대로)', ' (unchanged)') : dur(r[1]) + ' → ' + dur(r[2]));
+      box.appendChild(line);
+    });
+    $('cfgRow').hidden = false;
+  }
+
   function secLeft(o) { return Math.max(0, o.exp - Math.floor(Date.now() / 1000)); }
   function fmt(sec) { var m = Math.floor(sec / 60), x = sec % 60; return m + ':' + (x < 10 ? '0' : '') + x; }
 
@@ -106,13 +129,15 @@
       if (req.exp < Math.floor(Date.now() / 1000)) throw new Error(T('요청 시간이 지났습니다', 'The request has expired'));
       setState('', '');
       var payload = req.op === 'reg' ? await register(req) : await unlock(req);
+      // 설정 변경은 승인한 값을 응답에 함께 담는다. 기기는 요청 값과 같을 때만 저장한다
+      if (req.op === 'cfg') { payload.idle = String(req.cfg.idle); payload.max = String(req.cfg.max); }
       setState(T('기기로 보내는 중', 'Sending to the device'), 'busy');
       await send(req.relay, await KS.sealResponse(req, payload));
       done = true;
       mark('ok');
       $('actions').hidden = true;
       $('info').hidden = true;
-      $('title').textContent = req.op === 'reg' ? T('등록했습니다', 'Registered') : T('승인했습니다', 'Approved');
+      $('title').textContent = req.op === 'reg' ? T('등록했습니다', 'Registered') : req.op === 'cfg' ? T('설정 변경을 승인했습니다', 'Settings change approved') : T('승인했습니다', 'Approved');
       closeLater(60);
     } catch (e) {
       setState(String(e && e.message || e), 'err');
@@ -182,7 +207,9 @@
       return;
     }
     if (!window.PublicKeyCredential) { stop(T('이 브라우저는 패스키를 지원하지 않습니다', 'This browser does not support passkeys')); return; }
-    $('title').textContent = req.op === 'reg' ? T('폰 승인 등록', 'Register phone approval') : T('키링 잠금 해제', 'Unlock the keyring');
+    $('title').textContent = req.op === 'reg' ? T('폰 승인 등록', 'Register phone approval') : req.op === 'cfg' ? T('키링 잠금 설정 변경', 'Change keyring lock settings') : T('키링 잠금 해제', 'Unlock the keyring');
+    $('cfgL').textContent = T('바뀌는 설정', 'New settings');
+    if (req.op === 'cfg') showCfg(req.cfg);
     total = Math.max(1, secLeft(req));
     $('info').hidden = false;
     render(req);
