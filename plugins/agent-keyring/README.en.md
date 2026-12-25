@@ -762,6 +762,7 @@ Detailed changes for each version and the actions needed when upgrading are reco
 
 | Version | Main changes |
 |---|---|
+| 3.7.1 | Phone approval unlock guidance fix: the AI does not wait on `phone wait` in the response that passes the approval link (runs it in the background and ends the response). Fixes the link not reaching remote or phone users |
 | 3.7.0 | macOS menu bar lock warning: the icon blinks from 1 minute before locking (an orange icon with "Reduce motion"), menu "계속 쓰기" (Keep Using) postpones a lock from the time-after-last-use rule, remaining time under 1 minute in seconds, hovering over the icon shows the remaining time in seconds |
 | 3.6.0 | Phone approval (optional, macOS and Linux): unlock with a phone fingerprint, registration after [저장] (Save) in the Lock tab, `phone add`, `phone remove`, on Linux a new PIN through phone approval when the PIN is lost, a resident program started from SSH exits when it locks, executable name `keyring`, guidance for cleaning up leftovers of old versions |
 | 3.5.0 | macOS lock improvements. The resident program and the menu bar icon stay after locking (key-ring icon, "잠금 해제…" (Unlock…), "키링 끝내기" (Quit Keyring)), lifetime rules (with and without a maximum time), the resident program became the app bundle "키링" (`scripts/mac/AgentKeyring.app`), `ksagent quit`, a locked resident program unlocks itself with Touch ID, an empty maximum means no maximum time. Automatic reclaim of a stale `sync.lock` whose holder process no longer exists (macOS, Linux) |
