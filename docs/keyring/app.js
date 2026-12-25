@@ -121,17 +121,30 @@
     }
   }
 
-  // 완료 뒤 sec 초가 지나면 창을 닫는다. 브라우저가 막으면(스크립트가 연 창이 아니고 앞 기록이 있는 탭 등) 직접 닫도록 안내한다
+  // 완료 뒤 sec 초가 지나면 창을 닫는다. 완료 상자를 누르면(Enter · Space 포함) 바로 닫는다.
+  // 브라우저가 막으면(스크립트가 연 창이 아니고 앞 기록이 있는 탭 등) 직접 닫도록 안내한다
   function closeLater(sec) {
     var left = sec;
+    var st = $('state');
     var t = setInterval(tick, 1000);
+    st.tabIndex = 0;
+    st.onclick = closeNow;
+    st.onkeydown = function (e) {
+      if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); closeNow(); }
+    };
     function tick() {
       if (left > 0) {
-        setState(T('완료. ' + left + '초 뒤 이 창을 닫습니다', 'Done. This page closes in ' + left + 's'), 'ok');
+        setState(T('완료. 눌러서 닫기 · ' + left + '초 뒤 자동으로 닫힘', 'Done. Tap to close · closes in ' + left + 's'), 'ok tap');
         left--;
         return;
       }
+      closeNow();
+    }
+    function closeNow() {
       clearInterval(t);
+      st.onclick = null;
+      st.onkeydown = null;
+      st.removeAttribute('tabindex');
       window.close();
       setTimeout(function () { setState(T('완료. 이 창을 닫아도 됩니다', 'Done. You can close this page'), 'ok'); }, 500);
     }

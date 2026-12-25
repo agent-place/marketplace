@@ -85,6 +85,9 @@ button.alt { padding: 12px 16px; font-size: 15px; color: var(--accent); backgrou
   border: 2px solid var(--line); border-top-color: var(--accent); border-radius: 50%; animation: spin .8s linear infinite;
 }
 .state.ok { padding: 14px; border-radius: 12px; font-weight: 600; color: var(--ok); background: var(--ok-soft); }
+.state.tap { cursor: pointer; user-select: none; -webkit-user-select: none; -webkit-tap-highlight-color: transparent; }
+.state.tap:active { opacity: .7; }
+.state.tap:focus-visible { outline: 2px solid var(--ok); outline-offset: 2px; }
 .state.err { padding: 12px 14px; border-radius: 12px; color: var(--err); background: var(--err-soft); text-align: left; }
 @keyframes spin { to { transform: rotate(360deg); } }
 
