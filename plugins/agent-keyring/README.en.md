@@ -10,6 +10,16 @@ agent-keyring supports macOS, Windows and Linux. It applies to:
 - Browser: filling the username/password fields on login pages
 - Apps: running an app's login command, filling a login window
 
+**Key features**
+
+- **Values stay out of the conversation**: the AI reads only each item's name, username, website and memo. A secret value is passed as an environment variable to the single command that consumes it
+- **Entry window**: new values are typed by the user into an entry window. Values are never exchanged through the chat
+- **OS store**: values live in the macOS Keychain, Windows Credential Manager or Linux Secret Service. Linux without Secret Service (including Termux) uses an encrypted file store
+- **Sync (optional)**: Bitwarden keeps items in two-way sync across PCs and phones. Internal PCs without internet access exchange items through an encrypted sync folder
+- **Lock (optional)**: stored values are locked with Touch ID on macOS and a PIN on Linux. When you are away from the screen, unlock with fingerprint approval on your phone. Items used by batch jobs can be marked lock-exempt
+- **Import plaintext files**: moves secrets written in plaintext in `.env`, `.netrc`, `.pgpass` and similar files into the keyring. The user chooses whether to remove the originals and keep a backup
+- **Supported agents**: Claude Code, Codex, Gemini CLI, Antigravity
+
 ## Contents
 
 1. [How It Works](#1-how-it-works)
