@@ -25,6 +25,24 @@
         "claude-code"
       ],
       "category": "security"
+    },
+    {
+      "name": "google-gemini",
+      "displayName": "Google Gemini",
+      "source": "./plugins/google-gemini",
+      "description": "사용자 Google 계정의 Gemini 웹 채팅 · Gemini Notebook(NotebookLM) · Antigravity(agy) 프로젝트를 셸 명령 하나로 조회 · 연동 · 제어하는 스킬 (노트북 소스 마크다운 추출 · 노트북으로 새 프로젝트 만들기 · agy 대화 이어 쓰기 포함)",
+      "version": "0.1.0",
+      "author": {
+        "name": "agent-place"
+      },
+      "keywords": [
+        "gemini",
+        "notebooklm",
+        "antigravity",
+        "agy",
+        "ego-browser"
+      ],
+      "category": "productivity"
     }
   ]
 }

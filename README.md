@@ -33,4 +33,5 @@ Codex 를 실행한 뒤 `/plugins` 메뉴에서 설치한다.
 
 | 스킬 | 설명 | 환경 |
 |---|---|---|
+| [google-gemini](plugins/google-gemini/README.md) · [설치](plugins/google-gemini/README.md#3-설치) | Google 계정의 Gemini 웹 채팅 · Gemini Notebook(NotebookLM) · Antigravity(agy) 를 셸 명령으로 조회 · 연동 · 제어하는 스킬. 노트북 소스 마크다운 추출, 노트북으로 새 프로젝트 만들기, agy 대화 이어 쓰기 포함 | Windows (macOS · 리눅스 미검증, ego-browser · agy 필요) |
 | [agent-keyring](plugins/agent-keyring/README.md) (에이전트 키링) · [설치](plugins/agent-keyring/README.md#2-설치) | AI 가 로그인 자동화(터미널 · 브라우저 · 앱)에서 아이디 · 암호 · 토큰을 대화에 드러내지 않고 꺼내 쓰는 스킬. 값은 macOS 키체인 · Windows 자격 증명 관리자에만 두고, 입력을 처리하는 명령 하나에만 넣는다. 입력창 저장, PC 간 암호화 동기화(비공개 git · 폴더), 업데이트 포함 | macOS · Windows |
