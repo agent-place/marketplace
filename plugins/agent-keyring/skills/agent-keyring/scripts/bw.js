@@ -587,6 +587,7 @@ function kcReadRaw(name) {
  * @return {?{user: string, pw: string}}
  */
 function kcRead(name) {
+  holdGuard();
   const it = kcReadRaw(name);
   if (!it) {
     return null;
@@ -646,6 +647,28 @@ let LOCK_ON = null;
 
 /** 값이 봉인 형식(ks1:)인지 */
 const isSealed = (v) => typeof v === 'string' && v.startsWith(SEAL_PREFIX);
+
+// 임시 잠금(사용 차단)을 이 프로세스에서 이미 풀었거나 걸려 있지 않음을 확인했는지
+let HOLD_OK = false;
+
+/** 임시 잠금(사용 차단)이 걸려 있는지: 잠금을 쓰지 않고 설정 폴더에 hold.json 이 있다(lock.sh lock 이 건다. 값은 암호화하지 않음) */
+function holdOn() {
+  return !lockOn() && $.NSFileManager.defaultManager.fileExistsAtPath(`${CONF_DIR}/hold.json`);
+}
+
+/**
+ * 값을 읽기 전에 부른다. 임시 잠금이 걸려 있으면 keyring hold-release 로 승인(Touch ID)을 받아 푼다.
+ * 받지 못하면 KsError 6(KS_NO_PROMPT=1 이면 창 없이). 한 프로세스에서 한 번만 확인한다
+ */
+function holdGuard() {
+  if (HOLD_OK) {
+    return;
+  }
+  if (holdOn()) {
+    agent(['hold-release']);
+  }
+  HOLD_OK = true;
+}
 
 /** 잠금을 쓰는지(keyring/KS_LOCK 항목이 있는지. 값은 읽지 않음) */
 function lockOn() {
@@ -781,9 +804,12 @@ function openOne(name, user, site, value) {
   return r.values[0];
 }
 
-/** 평문 값 하나를 봉인한다(ks1:) */
+/** 평문 값 하나를 봉인한다(ks1:). 잠금 제외 항목이면 상주 프로그램이 평문을 그대로 돌려주고, 그 값을 그대로 쓴다 */
 function sealOne(name, user, site, pw) {
   const v = agentRequest('seal', [{ name, user: user || '', site: site || '', pw: pw || '' }]).values[0];
+  if (v === (pw || '') && !isSealed(v)) {
+    return v;
+  }
   if (!isSealed(v)) {
     throw new KsError(`키링 잠금으로 봉인하지 못했습니다: ${PREFIX}${name}`, 1);
   }
@@ -1621,6 +1647,7 @@ function kcAttr(text, key) {
  * @return {?string}
  */
 function kcPassword(svc) {
+  holdGuard();
   let hexAll = '';
   for (let i = 1; ; i++) {
     // 계정(-a)으로 거르지 않는다. NSTask 가 한글 계정 이름을 자모 분리형으로 바꿔 찾지 못하고, 2.x 는 이름마다 항목 하나만 둔다
@@ -1816,6 +1843,9 @@ function durText(sec) {
   return parts.length ? parts.join(' ') : '1분 미만';
 }
 
+/** 결과 줄 끝에 붙이는 잠금 제외 수(", 잠금 제외 N개"). 없으면 빈 문자열 */
+const exemptText = (ex) => (Array.isArray(ex) && ex.length ? `, 잠금 제외 ${ex.length}개` : '');
+
 /** 설정 요약 "마지막 사용 후 <기간>, 최대 <기간>" */
 const lockSettingsText = (idleSec, maxSec) => `마지막 사용 후 ${durText(idleSec)}, 최대 ${durText(maxSec)}`;
 
@@ -1838,8 +1868,18 @@ function lockInput() {
   }
   const idleSec = sec(o.idleSec, '마지막 사용 후 시간');
   const maxSec = sec(o.maxSec, '최대 시간');
+  const input = { idleSec, maxSec };
   // kind 는 시험 빌드의 감싸기 종류를 고르는 전달용. 배포 keyring 은 test 를 거부한다
-  return o.kind === undefined ? { idleSec, maxSec } : { idleSec, maxSec, kind: o.kind };
+  if (o.kind !== undefined) {
+    input.kind = o.kind;
+  }
+  if (o.exempt !== undefined) {
+    if (!Array.isArray(o.exempt) || o.exempt.some((n) => typeof n !== 'string' || !NAME_RE.test(n) || n.startsWith('KS_'))) {
+      throw new KsError('입력 형식 오류: exempt 는 항목 이름 배열', 1);
+    }
+    input.exempt = o.exempt;
+  }
+  return input;
 }
 
 /** pid 프로세스가 없다고 확인됐으면 false. 권한 없음 · 실행 실패 등 확인하지 못한 경우는 살아 있는 것으로 본다(불확실하면 회수하지 않음) */
@@ -1986,7 +2026,10 @@ function sealTargets(list) {
     const res = agentRequest('seal', b.map((x) => x.item));
     batch.forEach((t, k) => {
       const v = res.values[k];
-      if (!isSealed(v)) {
+      if (!t.ks && v === t.pw && !isSealed(v)) {
+        // 잠금 제외 항목: 상주 프로그램이 평문을 그대로 돌려줌(봉인하지 않고 그대로 둠)
+        t.exempt = true;
+      } else if (!isSealed(v)) {
         failed.push(t.name);
       } else if (t.ks) {
         kcWrite(t.name, t.user, t.pw, v);
@@ -2026,22 +2069,63 @@ function ledgerFollow(list) {
 }
 
 /**
+ * 열린 상주 프로그램이 설정 HMAC 을 확인한 잠금 제외 목록. 열려 있지 않거나 예전 상주 프로그램이면 null
+ * @return {?string[]}
+ */
+function agentExempt() {
+  const st = agentJson(['status']);
+  return st && st.state === 'open' && Array.isArray(st.exempt) ? st.exempt : null;
+}
+
+/**
+ * KS_LOCK 의 잠금 제외 목록(표시용. HMAC 은 확인하지 않음). 잠금을 쓰지 않거나 읽지 못하면 빈 배열
+ * @return {string[]}
+ */
+function lockExemptNames() {
+  try {
+    const cur = kcReadRaw(LOCK_ITEM);
+    const ex = cur ? JSON.parse(cur.pw).exempt : null;
+    return Array.isArray(ex) ? ex.filter((n) => typeof n === 'string') : [];
+  } catch (e) {
+    return [];
+  }
+}
+
+/**
  * 봉인되지 않은 항목을 봉인한다(force 면 ks1: 로 시작하는 평문도 — 켜기 직전에는 모든 값이 평문). 잠금을 쓰고 열려 있어야 한다.
+ * 잠금 제외 항목(상주 프로그램이 확인한 목록)은 봉인하지 않고, 봉인돼 있으면 열어 평문으로 쓴다(제외로 바꾼 뒤 · 중단된 저장을 다음 잠금 해제에서 맞춤).
  * sync.lock 안에서 부른다. 기다리는 동안 다른 프로세스가 잠금을 껐을 수 있으므로 KS_LOCK 을 다시 확인하고, 없으면 아무것도 하지 않는다
+ * @return {{count: number, failed: string[], unreadable: string[], freed: number, freeFailed: string[]}}
  */
 function sealPlainItems(force) {
   LOCK_ON = null;
   if (!lockOn()) {
-    return { count: 0, failed: [], unreadable: [] };
+    return { count: 0, failed: [], unreadable: [], freed: 0, freeFailed: [] };
   }
   const t = lockTargets();
-  // 평문이 우연히 ks1: 로 시작하는 항목을 먼저 봉인한다(도중에 멈춰도 남는 것은 보통 값)
-  const todo = t.list.filter((x) => force || !isSealed(x.pw)).sort((a, b) => Number(isSealed(b.pw)) - Number(isSealed(a.pw)));
+  const ex = agentExempt() || [];
+  const isEx = (x) => !x.ks && ex.indexOf(x.name) >= 0;
+  // 평문이 우연히 ks1: 로 시작하는 항목을 먼저 봉인한다(도중에 멈춰도 남는 것은 보통 값). 잠금 제외라도 ks1: 로 시작하는 평문은 봉인한다(구분할 수 없음)
+  const todo = t.list.filter((x) => (force ? !isEx(x) || isSealed(x.pw) : !isSealed(x.pw) && !isEx(x)))
+    .sort((a, b) => Number(isSealed(b.pw)) - Number(isSealed(a.pw)));
   const failed = todo.length ? sealTargets(todo) : [];
-  if (todo.length) {
-    ledgerFollow(todo);
+  const sealed = todo.filter((x) => !x.exempt);
+  // 잠금 제외인데 봉인돼 있는 항목은 열어 평문으로 쓴다
+  const free = force ? [] : t.list.filter((x) => isEx(x) && isSealed(x.pw));
+  const freeFailed = [];
+  if (free.length) {
+    const r = openMany(free.map((x) => ({ name: x.name, user: x.user, site: x.site, value: x.pw })));
+    free.forEach((x, i) => {
+      const v = r.values[i];
+      if (typeof v !== 'string' || isSealed(v) || !writeLocal(x.name, { user: x.user, site: x.site, memo: x.memo, pw: v }, x.row, v)) {
+        freeFailed.push(x.name);
+      }
+    });
   }
-  return { count: todo.length - failed.length, failed, unreadable: t.unreadable };
+  if (sealed.length || free.length) {
+    ledgerFollow(sealed.concat(free));
+  }
+  return { count: sealed.length - failed.length, failed, unreadable: t.unreadable, freed: free.length - freeFailed.length, freeFailed };
 }
 
 function lockProblemLines(r) {
@@ -2051,6 +2135,9 @@ function lockProblemLines(r) {
   }
   if (r.unreadable.length) {
     lines.push(`실패: 값을 읽지 못해 암호화하지 못한 항목: ${r.unreadable.join(', ')}`);
+  }
+  if (r.freeFailed && r.freeFailed.length) {
+    lines.push(`실패: 잠금 제외 항목을 평문으로 쓰지 못함: ${r.freeFailed.join(', ')}`);
   }
   return lines;
 }
@@ -2087,7 +2174,7 @@ function lockEnable(input0) {
   if (!res) {
     throw syncBusy();
   }
-  const line = `잠금을 켰습니다: 항목 ${res.value.count}개 암호화, ${lockSettingsText(input.idleSec, input.maxSec)}`;
+  const line = `잠금을 켰습니다: 항목 ${res.value.count}개 암호화, ${lockSettingsText(input.idleSec, input.maxSec)}${exemptText(input.exempt)}`;
   const problems = lockProblemLines(res.value);
   if (problems.length) {
     throw new KsError([line].concat(problems, ['잠금은 켜졌습니다. 잠금 해제 때 남은 항목을 다시 암호화합니다']).join('\n'), 1);
@@ -2174,10 +2261,14 @@ function lockSettings(input0) {
   if (input.phoneReg) {
     body.phoneReg = true;
   }
+  // 잠금 제외: 주지 않으면 keyring 이 지금 목록을 그대로 둔다
+  if (input.exempt) {
+    body.exempt = input.exempt;
+  }
   const next = agent(['settings'], JSON.stringify(body), true).trim();
   kcWrite(LOCK_ITEM, cur.user, next);
   const res = withSyncLock(60, () => sealPlainItems(false));
-  const line = `잠금 설정을 바꿨습니다: ${lockSettingsText(input.idleSec, input.maxSec)}`;
+  const line = `잠금 설정을 바꿨습니다: ${lockSettingsText(input.idleSec, input.maxSec)}${exemptText(input.exempt || lockExemptNames())}`;
   const problems = res ? lockProblemLines(res.value) : [];
   if (problems.length) {
     throw new KsError([line].concat(problems).join('\n'), 1);
@@ -2198,7 +2289,14 @@ function lockReseal() {
   if (problems.length) {
     throw new KsError(problems.join('\n'), 1);
   }
-  return res.value.count ? `남은 평문 항목 ${res.value.count}개를 암호화했습니다` : '';
+  const out = [];
+  if (res.value.count) {
+    out.push(`남은 평문 항목 ${res.value.count}개를 암호화했습니다`);
+  }
+  if (res.value.freed) {
+    out.push(`잠금 제외 항목 ${res.value.freed}개를 평문으로 바꿨습니다`);
+  }
+  return out.join('\n');
 }
 
 /**
@@ -2300,14 +2398,22 @@ function lockStatus() {
   }
   const lines = [];
   if (st.state === 'off') {
+    if (holdOn()) {
+      const h = readJsonSafe(`${CONF_DIR}/hold.json`);
+      const at = h && typeof h.at === 'number' ? ` (${shortTime(h.at * 1000)})` : '';
+      return `잠금: 사용 안 함, 임시 잠금(사용 차단) 걸림${at} (lock.sh unlock)`;
+    }
     return '잠금: 사용 안 함';
   }
+  // 잠금 제외 항목(잠겨 있어도 승인 없이 쓰임)
+  const ex = lockExemptNames();
+  const exLine = ex.length ? [`잠금 제외: ${ex.length}개 (${ex.join(', ')})`] : [];
   if (st.state === 'locked') {
     lines.push('잠금: 잠김 (lock.sh unlock)');
     if (st.last && st.last.reason) {
       lines.push(`마지막 잠김: ${LOCK_REASON[st.last.reason] || st.last.reason} (${shortTime(st.last.at * 1000)})`);
     }
-    return lines.concat(phoneLines()).join('\n');
+    return lines.concat(exLine, phoneLines()).join('\n');
   }
   const idle = st.idleSec > 0 ? `마지막 사용 후 ${durText(st.idleSec)} 뒤 잠김, ` : '';
   // 최대 시각은 잠금 해제 시각 + 최대 시간(maxAt). 예전 keyring 응답에 없으면 다음 잠김 시각
@@ -2322,7 +2428,7 @@ function lockStatus() {
   } else if (left > 0 && left <= 86400) {
     lines.push(`${Math.ceil(left / 3600)}시간 뒤 잠김`);
   }
-  return lines.concat(phoneLines()).join('\n');
+  return lines.concat(exLine, phoneLines()).join('\n');
 }
 
 /**
@@ -3938,9 +4044,18 @@ function cmdSetup() {
     state.folder.values = r.values.folder;
     state.folder.confirm = r.values.confirmShown;
     state.lock.values = r.values.lock;
+    state.lock.use = r.values.lockUse;
+    state.lock.exempt = r.values.lockExempt;
     error = { text: '', field: '' };
     if (r.action === 'cancel') {
       throw new KsError('취소했습니다', 1);
+    }
+    // 잠금 탭에서 잠금 사용을 끄고 [저장]: 잠금을 쓰고 있으면 잠금 끄기(확인 창), 쓰지 않으면 바꿀 것이 없다
+    if (r.action === 'save' && r.tab === 'lock' && !r.values.lockUse) {
+      if (!state.lock.connected) {
+        return '잠금을 사용하지 않습니다(바꾼 것 없음)';
+      }
+      r.action = 'disconnect';
     }
     if (r.action === 'reset' || (r.action === 'disconnect' && r.tab === 'lock')) {
       // 잠금 끄기 · 키링 초기화: 확인 창 뒤에 실행한다. 실패하면(잠김 등) 이유를 창에 보이고 다시 받는다
@@ -4010,7 +4125,7 @@ function syncState() {
   const bw = conf.bitwarden || {};
   const f = conf.folder || {};
   // 창을 여는 데는 값을 열지 않는다(키링 잠금으로 잠겨 있어도 Touch ID 창 없음). 잠금을 쓰면 API 키는 계정(client_id)만 읽는다
-  const api = lockOn() ? kcInfo(API_ITEM) : kcRead(API_ITEM);
+  const api = lockOn() || holdOn() ? kcInfo(API_ITEM) : kcRead(API_ITEM);
   const bwOn = Boolean(api || kcExists(KEY_ITEM) || readJson(VAULT, null));
   let st = null;
   try {
@@ -4028,7 +4143,7 @@ function syncState() {
     tab: want === 'bitwarden' || want === 'folder' || want === 'lock' ? want : folderOn && !bwOn ? 'folder' : 'bitwarden',
     bitwarden: {
       connected: bwOn,
-      hasSecret: Boolean(api && (lockOn() || api.pw)),
+      hasSecret: Boolean(api && (lockOn() || holdOn() || api.pw)),
       status: bwStatusText(bwOn),
       values: { server: bw.server || reBw.server || 'https://vault.bitwarden.com', id: api ? api.user : reBw.id || '', secret: '', pw: '' },
     },
@@ -4086,12 +4201,16 @@ function lockTabState() {
   const ph = cfg && cfg.phone;
   return {
     connected: on,
+    // 잠금 사용 토글의 처음 값(잠금을 쓰면 켜짐)
+    use: on,
     state,
     // 폰 승인 등록(패스키 ID 앞 8자, 없으면 빈 문자열). 비밀 값 아님
     phone: ph && typeof ph.cred === 'string' ? ph.cred.slice(0, 8) : '',
     status: state === 'off' ? tr('잠금 사용 안 함') : state === 'open' ? tr('잠금 사용 중 (열림)') : tr('잠금 사용 중 (잠김)'),
     check: { se: check.se !== false, keyUsable: check.keyUsable !== false },
     values: { idleD: idle.d, idleH: idle.h, idleM: idle.m, maxD: max.d, maxH: max.h, maxM: max.m },
+    // 잠금 제외 항목(KS_LOCK 의 목록, 표시 · 선택 창의 처음 값). [저장]하면 keyring 이 HMAC 과 함께 다시 쓴다
+    exempt: cfg && Array.isArray(cfg.exempt) ? cfg.exempt.filter((n) => typeof n === 'string') : [],
   };
 }
 
@@ -4132,7 +4251,8 @@ function saveLock(state) {
   if (idleSec > LOCK_MAX_SEC || maxSec > LOCK_MAX_SEC) {
     throw setupError('최대 30일입니다', idleSec > LOCK_MAX_SEC ? 'idleD' : 'maxD');
   }
-  const input = { idleSec, maxSec };
+  // 잠금 제외 항목(선택 창에서 고른 이름). keyring 이 KS_LOCK 에 HMAC 과 함께 쓰고, 봉인 · 평문 전환은 저장 뒤 재봉인에서 한다
+  const input = { idleSec, maxSec, exempt: (state.lock.exempt || []).filter((n) => NAME_RE.test(n) && !n.startsWith('KS_')) };
   // 폰 승인이 등록돼 있지 않으면 keyring 이 저장에 이어 등록 요청을 시작한다(같은 Touch ID, cmdSetup 이 등록 창을 띄움)
   if (!state.lock.phone) {
     input.phoneReg = true;
@@ -4146,8 +4266,12 @@ function saveLock(state) {
 /** 창을 연 채 잠금 동작이 끝난 뒤(실패 포함) 잠금 탭 상태를 다시 읽는다. 사용자가 입력한 칸 값은 유지 */
 function refreshLockState(state) {
   const typed = state.lock.values;
+  const use = state.lock.use;
+  const exempt = state.lock.exempt;
   state.lock = lockTabState();
   state.lock.values = typed;
+  state.lock.use = use;
+  state.lock.exempt = exempt;
 }
 
 /** Bitwarden 탭 상태 줄: 마지막 동기화 시각(bitwarden/base.json) */
@@ -4438,17 +4562,27 @@ function askSync(app, state, error) {
   const warnHeight = Math.max(noteHeight(lockWarn), noteHeight(wrapNote(lockKeyLost(), $.NSColor.systemRedColor)));
   const lockNotes = [
     wrapNote(tr('합계 최대 30일'), $.NSColor.secondaryLabelColor),
-    wrapNote(tr('권장 예시: 마지막 사용 후 15분, 최대 4시간'), $.NSColor.secondaryLabelColor),
+    wrapNote(tr('잠금 사용을 켜면 비어 있는 시간 칸에 권장값(마지막 사용 후 15분, 최대 유지 4시간)을 채웁니다. [저장]을 눌러야 적용됩니다.'), $.NSColor.secondaryLabelColor),
     wrapNote(tr('잠금을 켜면 잠금 해제 때 Touch ID(또는 Apple Watch · 로그인 암호)로 승인합니다. 잠금을 해제한 동안은 승인 없이 값을 씁니다.'), $.NSColor.secondaryLabelColor),
     wrapNote(tr('요청하지 않은 잠금 해제 창은 취소하십시오.'), $.NSColor.secondaryLabelColor),
   ];
   // 폰 승인 상태 줄(등록 칸은 없음: 등록 안 됐으면 [저장]에 이어 등록 창이 뜬다)
   const phoneNote = wrapNote(phoneTabText(state.lock.phone), $.NSColor.labelColor);
   lockNotes.push(phoneNote);
-  const lockHeight = warnHeight + 6 + row * 2 + 4 + lockNotes.reduce((h, n) => h + noteHeight(n) + 2, 0);
+  const lockHeight = row + warnHeight + 6 + row * 3 + 4 + lockNotes.reduce((h, n) => h + noteHeight(n) + 2, 0);
   const formHeight = Math.max(baseHeight, lockHeight);
   const lockView = $.NSView.alloc.initWithFrame($.NSMakeRect(0, 0, width, formHeight));
   let lockTop = formHeight;
+  // 맨 위 줄: 잠금 사용 토글. 켜면 시간 칸을 쓰고(비어 있으면 권장값을 채움), 끄고 [저장]하면 잠금 끄기(확인 창). 처음 상태는 지금 잠금을 쓰는지
+  const useName = $.NSTextField.labelWithString(tr('잠금 사용'));
+  useName.frame = $.NSMakeRect(0, lockTop - row + 3, labelWidth - 8, 18);
+  lockView.addSubview(useName);
+  labels.lockUse = useName;
+  const useSwitch = $.NSSwitch.alloc.initWithFrame($.NSMakeRect(labelWidth, lockTop - row, 42, 24));
+  useSwitch.target = KS_SETUP_CONTROLLER;
+  useSwitch.action = 'lockUseChanged:';
+  lockView.addSubview(useSwitch);
+  lockTop -= row;
   lockWarn.frame = $.NSMakeRect(0, lockTop - warnHeight, width, warnHeight);
   lockView.addSubview(lockWarn);
   lockTop -= warnHeight + 6;
@@ -4475,6 +4609,16 @@ function askSync(app, state, error) {
   };
   addTimeRow(tr('마지막 사용 후'), ['idleD', 'idleH', 'idleM']);
   addTimeRow(tr('최대 유지'), ['maxD', 'maxH', 'maxM']);
+  // 잠금 제외: [선택...] 으로 고르는 창을 연다(잠겨 있어도 승인 없이 쓰는 항목, 값은 암호화하지 않음)
+  const exName = $.NSTextField.labelWithString(tr('잠금 제외'));
+  exName.frame = $.NSMakeRect(0, lockTop - row + 3, labelWidth - 8, 18);
+  lockView.addSubview(exName);
+  labels.lockExempt = exName;
+  const exemptButton = $.NSButton.buttonWithTitleTargetAction(tr('선택...'), KS_SETUP_CONTROLLER, 'lockExemptPick:');
+  exemptButton.sizeToFit;
+  exemptButton.frame = $.NSMakeRect(labelWidth - 6, lockTop - row - 2, Math.max(Number(exemptButton.frame.size.width), 84), 28);
+  lockView.addSubview(exemptButton);
+  lockTop -= row;
   lockTop -= 4;
   lockNotes.forEach((n) => {
     const h = noteHeight(n);
@@ -4550,25 +4694,26 @@ function askSync(app, state, error) {
   // 지금 탭의 연결을 끊는다(확인 창을 한 번 더 띄움). 잘못 누르지 않게 저장 버튼과 떨어진 왼쪽에 둔다
   const off = addButton(tr('해지'), 'setupDisconnect:', '');
   off.button.frame = $.NSMakeRect(pad, pad, off.width, buttonHeight);
-  // 잠금 탭의 왼쪽 버튼(잠금을 쓸 때만): 잠금 끄기(확인 뒤 모두 평문으로, 항목 · 동기화 연결 유지), 키링 초기화(키를 잃은 경우)
-  const lockOff = addButton(tr('잠금 끄기 (데이터 유지)'), 'setupDisconnect:', '');
-  lockOff.button.frame = $.NSMakeRect(pad, pad, lockOff.width, buttonHeight);
+  // 잠금 탭의 왼쪽 버튼(잠금을 쓸 때만): 키링 초기화(키를 잃은 경우). 잠금 끄기는 잠금 사용 토글을 끄고 [저장]
   const lockResetBtn = addButton(tr('키링 초기화'), 'setupReset:', '');
-  lockResetBtn.button.frame = $.NSMakeRect(pad + lockOff.width + 8, pad, lockResetBtn.width, buttonHeight);
+  lockResetBtn.button.frame = $.NSMakeRect(pad, pad, lockResetBtn.width, buttonHeight);
   KS_SYNC_UI = {
-    win, seg, status, note, inputs, labels, confirmRow, lockWarn, phoneNote, okButton: ok.button,
-    lockOn: state.lock.connected, lockBlocked: false,
+    win, seg, status, note, inputs, labels, confirmRow, lockWarn, phoneNote, okButton: ok.button, useSwitch, exemptButton,
+    lockOn: state.lock.connected, lockBlocked: false, lockUse: false,
+    // 잠금 제외로 고른 이름(선택 창에서 바꿈, [저장] 때 적용)
+    exempt: (state.lock.exempt || []).slice(),
     groups: { bitwarden: bwView, folder: fdView, lock: lockView },
     statusText: { bitwarden: state.bitwarden.status, folder: state.folder.status, lock: state.lock.status },
     connected: { bitwarden: state.bitwarden.connected, folder: state.folder.connected, lock: state.lock.connected },
     order,
     errorTab: state.tab,
     errorField: error.field && labels[error.field] ? error.field : '',
-    buttons: [['API 키 링크', link], ['선택...', pick], ['해지', off.button], ['잠금 끄기 (데이터 유지)', lockOff.button], ['키링 초기화', lockResetBtn.button], ['닫기', cancel.button], ['저장', ok.button]],
+    buttons: [['API 키 링크', link], ['선택...', pick], ['잠금 제외 선택...', exemptButton], ['해지', off.button], ['키링 초기화', lockResetBtn.button], ['닫기', cancel.button], ['저장', ok.button]],
     tab: state.tab,
     confirmShown: false,
   };
   syncSetConfirm(Boolean(state.folder.confirm));
+  lockSetUse(Boolean(state.lock.use), false);
   lockApplyCheck(state.lock.check);
   syncShowTab(state.tab);
   win.initialFirstResponder = inputs[syncFirstField(state.tab)].focus;
@@ -4587,6 +4732,8 @@ function askSync(app, state, error) {
     bitwarden: { server: value('server'), id: value('id'), secret: value('secret', true), pw: value('pw', true) },
     folder: { path: value('path'), name: value('name'), pass: value('pass', true), confirm: ui.confirmShown ? value('confirm', true) : '' },
     lock: { idleD: value('idleD'), idleH: value('idleH'), idleM: value('idleM'), maxD: value('maxD'), maxH: value('maxH'), maxM: value('maxM') },
+    lockUse: ui.lockUse,
+    lockExempt: ui.exempt.slice(),
     confirmShown: ui.confirmShown,
   };
   const action = answer === KS_SETUP_OK ? 'save' : answer === KS_SETUP_DISCONNECT ? 'disconnect' : answer === KS_SETUP_RESET ? 'reset' : 'cancel';
@@ -4602,10 +4749,9 @@ function syncShowTab(tab) {
     ui.groups[t].hidden = tab !== t;
   });
   ui.status.stringValue = ui.statusText[tab];
-  // 해지는 Bitwarden · 폴더 탭, 끄기 · 키링 초기화는 잠금 탭(잠금을 쓸 때만)
+  // 해지는 Bitwarden · 폴더 탭, 키링 초기화는 잠금 탭(잠금을 쓸 때만). 잠금 끄기는 잠금 사용 토글
   const lockTab = tab === 'lock';
   ui.buttons.find((b) => b[0] === '해지')[1].hidden = lockTab || !ui.connected[tab];
-  ui.buttons.find((b) => b[0] === '잠금 끄기 (데이터 유지)')[1].hidden = !(lockTab && ui.lockOn);
   ui.buttons.find((b) => b[0] === '키링 초기화')[1].hidden = !(lockTab && ui.lockOn);
   ui.okButton.enabled = !(lockTab && ui.lockBlocked);
   if (ui.note) {
@@ -4639,6 +4785,28 @@ function lockApplyCheck(check) {
   ui.lockWarn.stringValue = text;
   ui.lockWarn.hidden = !text;
   ui.okButton.enabled = !(ui.tab === 'lock' && ui.lockBlocked);
+  // Secure Enclave 가 없어 켤 수 없으면 토글도 막는다
+  ui.useSwitch.enabled = !(ui.lockBlocked && !ui.lockOn);
+}
+
+const LOCK_TIME_KEYS = ['idleD', 'idleH', 'idleM', 'maxD', 'maxH', 'maxM'];
+
+/**
+ * 잠금 사용 토글을 반영한다. 끄면 시간 칸을 막고, 켜면 시간 칸을 쓴다.
+ * fill 이면(사용자가 토글을 켬) 여섯 칸이 모두 비었을 때 권장값(마지막 사용 후 15분, 최대 유지 4시간)을 채운다. 저장은 [저장]에서
+ */
+function lockSetUse(on, fill) {
+  const ui = KS_SYNC_UI;
+  ui.lockUse = on;
+  ui.useSwitch.state = on ? $.NSControlStateValueOn : $.NSControlStateValueOff;
+  if (on && fill && LOCK_TIME_KEYS.every((k) => !ui.inputs[k].get().trim())) {
+    ui.inputs.idleM.set('15');
+    ui.inputs.maxH.set('4');
+  }
+  LOCK_TIME_KEYS.forEach((k) => {
+    ui.inputs[k].focus.enabled = on;
+  });
+  ui.exemptButton.enabled = on;
 }
 
 /** 암호 확인 칸을 보이거나 숨긴다. 숨기면 값을 비운다 */
@@ -4678,7 +4846,9 @@ function syncDescribe() {
     `서버=${ui.inputs.server.get()}`,
     `client_id=${ui.inputs.id.get()}`,
   ].concat(lockTab ? [
+    `잠금사용=${ui.lockUse ? '예' : '아니오'}`,
     `시간=${['idleD', 'idleH', 'idleM', 'maxD', 'maxH', 'maxM'].map((k) => ui.inputs[k].get()).join('/')}`,
+    `제외=${ui.exempt.join(',') || '-'}${ui.exemptButton.enabled ? '' : '(막힘)'}`,
     `경고=${vis(ui.lockWarn) ? ui.lockWarn.stringValue.js : '-'}`,
     `폰=${ui.phoneNote.stringValue.js}`,
     `저장가능=${ui.okButton.enabled ? '예' : '아니오'}`,
@@ -4708,7 +4878,18 @@ function setupScriptStep() {
   if (step.check) {
     lockApplyCheck(Object.assign({ se: true, keyUsable: true }, step.check));
   }
+  // 잠금 사용 토글을 누른 것과 같다(켜면 빈 시간 칸에 권장값)
+  if (typeof step.lockUse === 'boolean') {
+    lockSetUse(step.lockUse, true);
+  }
   Object.keys(step.set || {}).forEach((k) => KS_SYNC_UI.inputs[k].set(step.set[k]));
+  // 잠금 제외 선택 창: {filter?, toggle?: [이름], action?: 'ok' | 'cancel'}. 창을 띄우지 않고 같은 함수로 거르고 체크한다
+  if (step.exemptPick) {
+    const picked = askExempt(null, KS_SYNC_UI.exempt, step.exemptPick);
+    if (picked) {
+      KS_SYNC_UI.exempt = picked;
+    }
+  }
   warn(`[창] ${step.action} ${syncDescribe()}`);
   if (step.snapshot) {
     syncSnapshot(step.snapshot);
@@ -4846,6 +5027,34 @@ function setupController() {
           $.NSApplication.sharedApplication.stopModalWithCode(KS_PHONE_CLOSE);
         },
       },
+      // 잠금 제외 선택 창: 열기 · 찾기 칸 입력 · 체크
+      'lockExemptPick:': {
+        types: ['void', ['id']],
+        implementation: () => {
+          const picked = askExempt($.NSApplication.sharedApplication, KS_SYNC_UI.exempt, null);
+          if (picked) {
+            KS_SYNC_UI.exempt = picked;
+          }
+        },
+      },
+      'exemptFilter:': {
+        types: ['void', ['id']],
+        implementation: () => {
+          exemptLayout();
+        },
+      },
+      'exemptToggled:': {
+        types: ['void', ['id']],
+        implementation: () => {
+          exemptCount();
+        },
+      },
+      'lockUseChanged:': {
+        types: ['void', ['id']],
+        implementation: (sender) => {
+          lockSetUse(Number(sender.state) === Number($.NSControlStateValueOn), true);
+        },
+      },
       'setupSave:': endSetup(KS_SETUP_OK),
       'setupCancel:': endSetup(KS_SETUP_CANCEL),
       'setupDisconnect:': endSetup(KS_SETUP_DISCONNECT),
@@ -4854,6 +5063,129 @@ function setupController() {
   });
   KS_SETUP_CONTROLLER = $.KSBwSetupController.alloc.init;
   return KS_SETUP_CONTROLLER;
+}
+
+// 지금 띄운 잠금 제외 선택 창(askExempt 가 채움)
+let KS_EXEMPT_UI = null;
+const EXEMPT_ROW = 22;
+const EXEMPT_ROWS = 12;
+
+/**
+ * 잠금 제외 항목을 고르는 창. 찾기 칸 · 고정 높이 체크 목록(스크롤) · 선택 수 줄. 목록은 키체인 속성만 읽는다(값은 읽지 않음).
+ * 고른 이름 가운데 키체인에 없는 이름도 "(없음)" 으로 보여 끌 수 있게 한다. 체크한 항목이 먼저, 그다음 이름순
+ * @param {?Object} app NSApplication. script 가 있으면 쓰지 않음
+ * @param {string[]} selected 지금 고른 이름
+ * @param {?{filter?: string, toggle?: string[], action?: string}} script 시험용: 창을 띄우지 않고 찾기 · 체크를 적용한 뒤 창 모습을 표준 오류에 낸다
+ * @return {?string[]} 고른 이름(이름순), 취소하면 null
+ */
+function askExempt(app, selected, script) {
+  let rows = {};
+  try {
+    rows = kcRows();
+  } catch (e) {
+    rows = {};
+  }
+  const names = Object.keys(rows).concat(selected.filter((n) => !rows[n]));
+  const on = (n) => selected.indexOf(n) >= 0;
+  names.sort((a, b) => (on(a) === on(b) ? (a < b ? -1 : a > b ? 1 : 0) : on(a) ? -1 : 1));
+  const width = 440;
+  const listHeight = EXEMPT_ROW * EXEMPT_ROWS;
+  const view = $.NSView.alloc.initWithFrame($.NSMakeRect(0, 0, width, 24 + 6 + listHeight + 6 + 18));
+  const search = $.NSSearchField.alloc.initWithFrame($.NSMakeRect(0, 6 + listHeight + 6 + 18, width, 24));
+  search.placeholderString = tr('찾기 (이름 · 사용자 · 웹사이트)');
+  search.target = KS_SETUP_CONTROLLER;
+  search.action = 'exemptFilter:';
+  view.addSubview(search);
+  const scroll = $.NSScrollView.alloc.initWithFrame($.NSMakeRect(0, 18 + 6, width, listHeight));
+  scroll.hasVerticalScroller = true;
+  scroll.borderType = $.NSBezelBorder;
+  const inner = $.NSView.alloc.initWithFrame($.NSMakeRect(0, 0, width - 20, listHeight));
+  const small = $.NSFont.systemFontOfSize($.NSFont.smallSystemFontSize);
+  const entries = names.map((n) => {
+    const r = rows[n];
+    const box = $.NSButton.checkboxWithTitleTargetAction(n, KS_SETUP_CONTROLLER, 'exemptToggled:');
+    box.state = on(n) ? $.NSControlStateValueOn : $.NSControlStateValueOff;
+    inner.addSubview(box);
+    const subText = r ? [r.user, r.site].filter(Boolean).join(' · ') : tr('(없음)');
+    const sub = $.NSTextField.labelWithString(subText);
+    sub.font = small;
+    sub.textColor = $.NSColor.secondaryLabelColor;
+    sub.lineBreakMode = $.NSLineBreakByTruncatingTail;
+    inner.addSubview(sub);
+    return { name: n, box, sub, text: `${n} ${r ? `${r.user} ${r.site}` : ''}`.toLowerCase() };
+  });
+  scroll.documentView = inner;
+  view.addSubview(scroll);
+  const count = $.NSTextField.labelWithString('');
+  count.font = small;
+  count.textColor = $.NSColor.secondaryLabelColor;
+  count.frame = $.NSMakeRect(0, 0, width, 16);
+  view.addSubview(count);
+  KS_EXEMPT_UI = { search, scroll, inner, entries, count, width, listHeight };
+  exemptLayout();
+  const picked = () => entries.filter((e) => Number(e.box.state) === Number($.NSControlStateValueOn)).map((e) => e.name).sort();
+  if (script) {
+    if (script.filter) {
+      search.stringValue = script.filter;
+      exemptLayout();
+    }
+    (script.toggle || []).forEach((n) => {
+      const e = entries.find((x) => x.name === n);
+      if (e && !e.box.isHidden) {
+        e.box.state = Number(e.box.state) === Number($.NSControlStateValueOn) ? $.NSControlStateValueOff : $.NSControlStateValueOn;
+      }
+    });
+    exemptCount();
+    const shownNames = entries.filter((e) => !e.box.isHidden).map((e) => `${e.name}${Number(e.box.state) === Number($.NSControlStateValueOn) ? '+' : ''}(${e.sub.stringValue.js})`);
+    warn(`[제외 창] 보임=${shownNames.join(',') || '-'} | ${count.stringValue.js} | 스크롤=${scroll.hasVerticalScroller ? '예' : '아니오'} 높이=${listHeight}`);
+    return script.action === 'cancel' ? null : picked();
+  }
+  const alert = $.NSAlert.alloc.init;
+  alert.messageText = tr('잠금 제외 항목');
+  alert.informativeText = tr('체크한 항목은 키링이 잠겨 있어도 Touch ID 없이 쓰이고(SSH · 배치 포함), 값은 암호화하지 않고 저장합니다. 사람이 없는 배치 작업에 쓰는 항목만 고르십시오. [저장]을 눌러야 적용됩니다.');
+  alert.addButtonWithTitle(tr('확인'));
+  alert.addButtonWithTitle(tr('취소'));
+  alert.accessoryView = view;
+  alert.window.initialFirstResponder = search;
+  app.activateIgnoringOtherApps(true);
+  const answer = Number(alert.runModal);
+  KS_EXEMPT_UI = null;
+  // NSAlertFirstButtonReturn
+  return answer === 1000 ? picked() : null;
+}
+
+/** 잠금 제외 선택 창: 찾기 칸에 맞는 항목만 위에서부터 놓고(나머지는 숨김) 목록 높이를 맞춘다 */
+function exemptLayout() {
+  const ui = KS_EXEMPT_UI;
+  if (!ui) {
+    return;
+  }
+  const q = ui.search.stringValue.js.trim().toLowerCase();
+  const shown = ui.entries.filter((e) => !q || e.text.indexOf(q) >= 0);
+  const h = Math.max(ui.listHeight, shown.length * EXEMPT_ROW);
+  ui.inner.setFrameSize($.NSMakeSize(ui.width - 20, h));
+  ui.entries.forEach((e) => {
+    const i = shown.indexOf(e);
+    e.box.hidden = i < 0;
+    e.sub.hidden = i < 0;
+    if (i >= 0) {
+      const y = h - (i + 1) * EXEMPT_ROW;
+      e.box.frame = $.NSMakeRect(4, y + 2, 200, EXEMPT_ROW - 4);
+      e.sub.frame = $.NSMakeRect(208, y + 4, ui.width - 20 - 212, EXEMPT_ROW - 6);
+    }
+  });
+  ui.inner.scrollPoint($.NSMakePoint(0, h));
+  exemptCount();
+}
+
+/** 잠금 제외 선택 창의 "N개 선택 · 전체 M개" 줄 */
+function exemptCount() {
+  const ui = KS_EXEMPT_UI;
+  if (!ui) {
+    return;
+  }
+  const n = ui.entries.filter((e) => Number(e.box.state) === Number($.NSControlStateValueOn)).length;
+  ui.count.stringValue = ui.entries.length ? tr('{0}개 선택 · 전체 {1}개', n, ui.entries.length) : tr('항목이 없습니다');
 }
 
 /**
@@ -5007,7 +5339,7 @@ function confirmLockReset(app) {
     tr('동기화하지 않은 항목은 되살릴 수 없습니다.'),
     tr('초기화한 뒤 셋업에서 Bitwarden 이나 폴더를 다시 연결해 항목을 받으십시오.'),
     tr('서버 주소 · client_id · 폴더 경로는 남겨 두므로 비밀 값만 다시 입력합니다.'),
-    tr('Touch ID 로 잠금을 풀 수 있으면 [잠금 끄기 (데이터 유지)] 를 쓰십시오.'),
+    tr('Touch ID 로 잠금을 풀 수 있으면 [잠금 사용] 을 끄고 [저장] 하십시오(데이터 유지).'),
   ].join('\n');
   alert.addButtonWithTitle(tr('초기화'));
   alert.addButtonWithTitle(tr('취소'));

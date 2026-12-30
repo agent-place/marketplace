@@ -653,7 +653,7 @@ enum PhoneUnlock {
         }
         var next = lock
         next.settings = .init(idleSec: idle, maxSec: maxS)
-        next.mac = Vault.settingsMac(mk: mk, idleSec: idle, maxSec: maxS, kind: next.kind)
+        next.mac = next.computeMac(mk: mk)
         // salt 교체: 다음 salt(p2)로 다시 감싼다(잠금 해제와 같음)
         guard let w = try? wrap(mk: mk, macPub: macKey.publicKey, prf: p2) else {
             return (false, L("폰 승인 사본을 다시 감싸지 못했습니다", "Could not rewrap the phone approval copy"))
@@ -666,7 +666,7 @@ enum PhoneUnlock {
         var applied = L(" (다음 잠금 해제부터 적용)", " (applies from the next unlock)")
         if let st = Client.ping(), !Client.isLocked(st) {
             do {
-                try Client.start(mk: mk, idleSec: idle, maxSec: maxS)
+                try Client.start(mk: mk, idleSec: idle, maxSec: maxS, exempt: next.exempt ?? [])
                 applied = L(" (열려 있는 키링에 적용)", " (applied to the unlocked keyring)")
             } catch {
                 applied = L(" (저장했으나 열려 있는 키링에 적용하지 못함, 다음 잠금 해제부터 적용)", " (saved, but not applied to the unlocked keyring; applies from the next unlock)")
@@ -683,7 +683,7 @@ enum PhoneUnlock {
         defer { close(lfd) }
         while flock(lfd, LOCK_EX) != 0 && errno == EINTR {}
         if let s = Client.ping(), !Client.isLocked(s) { return } // 잠긴 상주 프로그램은 start 가 quit 으로 끝내고 새로 띄운다
-        try Client.start(mk: mk, idleSec: lock.settings.idleSec, maxSec: lock.settings.maxSec)
+        try Client.start(mk: mk, idleSec: lock.settings.idleSec, maxSec: lock.settings.maxSec, exempt: lock.exempt ?? [])
         Client.afterUnlock()
     }
 }

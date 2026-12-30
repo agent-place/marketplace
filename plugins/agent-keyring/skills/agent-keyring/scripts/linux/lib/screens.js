@@ -151,6 +151,8 @@ function lockTabState(store) {
     // 폰 승인 패스키 ID 앞 8자(상태 줄). 비밀 값 아님
     phoneCred: cfg && cfg.phone ? String(cfg.phone.cred).slice(0, 8) : '',
     status: st === 'off' ? tr('잠금 사용 안 함') : st === 'open' ? tr('잠금 사용 중 (열림)') : tr('잠금 사용 중 (잠김)'),
+    // 잠금 제외 항목 이름(KS_LOCK 의 목록, 비밀 값 아님)
+    exempt: cfg && Array.isArray(cfg.exempt) ? cfg.exempt.slice() : [],
     values: { pin: '', newPin: '', confirm: '', idleD: idle.d, idleH: idle.h, idleM: idle.m, maxD: max.d, maxH: max.h, maxM: max.m },
   };
 }
@@ -303,7 +305,7 @@ async function saveBitwarden(v, store) {
  * 사용 중: 현재 PIN 이 필요하다(틀리면 unlock 과 같이 실패를 센다). 새 PIN 을 채우면 새 PIN 확인과 같아야 하고 PIN 도 바꾼다(lockstore.changeSettings).
  * 칸이 정해진 실패는 e.field(pin · newPin · pinConfirm · idleD · maxD)
  * @param {Object} state syncState().lock
- * @param {{pin, newPin, confirm, idleD, idleH, idleM, maxD, maxH, maxM}} v 칸 값
+ * @param {{pin, newPin, confirm, idleD, idleH, idleM, maxD, maxH, maxM, exempt}} v 칸 값. exempt: 잠금 제외 항목 이름 배열(선택 창에서 고른 목록)
  * @param {boolean} hw 잠금을 켤 때 Keystore 를 쓸 수 있는지(PIN 자릿수)
  * @param {Function} [busy] 입력 확인을 마치고 PIN 계산(enable · changeSettings) 직전에 부를 함수(Promise 가능. "처리 중…" 표시)
  * @param {Object} [ph] 폰 승인 결과를 받을 객체. 폰 승인이 등록돼 있지 않으면 PIN 으로 연 마스터 키로 등록 요청을 시작해
@@ -350,7 +352,7 @@ async function saveLock(state, v, store, hw, busy, ph) {
       await busy();
     }
     try {
-      return L.enable(store, { pin: v.pin, idleSec, maxSec, withKey: registerWith(store, ph) });
+      return L.enable(store, { pin: v.pin, idleSec, maxSec, exempt: v.exempt, withKey: registerWith(store, ph) });
     } catch (e) {
       throw pinField(e);
     }
@@ -371,7 +373,7 @@ async function saveLock(state, v, store, hw, busy, ph) {
   }
   if (byPhone) {
     if (ph) {
-      ph.byPhone = { newPin: v.newPin, idleSec, maxSec };
+      ph.byPhone = { newPin: v.newPin, idleSec, maxSec, exempt: v.exempt };
     }
     return [];
   }
@@ -381,7 +383,7 @@ async function saveLock(state, v, store, hw, busy, ph) {
   let lines;
   try {
     lines = L.changeSettings(store, {
-      pin: v.pin, newPin: v.newPin || undefined, idleSec, maxSec,
+      pin: v.pin, newPin: v.newPin || undefined, idleSec, maxSec, exempt: v.exempt,
       withKey: !state.phone ? registerWith(store, ph) : undefined,
     });
   } catch (e) {
@@ -519,6 +521,50 @@ function pendingLines(req) {
   ];
 }
 
+/**
+ * 잠금 제외 항목 선택 창. 찾기 칸(이름 · 사용자 · 웹사이트)과 항목 체크 목록(체크한 항목이 먼저, 화면보다 길면 양식이 스크롤).
+ * 고른 항목은 잠긴 동안에도 PIN 없이 읽히고 값은 평문으로 저장된다. 적용은 잠금 탭 [저장]에서
+ * @param {Object} store 저장소(이름 · 사용자 · 웹사이트만 읽음, 값 없음)
+ * @param {string[]} selected 지금 고른 이름
+ * @return {Promise<string[]|null>} [확인]이면 고른 이름(정렬), 취소면 null
+ */
+async function exemptScreen(store, selected, term) {
+  const vault = require('./vault');
+  const sel = new Set(selected || []);
+  const rows = store.list().filter((r) => vault.exemptNameValid(r.name));
+  // 고른 이름 중 지금 없는 항목도 목록에 둔다(해제할 수 있게)
+  sel.forEach((n) => {
+    if (!rows.some((r) => r.name === n)) {
+      rows.push({ name: n, user: '', site: '' });
+    }
+  });
+  rows.sort((a, b) => (sel.has(b.name) - sel.has(a.name)) || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+  const filter = new Field({ key: 'exFilter', label: tr('찾기'), placeholder: tr('이름 · 사용자 · 웹사이트') });
+  const hit = (r) => {
+    const q = filter.value.trim().toLowerCase();
+    return !q || [r.name, r.user || '', r.site || ''].some((x) => x.toLowerCase().includes(q));
+  };
+  const checks = rows.map((r, i) => {
+    const sub = [r.user, r.site].filter(Boolean).join(' · ') || tr('(없음)');
+    return new Check({ key: `ex${i}`, label: '', text: `${r.name}  ${sub}`, value: sel.has(r.name), show: () => hit(r) });
+  });
+  const count = new Note({
+    key: 'exCount',
+    lines: () => [{ text: rows.length ? tr('{0}개 선택 · 전체 {1}개', checks.filter((c) => c.value).length, rows.length) : tr('항목이 없습니다'), style: 'dim' }],
+  });
+  return runForm({
+    title: `agent-keyring  ${tr('잠금 제외 항목')}`,
+    items: [filter, count].concat(checks),
+    info: [{ text: tr('체크한 항목은 키링이 잠겨 있어도 PIN 없이 쓰이고(SSH · 배치 포함), 값은 암호화하지 않고 저장합니다. 사람이 없는 배치 작업에 쓰는 항목만 고르십시오. [저장]을 눌러야 적용됩니다.'), style: 'warn' }],
+    start: checks.length ? checks[0].key : 'exFilter',
+    help: tr('Space 선택  Tab 다음  Ctrl+S 확인  Esc 취소'),
+    buttons: [
+      { key: 'ok', label: tr('확인'), action: () => ({ done: rows.filter((r, i) => checks[i].value).map((r) => r.name).sort() }) },
+      { key: 'cancel', label: tr('취소'), action: () => ({ done: null }) },
+    ],
+  }, term);
+}
+
 /** 해지 확인 화면. 폴더는 체크(기본 해제)로 폴더의 이 PC 파일도 지울지 고른다. 잠금 탭은 잠금 끄기. 취소하면 null, 해지하면 {removeFile} */
 async function confirmDisconnect(tab, term) {
   const folderTab = tab === 'folder';
@@ -573,8 +619,9 @@ async function confirmForgot(term, hasPhone) {
 
 /**
  * 셋업 화면(키링 동기화): Bitwarden 탭(서버 주소 · API 키 · 마스터 암호로 잠금 해제), 폴더 탭(폴더 · 기기 이름 · 동기화 암호로 연결),
- * 잠금 탭(PIN · 마지막 사용 후 시간 · 최대 유지 시간으로 PIN 잠금 켜기 · 설정 변경, [끄기]는 잠금 끄기).
- * 탭 머리줄에서 ←/→ 로 탭을 바꾼다. [저장]은 지금 탭만 처리한다(두 탭을 한 번에 저장하지 않음). [해지](잠금 탭은 [끄기])는 연결된 탭에만 있고 확인 화면을 거친다.
+ * 잠금 탭(맨 위 [x] 잠금 사용 토글, PIN · 마지막 사용 후 시간 · 최대 유지 시간으로 PIN 잠금 켜기 · 설정 변경. 토글을 끄고 [저장]하면 잠금 끄기).
+ * 토글을 켜면 PIN · 시간 칸이 보이고, 시간 칸이 모두 비었으면 권장값(마지막 사용 후 15분, 최대 유지 4시간)을 채운다.
+ * 탭 머리줄에서 ←/→ 로 탭을 바꾼다. [저장]은 지금 탭만 처리한다(두 탭을 한 번에 저장하지 않음). [해지]는 연결된 Bitwarden · 폴더 탭에만 있고 확인 화면을 거친다.
  * 실패하면 이유를 화면에 보여 주고(칸이 정해진 실패는 그 칸 이름을 빨갛게) 다시 받는다. 다시 받을 암호 칸은 비운다
  * (마스터 암호는 늘, 동기화 암호 · 암호 확인은 그 칸이 틀렸을 때). 값은 이 프로세스 안에서만 쓰고 결과에 넣지 않는다.
  * 폴더 경로는 직접 입력한다(~ 는 홈 폴더). 암호 확인 칸은 폴더에 키링 파일이 없을 때만 보인다(화면을 열 때 · 폴더 칸을 고친 뒤 떠날 때 · [저장] 때 판정)
@@ -650,31 +697,52 @@ async function syncScreen(req, store, term) {
     }
     return [{ text: tr('PIN 8자리 이상 (숫자)'), style: 'dim' }];
   };
+  // 잠금 사용 토글이 켜졌을 때만 PIN · 시간 칸과 안내 줄을 보인다
+  const used = () => lf.use.value;
+  // 잠금 제외 항목(이 기기 설정). 선택 창에서 고르고 [저장]에서 반영한다
+  let exempt = (lk.exempt || []).slice();
   const lf = {
-    hint: new Note({ key: 'lockHint', lines: lockHint }),
-    pin: new Field({ key: 'pin', label: on ? tr('현재 PIN') : tr('PIN'), secret: true, digits: true, placeholder: on && lk.phone ? tr('잊었으면 비우고 새 PIN -> 폰 승인') : '' }),
-    newPin: new Field({ key: 'newPin', label: tr('새 PIN'), secret: true, digits: true, placeholder: tr('비워 두면 바꾸지 않음'), show: () => on }),
-    confirm: new Field({ key: 'pinConfirm', label: on ? tr('새 PIN 확인') : tr('PIN 확인'), secret: true, digits: true }),
-    idleD: new Field({ key: 'idleD', label: tr('마지막 사용 후 - 일'), value: lv.idleD, digits: true }),
-    idleH: new Field({ key: 'idleH', label: tr('- 시간'), value: lv.idleH, digits: true }),
-    idleM: new Field({ key: 'idleM', label: tr('- 분'), value: lv.idleM, digits: true }),
-    maxD: new Field({ key: 'maxD', label: tr('최대 유지 - 일'), value: lv.maxD, digits: true }),
-    maxH: new Field({ key: 'maxH', label: tr('- 시간'), value: lv.maxH, digits: true }),
-    maxM: new Field({ key: 'maxM', label: tr('- 분'), value: lv.maxM, digits: true }),
-    total: new Note({ key: 'lockTotal', lines: [{ text: tr('합계 최대 30일'), style: 'dim' }] }),
+    // 맨 위: 잠금 사용 토글(처음 값은 지금 잠금을 쓰는지). 켜면 시간 칸이 모두 비었을 때 권장값을 채운다. 저장은 [저장]에서
+    use: new Check({
+      key: 'lockUse',
+      label: tr('잠금 사용'),
+      text: tr('사용'),
+      value: on,
+      onChange: (c) => {
+        const times = [lf.idleD, lf.idleH, lf.idleM, lf.maxD, lf.maxH, lf.maxM];
+        if (c.checked && times.every((x) => !String(x.value || '').trim())) {
+          lf.idleM.value = '15';
+          lf.maxH.value = '4';
+        }
+      },
+    }),
+    hint: new Note({ key: 'lockHint', lines: lockHint, show: used }),
+    pin: new Field({ key: 'pin', label: on ? tr('현재 PIN') : tr('PIN'), secret: true, digits: true, placeholder: on && lk.phone ? tr('잊었으면 비우고 새 PIN -> 폰 승인') : '', show: used }),
+    newPin: new Field({ key: 'newPin', label: tr('새 PIN'), secret: true, digits: true, placeholder: tr('비워 두면 바꾸지 않음'), show: () => on && used() }),
+    confirm: new Field({ key: 'pinConfirm', label: on ? tr('새 PIN 확인') : tr('PIN 확인'), secret: true, digits: true, show: used }),
+    idleD: new Field({ key: 'idleD', label: tr('마지막 사용 후 - 일'), value: lv.idleD, digits: true, show: used }),
+    idleH: new Field({ key: 'idleH', label: tr('- 시간'), value: lv.idleH, digits: true, show: used }),
+    idleM: new Field({ key: 'idleM', label: tr('- 분'), value: lv.idleM, digits: true, show: used }),
+    maxD: new Field({ key: 'maxD', label: tr('최대 유지 - 일'), value: lv.maxD, digits: true, show: used }),
+    maxH: new Field({ key: 'maxH', label: tr('- 시간'), value: lv.maxH, digits: true, show: used }),
+    maxM: new Field({ key: 'maxM', label: tr('- 분'), value: lv.maxM, digits: true, show: used }),
+    total: new Note({ key: 'lockTotal', lines: [{ text: tr('합계 최대 30일'), style: 'dim' }], show: used }),
+    // 잠금 제외 항목 선택 창(Enter). 셋업 화면을 닫고 선택 창을 띄운 뒤 같은 칸 값으로 돌아온다
+    exempt: new Link({ key: 'lockExempt', label: tr('잠금 제외'), text: tr('선택...'), show: used, action: () => ({ done: { status: 'exemptPick' } }) }),
     // 폰 승인 상태 줄(등록 칸은 없음: 등록 안 됐으면 [저장]에 이어 등록 화면이 뜬다. Mac 잠금 탭과 같음)
     phoneHint: new Note({
       key: 'lockPhoneHint',
+      show: used,
       lines: () => [{
         text: lk.phone ? tr('폰 승인: 등록됨 (패스키 {0})', lk.phoneCred) : tr('폰 승인: 등록 안 됨 · 저장하면 등록 화면이 이어집니다'),
         style: '',
       }],
     }),
-    lost: new Note({ key: 'lockLost', lines: [{ text: tr('PIN 을 잃으면 동기화하지 않은 항목은 복구할 수 없습니다.'), style: 'dim' }] }),
+    lost: new Note({ key: 'lockLost', lines: [{ text: tr('PIN 을 잃으면 동기화하지 않은 항목은 복구할 수 없습니다.'), style: 'dim' }], show: used }),
     // Termux: Android 가 배경 프로세스를 정리하면 상주 프로그램이 끝나 잠긴다
     termux: new Note({
       key: 'lockTermux',
-      show: () => isTermux(),
+      show: () => used() && isTermux(),
       lines: [{ text: tr('Termux: 상주 프로그램이 종료되지 않게 termux-wake-lock 을 실행하고 Android 설정에서 Termux 를 배터리 최적화에서 제외하십시오.'), style: 'dim' }],
     }),
   };
@@ -682,11 +750,16 @@ async function syncScreen(req, store, term) {
   const save = async (form) => {
     const tab = tabName();
     try {
+      if (tab === 'lock' && !lf.use.value) {
+        // 잠금 사용을 끄고 [저장]: 잠금을 쓰고 있으면 잠금 끄기(확인 화면), 쓰지 않으면 바꿀 것이 없다
+        return on ? { done: { status: 'disconnect', tab } } : { done: { status: 'saved', tab, message: '잠금을 사용하지 않습니다(바꾼 것 없음)' } };
+      }
       if (tab === 'lock') {
         const v = {};
         ['pin', 'newPin', 'confirm', 'idleD', 'idleH', 'idleM', 'maxD', 'maxH', 'maxM'].forEach((k) => {
           v[k] = lf[k].value;
         });
+        v.exempt = exempt;
         const ph = {};
         const lines = await saveLock(lk, v, store, Boolean(hwNow().available), () => showBusy(form), ph);
         if (ph.byPhone) {
@@ -739,7 +812,7 @@ async function syncScreen(req, store, term) {
       groups: [
         [apiKeyLink, bf.server, bf.id, bf.secret, bf.pw],
         [ff.path, ff.name, ff.pass, ff.confirm],
-        [lf.hint, lf.pin, lf.newPin, lf.confirm, lf.idleD, lf.idleH, lf.idleM, lf.maxD, lf.maxH, lf.maxM, lf.total, lf.phoneHint, lf.lost, lf.termux],
+        [lf.use, lf.hint, lf.pin, lf.newPin, lf.confirm, lf.idleD, lf.idleH, lf.idleM, lf.maxD, lf.maxH, lf.maxM, lf.total, lf.exempt, lf.phoneHint, lf.lost, lf.termux],
       ],
       start,
       info,
@@ -748,13 +821,11 @@ async function syncScreen(req, store, term) {
       buttons: [
         { key: 'save', label: tr('저장'), action: save },
         { key: 'close', label: tr('닫기'), action: () => ({ done: { status: 'cancel' } }) },
-        // 지금 탭의 연결을 끊는다(확인 화면을 한 번 더 띄움). 연결된 탭에만. 잠금 탭은 잠금 끄기라 이름이 "끄기"
+        // 지금 탭의 연결을 끊는다(확인 화면을 한 번 더 띄움). 연결된 Bitwarden · 폴더 탭에만. 잠금 끄기는 잠금 사용 토글을 끄고 [저장]
         {
           key: 'off',
-          get label() {
-            return tabName() === 'lock' ? tr('끄기') : tr('해지');
-          },
-          show: () => state[tabName()].connected,
+          label: tr('해지'),
+          show: () => tabName() !== 'lock' && state[tabName()].connected,
           action: () => ({ done: { status: 'disconnect', tab: tabName() } }),
         },
         // 잠금을 쓸 때(열림 · 잠김) 잠금 탭에만. PIN 없이 초기화(확인 화면을 거침)
@@ -768,6 +839,16 @@ async function syncScreen(req, store, term) {
     }, term);
     if (!r || r.status === 'cancel') {
       return { status: 'cancel' };
+    }
+    if (r.status === 'exemptPick') {
+      info = undefined;
+      start = 'lockExempt';
+      const picked = await exemptScreen(store, exempt, term);
+      if (picked) {
+        exempt = picked;
+        info = [{ text: tr('잠금 제외 {0}개 선택. [저장]을 눌러야 적용됩니다.', picked.length), style: '' }];
+      }
+      continue;
     }
     if (r.status === 'forgot') {
       info = undefined;
@@ -829,7 +910,7 @@ async function syncScreen(req, store, term) {
           return { status: 'saved', tab: r.tab, message: lines.join('\n'), disconnected: true };
         } catch (e) {
           info = [{ text: tr(e.message), style: 'err' }];
-          start = 'off';
+          start = 'tab';
           continue;
         }
       }
@@ -837,7 +918,7 @@ async function syncScreen(req, store, term) {
       return { status: 'saved', tab: r.tab, message: lines.join('\n'), disconnected: true };
     }
     // 확인 화면에서 취소하면 셋업 화면으로 돌아온다(칸 값 · 탭 유지)
-    start = 'off';
+    start = r.tab === 'lock' ? 'tab' : 'off';
   }
 }
 
@@ -975,4 +1056,4 @@ function expandHome(p) {
   return s === '~' ? home() : s.startsWith('~/') ? path.join(home(), s.slice(2)) : s;
 }
 
-module.exports = { saveScreen, syncScreen, syncState, saveFolder, saveBitwarden, saveLock, foldersScreen, unlockScreen, phoneScreen, phoneAddScreen, expandHome };
+module.exports = { saveScreen, exemptScreen, syncScreen, syncState, saveFolder, saveBitwarden, saveLock, foldersScreen, unlockScreen, phoneScreen, phoneAddScreen, expandHome };

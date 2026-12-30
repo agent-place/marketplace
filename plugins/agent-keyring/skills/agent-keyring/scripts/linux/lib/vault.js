@@ -109,10 +109,31 @@ function unwrap(w, pin, hw, kdf) {
   }
 }
 
-/** 잠금 설정의 변조 방지 값. 키 순서를 고정한 JSON 의 HMAC-SHA256(hex) */
+/**
+ * 잠금 설정의 변조 방지 값. 키 순서를 고정한 JSON 의 HMAC-SHA256(hex).
+ * 잠금 제외 항목(exempt)이 있으면 정렬한 이름 배열을 더한다(없으면 예전 형식이라 기존 KS_LOCK 의 mac 이 그대로 맞음)
+ */
 function settingsMac(mk, settings) {
-  const canon = JSON.stringify({ idleSec: settings.idleSec, maxSec: settings.maxSec, hw: settings.hw });
-  return crypto.createHmac('sha256', mk).update(canon).digest('hex');
+  const o = { idleSec: settings.idleSec, maxSec: settings.maxSec, hw: settings.hw };
+  const ex = normExempt(settings.exempt);
+  if (ex) {
+    o.exempt = ex;
+  }
+  return crypto.createHmac('sha256', mk).update(JSON.stringify(o)).digest('hex');
+}
+
+/** 잠금 제외로 지정할 수 있는 이름: 대문자 · 숫자 · _ (KS_ 내부 항목 제외) */
+function exemptNameValid(n) {
+  return typeof n === 'string' && n.length <= 200 && /^[A-Z0-9_]+$/.test(n) && !n.startsWith('KS_');
+}
+
+/** 잠금 제외 목록 정리: 중복 제거 · 정렬. 비었거나 배열이 아니면 null */
+function normExempt(list) {
+  if (!Array.isArray(list)) {
+    return null;
+  }
+  const out = Array.from(new Set(list.filter((n) => typeof n === 'string'))).sort();
+  return out.length ? out : null;
 }
 
 /** 일 · 시 · 분 칸(빈 값은 0, 숫자만)을 초로 */
@@ -161,6 +182,6 @@ function assertPlain(name, pw) {
 
 module.exports = {
   SEAL, MAX_SEC, KDF, VaultError,
-  isSealed, seal, open, newMasterKey, wrap, unwrap, settingsMac,
+  isSealed, seal, open, newMasterKey, wrap, unwrap, settingsMac, exemptNameValid, normExempt,
   toSeconds, fromSeconds, pinRule, checkPin, backoffSec, assertPlain,
 };

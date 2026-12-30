@@ -152,10 +152,13 @@ async function cmdList(args) {
     // 잠기기 1일 전이면 경고 한 줄(status 의 "N시간 뒤 잠김")
     lockWarning().forEach(err);
   }
-  rows.forEach((r) => out([r.name, r.user, r.site, r.memo].join('\t')));
+  // 잠금 제외 항목은 다섯 번째 열에 "잠금 제외"(KS_LOCK 의 목록, 비밀 값 아님)
+  const ex = require('./lib/lockstore').exemptNames(openStore());
+  const line = (r) => [r.name, r.user, r.site, r.memo].concat(ex.includes(r.name) ? ['잠금 제외'] : []).join('\t');
+  rows.forEach((r) => out(line(r)));
   if (others.length) {
     out('== 주소가 다른 후보 ==');
-    others.forEach((r) => out([r.name, r.user, r.site, r.memo].join('\t')));
+    others.forEach((r) => out(line(r)));
   }
   return filtered && !rows.length ? 1 : 0;
 }

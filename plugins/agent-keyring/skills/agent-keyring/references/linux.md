@@ -55,10 +55,12 @@ An optional feature that locks saved passwords with a PIN. It is off by default;
 When on, item passwords are encrypted (`ks1:`) with a master key created per device, and a background process keeps the master key in memory only after the PIN is entered. Username, website and memo are not encrypted.
 
 - Turn on, change settings, turn off: the Lock tab of `$K setup`. When the user says "키링 잠금 켜줘" (turn on keyring lock), open the setup screen and tell them to move to the Lock tab with ←/→ on the tab header row
+  - At the top of the Lock tab is the `잠금 사용  [ ] 사용` (Use lock) toggle (Space toggles it). It starts in the current state. While off, the PIN and time fields and the note lines are hidden. Turning it on fills the recommended values (15 minutes after last use, 4 hours at most) when all time fields are empty. The toggle takes effect only on [저장] (Save)
   - The PIN and times are taken only in that window. Never take them from the conversation, command arguments or environment variables
   - When the lock is not in use: `PIN`, `PIN 확인` (Confirm PIN). When in use: `현재 PIN` (Current PIN, required), `새 PIN` (New PIN), `새 PIN 확인` (Confirm new PIN) (only when changing)
   - Time fields: `마지막 사용 후` (After last use; days, hours, minutes; if all empty, no idle-time lock), `최대 유지` (Unlocked at most; days, hours, minutes; if all empty, 30 days). Each total is 30 days or less. When turning it on, fill at least one time field
-  - `[끄기]` (Turn off): returns all values to plaintext and turns the lock off. The phone approval registration is removed too. Works only while unlocked (while locked, the window shows the locked message and changes nothing)
+  - Turning the lock off: turn the toggle off and press [저장] (Save). After a confirmation screen, all values return to plaintext and the lock is turned off. The phone approval registration is removed too. With the lock not in use, saving with the toggle off changes nothing (`잠금을 사용하지 않습니다(바꾼 것 없음)`, lock not in use (nothing changed)). Works only while unlocked (while locked, the window shows the locked message and changes nothing)
+  - `잠금 제외` (Lock exempt) [선택...] (Choose...) (Enter): the lock-exempt item picker. See "Lock-exempt items" below
   - `[PIN 분실]` (Forgot PIN): shown while the lock is in use (open or locked). Runs the reset in "Lost PIN" below after a confirmation screen
   - Phone approval status line: `폰 승인: 등록됨 (패스키 XXXXXXXX)` (phone approval: registered (passkey XXXXXXXX); `Phone approval: registered (passkey XXXXXXXX)` on an English OS) or `폰 승인: 등록 안 됨 · 저장하면 등록 화면이 이어집니다` (phone approval: not registered · saving opens the registration screen next; English OS: `Phone approval: not registered · Save opens the registration screen next`). There is no separate phone approval field. If not registered, the registration screen follows [저장] (Save) (see "Phone approval" below)
   - At the bottom of the Lock tab is the line `PIN 을 잃으면 동기화하지 않은 항목은 복구할 수 없습니다.` (if you lose the PIN, items never synced cannot be recovered). On Termux, a line recommending `termux-wake-lock` and battery-optimization exclusion is shown too
@@ -71,8 +73,8 @@ When on, item passwords are encrypted (`ks1:`) with a master key created per dev
   | `$K phone add [--replace] [--page URL]` | Registers phone approval: the PIN screen, then the registration screen (QR code and link). Without a terminal, it opens in a terminal the user can see, like setup (tmux, Termux or a desktop window) (timeout 600000, including the PIN entry time). Registered 0, [Later], rejected, timed out or cancelled 6, already registered 3, an SSH command without a terminal or no terminal to open 1 |
   | `$K phone remove` | Removes the phone approval registration (including `KS_PHONE_KEY`). It is removed without authentication (it does not lower security) |
   | `$K phone wait [seconds]` | Waits for the result of the last phone request (unlock or registration). 0 success, 6 rejected or timed out (reason on standard error), 1 no pending request. Without seconds, 310 |
-  | `$K lock` | Locks now (ends the background process). `잠갔습니다` (locked) or `이미 잠겨 있습니다` (already locked) |
-  | `$K status` | `잠금: 사용 안 함` (lock: not in use), `잠금: 잠김 (keyring.js unlock)` (lock: locked), `잠금: 열림, ... 최대 YYYY-MM-DD HH:MM까지` (lock: open, ... until YYYY-MM-DD HH:MM at most). When locked, the last exit reason `마지막 잠김: <원인> (YYYY-MM-DD HH:MM)` (last locked: reason (time)). When open, the 5 most recent requests, and `N시간 뒤 잠김` (locks in N hours) if it locks within 1 day. Whether Android Keystore is used. Phone approval as `폰 승인: 등록됨 (패스키 XXXXXXXX, keyring.js unlock --phone)` (phone approval: registered) or `폰 승인: 등록 안 됨 (keyring.js phone add)` (phone approval: not registered), plus a line while a request is waiting. A warning line if `kernel.yama.ptrace_scope` is 0 |
+  | `$K lock` | Locks now (ends the background process). `잠갔습니다` (locked) or `이미 잠겨 있습니다` (already locked). If the lock is not in use, `잠금을 쓰지 않습니다` (lock not in use) (exit code 0). Linux has no temporary lock (use block) like macOS, so when "키링 잠가줘" (lock the keyring) prints this line, tell the user to turn on [잠금 사용] (Use lock) on the setup Lock tab and set a PIN |
+  | `$K status` | `잠금: 사용 안 함` (lock: not in use), `잠금: 잠김 (keyring.js unlock)` (lock: locked), `잠금: 열림, ... 최대 YYYY-MM-DD HH:MM까지` (lock: open, ... until YYYY-MM-DD HH:MM at most). When locked, the last exit reason `마지막 잠김: <원인> (YYYY-MM-DD HH:MM)` (last locked: reason (time)). When open, the 5 most recent requests, and `N시간 뒤 잠김` (locks in N hours) if it locks within 1 day. With lock-exempt items, `잠금 제외: N개 (A, B)` (lock exempt: N (A, B)). Whether Android Keystore is used. Phone approval as `폰 승인: 등록됨 (패스키 XXXXXXXX, keyring.js unlock --phone)` (phone approval: registered) or `폰 승인: 등록 안 됨 (keyring.js phone add)` (phone approval: not registered), plus a line while a request is waiting. A warning line if `kernel.yama.ptrace_scope` is 0 |
 
 - Reasons on `마지막 잠김:` (last locked)
 
@@ -80,7 +82,7 @@ When on, item passwords are encrypted (`ks1:`) with a master key created per dev
   |---|---|
   | `미사용 시간 초과` (inactivity timeout) | The time after last use passed |
   | `최대 유지 시간 도달` (maximum unlock time reached) | The maximum unlock time (30 days at most) passed |
-  | `잠금 요청 (lock · 설정 변경)` (lock request (lock, settings change)) | Ended by `$K lock`, a settings change or `[끄기]` on the Lock tab |
+  | `잠금 요청 (lock · 설정 변경)` (lock request (lock, settings change)) | Ended by `$K lock`, a settings change or turning the lock off on the Lock tab |
   | `종료 신호 (시스템 종료 · 로그아웃 등)` (termination signal (shutdown, logout, etc.)) | Ended by SIGTERM, SIGHUP or SIGINT |
   | `상주 프로그램이 강제 종료됨 (...)` (the background process was killed (...)) | Ended without recording a reason (Android cleaning up background processes, device restart, etc.). The time in parentheses is the start time |
 
@@ -105,6 +107,13 @@ When on, item passwords are encrypted (`ks1:`) with a master key created per dev
 - If Android kills background processes (battery optimization, etc.), the background process ends too and the keyring locks. If automation jobs run in Termux, recommend `termux-wake-lock` and excluding Termux from battery optimization (not verified on a real Termux device). The Lock tab shows the same advice, and when the keyring locked this way, `마지막 잠김:` in `status` says `상주 프로그램이 강제 종료됨` (the background process was killed)
 - A lock turned on with Android Keystore calls `termux-keystore` directly to unlock, also from a shell reached over SSH (which may lack `TERMUX_VERSION`). Unlocking waits up to 10 seconds for Keystore (the Keystore check on the Lock tab waits 3 seconds)
 - If a real password starts with `ks1:`, saving and using it work, but Bitwarden upload and folder writes treat it as ciphertext and refuse it (`암호화된 값은 보내지 않음: NAME` (encrypted values are not sent)). That item is not synced
+- Lock-exempt items: items used without a PIN even while locked. For jobs without a terminal such as cron and batch jobs
+  - Picking: press Enter on `잠금 제외` (Lock exempt) [선택...] (Choose...) on the Lock tab. The picker has a search field (name, user, website), a checkbox list (picked items first, Space toggles, scrolls when longer than the screen) and a `N개 선택 · 전체 M개` (N selected · M total) line. Ctrl+S or [확인] (OK) returns; Esc changes nothing
+  - It applies when you press [저장] (Save) on the Lock tab (current PIN needed). The picked items' values go back to plaintext, and items no longer picked are encrypted again. The result line gets `잠금 제외 N개` (N lock-exempt)
+  - While locked, `with` using only these items runs without a PIN. If another item is mixed in, exit code 6
+  - The designation is kept in this device's `keyring/KS_LOCK` (`exempt`) and is not synced. The values sync like any other item. The list is part of the settings HMAC, so swapping in an edited list makes unlocking fail with `잠금 설정이 변조됨` (lock settings tampered)
+  - After a rename the new name is not exempt. A missing name shows as `(없음)` (none) in the picker and can be unchecked. Turning the lock off removes the list too
+  - `list` shows `잠금 제외` (lock exempt) in a fifth column, and `status` shows a `잠금 제외: N개 (A, B)` line. The values are plaintext, so these items have the same protection as before the lock
 
 ### Phone approval
 Unlocks with the phone fingerprint where the PIN cannot be entered (an AI command over SSH, a server without a screen, or the user away from the device). The PIN keeps working.

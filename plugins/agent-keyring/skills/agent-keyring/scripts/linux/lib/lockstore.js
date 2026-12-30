@@ -3,7 +3,8 @@
 // 읽기 · 쓰기 때 상주 프로그램(agent.js)에 풀기 · 암호화를 요청한다. 마스터 키(mk)는 PIN 을 입력한 직후에만 이 프로세스에 있다.
 // 잠금 설정은 keyring/KS_LOCK 항목(평문 JSON)에 둔다:
 //   {v:1, kdf, hw, alias, wrap:{salt,iv,ct,tag}, settings:{idleSec,maxSec}, mac}
-//   mac = settingsMac(mk, {idleSec, maxSec, hw}) 로 설정 변조를 막는다
+//   mac = settingsMac(mk, {idleSec, maxSec, hw, exempt}) 로 설정 변조를 막는다
+//   잠금 제외 항목이 있으면 exempt:[이름...] 이 더해진다. 그 항목의 값은 평문으로 두어 잠긴 동안에도 PIN 없이 읽힌다(이 기기 설정, 동기화하지 않음)
 //   폰 승인을 등록하면 phone:{v, name, cred, s1, iv, ct, tag, page, share} 가 더해진다(phone.js. 설정 HMAC 에 넣지 않음:
 //   바꿔 끼운 phone 항목으로 연 키는 HMAC 확인에서 멈춤)
 // 연속 PIN 실패는 설정 폴더의 lock-fails.json({fails, until(ms)})에 남기고, 10회부터 대기 시간을 둔다.
@@ -182,6 +183,15 @@ function phoneRegistered(base) {
   }
 }
 
+/** 목록 표시용 잠금 제외 이름(KS_LOCK 그대로, 읽지 못하면 빈 배열) */
+function exemptNames(inner) {
+  try {
+    return vault.normExempt((lockConfig(inner) || {}).exempt) || [];
+  } catch (e) {
+    return [];
+  }
+}
+
 /** 잠금 상태: 'off'(사용 안 함) | 'locked' | 'open' */
 function lockState(inner) {
   if (!baseOf(inner).get(LOCK_ITEM, false)) {
@@ -299,10 +309,7 @@ function withMasterKey(cfg, pin, fn) {
       writeFails({ fails, until: Date.now() + vault.backoffSec(fails) * 1000 });
       throw new Error(`PIN 이 틀렸습니다 (연속 ${fails}회)`);
     }
-    const mac = vault.settingsMac(mk, { idleSec: cfg.settings.idleSec, maxSec: cfg.settings.maxSec, hw: !!cfg.hw });
-    const a = Buffer.from(mac, 'hex');
-    const b = Buffer.from(String(cfg.mac), 'hex');
-    if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
+    if (!macOk(cfg, mk)) {
       throw new Error('잠금 설정이 변조됨');
     }
     clearFails();
@@ -318,10 +325,7 @@ function withMasterKey(cfg, pin, fn) {
  * mk 는 부른 쪽이 지운다. hw 는 끝나면 0 으로 덮는다
  */
 function withGivenKey(cfg, mk, fn) {
-  const mac = vault.settingsMac(mk, { idleSec: cfg.settings.idleSec, maxSec: cfg.settings.maxSec, hw: !!cfg.hw });
-  const a = Buffer.from(mac, 'hex');
-  const b = Buffer.from(String(cfg.mac), 'hex');
-  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
+  if (!macOk(cfg, mk)) {
     throw new Error('잠금 설정이 변조됨');
   }
   const hw = cfg.hw ? hwForUnlock() : null;
@@ -345,28 +349,64 @@ function withPin(inner, pin, fn) {
   return withMasterKey(cfg, pin, (mk, hw) => fn(mk, hw, cfg));
 }
 
+/** KS_LOCK 의 설정 HMAC 이 이 mk 로 맞는지 */
+function macOk(cfg, mk) {
+  const mac = vault.settingsMac(mk, { idleSec: cfg.settings.idleSec, maxSec: cfg.settings.maxSec, hw: !!cfg.hw, exempt: cfg.exempt });
+  const a = Buffer.from(mac, 'hex');
+  const b = Buffer.from(String(cfg.mac), 'hex');
+  return a.length === b.length && crypto.timingSafeEqual(a, b);
+}
+
+/** 잠금 제외 입력 확인: undefined 는 그대로 undefined(지금 목록 유지), 배열이면 정리한 배열(빈 배열 가능) */
+function exemptInput(v) {
+  if (v === undefined) {
+    return undefined;
+  }
+  if (!Array.isArray(v) || !v.every(vault.exemptNameValid)) {
+    throw new Error('입력 형식 오류: exempt 는 항목 이름 배열(대문자 · 숫자 · _, KS_ 제외)');
+  }
+  return vault.normExempt(v) || [];
+}
+
+/** 잠금 제외 줄: "잠금 제외: 2개 (A, B)". 없으면 '' */
+function exemptLine(list) {
+  const ex = vault.normExempt(list);
+  return ex ? `잠금 제외: ${ex.length}개 (${ex.join(', ')})` : '';
+}
+
 /** KS_LOCK 저장(평문 JSON) */
 function saveConfig(base, cfg) {
   base.save(LOCK_ITEM, { user: '', site: '', memo: '', pw: JSON.stringify(cfg) });
 }
 
 /**
- * 남은 평문 값(KS_LOCK · KS_PHONE_KEY 제외)을 한 번의 요청으로 암호화해 저장한다. 사용자 · 사이트 · 메모 · 수정 시각은 그대로 둔다
- * (수정 시각은 동기화 충돌 판정에 쓰므로 바꾸지 않는다). 상주 프로그램이 열려 있어야 한다
- * @return {number} 암호화한 항목 수
+ * 남은 평문 값(KS_LOCK · KS_PHONE_KEY · 잠금 제외 항목 제외)을 한 번의 요청으로 암호화해 저장하고,
+ * 잠금 제외 항목인데 암호화된 값은 평문으로 풀어 저장한다(제외 지정 · 중단된 저장 뒤 복구).
+ * 사용자 · 사이트 · 메모 · 수정 시각은 그대로 둔다(수정 시각은 동기화 충돌 판정에 쓰므로 바꾸지 않는다).
+ * 상주 프로그램이 열려 있어야 한다. 제외 목록은 상주 프로그램이 받은 목록(설정 HMAC 을 확인한 KS_LOCK)을 쓴다
+ * @return {{sealed: number, freed: number}} 암호화한 항목 수 · 평문으로 바꾼 항목 수
  */
 function sealPlain(base) {
+  const st = ask({ op: 'status' });
+  const ex = new Set(Array.isArray(st.exempt) ? st.exempt : []);
   const all = base.all();
-  const names = Object.keys(all).filter((n) => !plainOnly(n) && typeof all[n].pw === 'string' && !vault.isSealed(all[n].pw));
-  if (!names.length) {
-    return 0;
+  const keep = (n, it) => base.save(n, { user: it.user || '', site: it.site || '', memo: it.memo || '', mtime: it.mtime || '', pw: it.pw });
+  const names = Object.keys(all).filter((n) => !plainOnly(n) && !ex.has(n) && typeof all[n].pw === 'string' && !vault.isSealed(all[n].pw));
+  if (names.length) {
+    const values = sealValues(names.map((n) => Object.assign({}, all[n], { name: n })));
+    names.forEach((n, i) => keep(n, Object.assign({}, all[n], { pw: values[i] })));
   }
-  const values = sealValues(names.map((n) => Object.assign({}, all[n], { name: n })));
-  names.forEach((n, i) => {
-    const it = all[n];
-    base.save(n, { user: it.user || '', site: it.site || '', memo: it.memo || '', mtime: it.mtime || '', pw: values[i] });
-  });
-  return names.length;
+  const free = Object.keys(all).filter((n) => !plainOnly(n) && ex.has(n) && vault.isSealed(all[n].pw));
+  if (free.length) {
+    const values = openValues(free.map((n) => Object.assign({}, all[n], { name: n })));
+    // 값 자체가 ks1: 로 시작하면 평문으로 둘 수 없어(읽을 때 풀기를 시도함) 암호화된 채로 둔다
+    free.forEach((n, i) => {
+      if (!vault.isSealed(values[i])) {
+        keep(n, Object.assign({}, all[n], { pw: values[i] }));
+      }
+    });
+  }
+  return { sealed: names.length, freed: free.length };
 }
 
 // ---------- 켜기 · 해제 · 잠그기 · 끄기 · 설정 ----------
@@ -384,6 +424,7 @@ function enable(inner, opts) {
     throw new Error('이미 잠금을 쓰고 있습니다');
   }
   const settings = { idleSec: seconds(o.idleSec, '마지막 사용 후 시간'), maxSec: seconds(o.maxSec, '최대 시간') };
+  const exempt = vault.normExempt(exemptInput(o.exempt));
   const kdf = o.kdf || vault.KDF;
   // 아무것도 만들기 전에 PIN 규칙을 확인한다
   const st = keystore.hwStatus();
@@ -405,22 +446,25 @@ function enable(inner, opts) {
       alias: hw ? keystore.ALIAS : null,
       wrap: vault.wrap(mk, o.pin, hw, kdf),
       settings,
-      mac: vault.settingsMac(mk, { idleSec: settings.idleSec, maxSec: settings.maxSec, hw: !!hw }),
+      mac: vault.settingsMac(mk, { idleSec: settings.idleSec, maxSec: settings.maxSec, hw: !!hw, exempt }),
     };
+    if (exempt) {
+      cfg.exempt = exempt;
+    }
     saveConfig(base, cfg);
     try {
-      agent.start(mk, settings);
+      agent.start(mk, settings, exempt);
     } catch (e) {
       // 아직 아무 값도 암호화하지 않았으므로 KS_LOCK 을 지워 잠금 전 상태로 되돌린다
       // (남겨 두면 저장 · 해제 · 끄기 · 다시 켜기가 모두 막힘)
       base.remove(LOCK_ITEM);
       throw e;
     }
-    const n = sealPlain(base);
+    const n = sealPlain(base).sealed;
     if (o.withKey) {
       o.withKey(mk, hw, cfg);
     }
-    return [`잠금을 켰습니다: 항목 ${n}개 암호화, ${settingsText(settings)}, ${hw ? 'Android Keystore 사용' : 'Android Keystore 사용 안 함 (PIN 8자리 이상)'}`];
+    return [`잠금을 켰습니다: 항목 ${n}개 암호화, ${settingsText(settings)}${exempt ? `, 잠금 제외 ${exempt.length}개` : ''}, ${hw ? 'Android Keystore 사용' : 'Android Keystore 사용 안 함 (PIN 8자리 이상)'}`];
   } finally {
     mk.fill(0);
     if (hw) hw.fill(0);
@@ -435,7 +479,7 @@ function unlock(inner, pin) {
     throw new Error('잠금을 쓰지 않습니다');
   }
   withMasterKey(cfg, pin, (mk) => {
-    agent.start(mk, cfg.settings);
+    agent.start(mk, cfg.settings, cfg.exempt);
   });
   sealPlain(base);
   return '잠금을 해제했습니다';
@@ -452,17 +496,14 @@ function openWithKey(inner, mk) {
   if (!cfg) {
     throw new Error('잠금을 쓰지 않습니다');
   }
-  const mac = vault.settingsMac(mk, { idleSec: cfg.settings.idleSec, maxSec: cfg.settings.maxSec, hw: !!cfg.hw });
-  const a = Buffer.from(mac, 'hex');
-  const b = Buffer.from(String(cfg.mac), 'hex');
-  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
+  if (!macOk(cfg, mk)) {
     throw new Error('잠금 설정이 변조됨');
   }
   const r = agent.request({ op: 'status' });
   if (r && r.ok) {
     return '이미 잠금을 해제했습니다';
   }
-  agent.start(mk, cfg.settings);
+  agent.start(mk, cfg.settings, cfg.exempt);
   sealPlain(base);
   return '잠금을 해제했습니다';
 }
@@ -537,21 +578,33 @@ function changeSettings(inner, opts) {
     idleSec: o.idleSec === undefined ? cfg.settings.idleSec : seconds(o.idleSec, '마지막 사용 후 시간'),
     maxSec: o.maxSec === undefined ? cfg.settings.maxSec : seconds(o.maxSec, '최대 시간'),
   };
+  // 빠지면 지금 목록 유지
+  const given = exemptInput(o.exempt);
+  const exempt = given === undefined ? vault.normExempt(cfg.exempt) : vault.normExempt(given);
   const withKey = o.mk ? (fn) => withGivenKey(cfg, o.mk, fn) : (fn) => withMasterKey(cfg, o.pin, fn);
   withKey((mk, hw) => {
     const next = Object.assign({}, cfg, {
       wrap: newPin !== null ? vault.wrap(mk, newPin, hw, cfg.kdf) : cfg.wrap,
       settings,
-      mac: vault.settingsMac(mk, { idleSec: settings.idleSec, maxSec: settings.maxSec, hw: !!cfg.hw }),
+      mac: vault.settingsMac(mk, { idleSec: settings.idleSec, maxSec: settings.maxSec, hw: !!cfg.hw, exempt }),
     });
-    agent.start(mk, settings);
+    if (exempt) {
+      next.exempt = exempt;
+    } else {
+      delete next.exempt;
+    }
+    agent.start(mk, settings, exempt);
     saveConfig(base, next);
     if (o.withKey) {
       o.withKey(mk, hw, next);
     }
   });
-  sealPlain(base);
-  return [`잠금 설정을 바꿨습니다: ${settingsText(settings)}${newPin !== null ? ', PIN 변경' : ''}`];
+  const r = sealPlain(base);
+  const lines = [`잠금 설정을 바꿨습니다: ${settingsText(settings)}${exempt ? `, 잠금 제외 ${exempt.length}개` : ''}${newPin !== null ? ', PIN 변경' : ''}`];
+  if (r.freed) {
+    lines.push(`잠금 제외 항목 ${r.freed}개를 평문으로 바꿨습니다`);
+  }
+  return lines;
 }
 
 /** 상주 프로그램의 마지막 종료 원인 줄(잠긴 상태의 status). 기록이 없으면 '' */
@@ -595,6 +648,10 @@ function status(inner) {
     (Array.isArray(r.recent) ? r.recent : []).slice(-RECENT_LINES).reverse().forEach((e) => {
       lines.push(`최근 요청: ${e.op} ${e.name} ${when(e.at)}`);
     });
+  }
+  const exLine = exemptLine(cfg.exempt);
+  if (exLine) {
+    lines.push(exLine);
   }
   lines.push(cfg.hw ? 'Android Keystore: 사용' : 'Android Keystore: 사용 안 함 (PIN 8자리 이상)');
   require('./phone').statusLines(cfg).forEach((l) => lines.push(l));
@@ -704,5 +761,5 @@ function resetLocked(base) {
 
 module.exports = {
   LOCK_ITEM, LockError, LockedStore,
-  lockConfig, lockState, enable, unlock, openWithKey, withPin, lockNow, disable, changeSettings, status, resetLost, baseOf,
+  lockConfig, lockState, exemptNames, enable, unlock, openWithKey, withPin, lockNow, disable, changeSettings, status, resetLost, baseOf,
 };

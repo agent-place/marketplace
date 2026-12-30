@@ -122,7 +122,7 @@ function unwrap(p, sdev, prf) {
 
 /** KS_LOCK 설정 HMAC 이 이 mk 로 맞는지(폰 경로로 연 키가 실제 마스터 키인지) */
 function macValid(cfg, mk) {
-  const mac = vault.settingsMac(mk, { idleSec: cfg.settings.idleSec, maxSec: cfg.settings.maxSec, hw: !!cfg.hw });
+  const mac = vault.settingsMac(mk, { idleSec: cfg.settings.idleSec, maxSec: cfg.settings.maxSec, hw: !!cfg.hw, exempt: cfg.exempt });
   const a = Buffer.from(mac, 'hex');
   const b = Buffer.from(String(cfg.mac || ''), 'hex');
   return a.length === b.length && crypto.timingSafeEqual(a, b);

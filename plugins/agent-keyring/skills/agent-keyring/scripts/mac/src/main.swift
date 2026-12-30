@@ -14,7 +14,7 @@ func readStdin() -> Data { FileHandle.standardInput.readDataToEndOfFile() }
 /// 시험 빌드 전용. 표준 입력 JSON:
 ///  - 배열 [{mk,name,user,site,pw}] -> 봉인한 값의 JSON 배열
 ///  - {mk,name,user,site,value} -> 평문 출력(변조는 종료 코드 3)
-///  - {op:"mac",mk,idleSec,maxSec,kind} -> 설정 HMAC hex
+///  - {op:"mac",mk,idleSec,maxSec,kind[,exempt]} -> 설정 HMAC hex
 func testVault() -> Never {
     guard let json = try? JSONSerialization.jsonObject(with: readStdin()) else { fail("입력 JSON 오류", 1) }
     func key(_ o: [String: Any]) -> SymmetricKey {
@@ -34,7 +34,8 @@ func testVault() -> Never {
     }
     guard let o = json as? [String: Any] else { fail("입력 형식 오류", 1) }
     if str(o, "op") == "mac" {
-        let m = Vault.settingsMac(mk: key(o), idleSec: (o["idleSec"] as? Int) ?? 0, maxSec: (o["maxSec"] as? Int) ?? 0, kind: str(o, "kind"))
+        let m = Vault.settingsMac(mk: key(o), idleSec: (o["idleSec"] as? Int) ?? 0, maxSec: (o["maxSec"] as? Int) ?? 0, kind: str(o, "kind"),
+                                exempt: (o["exempt"] as? [String]) ?? [])
         FileHandle.standardOutput.write(Data(m.utf8))
         exit(0)
     }
@@ -85,6 +86,8 @@ case "quit":
     Client.cmdQuit()
 case "unlock":
     Client.cmdUnlock()
+case "hold-release":
+    Hold.cmdRelease(Array(args.dropFirst()))
 case "enable":
     Client.cmdEnable()
 case "settings":

@@ -11,7 +11,11 @@ The resident program is the app bundle `$D/mac/AgentKeyring.app`, and its execut
 Even when locked, the resident program and the menu bar icon stay, and only the master key is cleared from memory.
 
 ## Turning on, changing settings, turning off
-- When the user says "키링 잠금 켜줘" (turn on the keyring lock), open the setup window and tell them to move to the Lock tab (`osascript -l JavaScript $D/bw.js setup`, timeout 300000). `설정…` (Settings…) in the menu bar opens the Lock tab directly
+- When the user says "키링 잠금 켜줘" (turn on the keyring lock), open the setup window on the Lock tab (`KS_SETUP_TAB=lock osascript -l JavaScript $D/bw.js setup`, timeout 300000). `설정…` (Settings…) in the menu bar also opens the Lock tab directly
+- At the top of the Lock tab is the `잠금 사용` (Use lock) toggle. It starts in the current state (off on a fresh install)
+  - While off, the time fields cannot be used
+  - Turning it on fills the recommended values (15 minutes after last use, 4 hours maximum) when all time fields are empty. The values can be edited
+  - The toggle takes effect only on [저장] (Save)
 - There are two groups of time fields, each entered as days, hours and minutes
 
   | Field | Rule |
@@ -20,15 +24,44 @@ Even when locked, the resident program and the menu bar icon stay, and only the 
   | 최대 유지 (Maximum) | Ends the keyring once this time has passed since unlocking (see "Lifetime rules" below). If all are empty, there is no maximum time (it exits after the time since last use, with a 30-day cap since unlocking) |
   | Limit | Each group totals 30 days (2,592,000 seconds) or less. When turning the lock on, fill in at least one time field |
 
-  - Recommended example: 15 minutes after last use, 4 hours maximum
-- [저장] (Save): when the lock is not in use, turns it on (encrypts every plaintext item in the keychain as `ks1:`); when it is in use, changes only the times. Turning on and changing settings need Touch ID approval
+- [저장] (Save) (toggle on): when the lock is not in use, turns it on (encrypts every plaintext item in the keychain as `ks1:`); when it is in use, changes only the times. Turning on and changing settings need Touch ID approval
   - When turning on, it first checks once with Touch ID that unlocking works, before encrypting anything. If not approved, nothing changes (items stay plaintext, the lock stays off)
   - If phone approval is not registered, the `Register Phone Approval` window follows the save (see "Phone approval" below). It starts from the same Touch ID, so authentication is not asked for again. Pressing [Later] does not register
 - At the bottom of the Lock tab there is a phone approval status line: `Phone approval: registered (passkey XXXXXXXX)` or `Phone approval: not registered · Save opens the registration window next`. There is no separate phone approval field
-- [잠금 끄기 (데이터 유지)] (Turn off lock (keep data)): turns every value back into plaintext and turns the lock off. Items and sync connections are kept, and the phone approval registration is removed. A confirmation window comes first. If locked, Touch ID approval is requested first
+- [저장] (Save) (toggle off): when the lock is in use, turns it off (keeping data). Every value goes back to plaintext
+  - Items and sync connections are kept, and the phone approval registration is removed. A confirmation window comes first. If locked, Touch ID approval is requested first
+  - When the lock is not in use, nothing changes (`잠금을 사용하지 않습니다(바꾼 것 없음)`, lock not in use (nothing changed))
 - [키링 초기화] (Reset keyring): see "Keyring reset" below
 - Saving with the maximum empty shows `최대 사용 안 함` (maximum not used) in the result message
+- Turning the lock on clears the temporary lock (use block, below)
+- `잠금 제외` (Lock exempt) [선택...] (Choose...) on the Lock tab: picks lock-exempt items (see "Lock-exempt items" below)
 - The AI does not choose the times or settings. The user enters them in the window, or the AI requests a phone approval with the values the user stated ("Settings change" under "Phone approval" below). `lock.sh` cannot turn the lock on or off
+
+## Temporary lock (use block)
+A light lock set by "키링 잠가줘" (lock the keyring, `lock.sh lock`) while the lock is not in use. Use it to stop agents and scripts from taking values out through the keyring while you are away.
+- Values are not encrypted. The keychain plaintext stays as it is, and direct reads of the keychain (`security` command and so on) are not blocked. To encrypt the values too, turn the lock on (above)
+- Setting it needs no approval. It only writes a marker file (`hold.json` in the config folder, with the time it was set) and does not start the resident program. It survives restarts
+- While it is on, commands that need a value (`with-keyring.sh`, `save.sh`, `edit.sh`, `rename.sh`, `sync.sh` and so on) open a Touch ID (or Apple Watch, or login password) window; if approved, the temporary lock is released and the command continues. If not granted, exit code 6 with `키링이 임시 잠금(사용 차단) 상태입니다. Touch ID 로 승인한 뒤 다시 시도하십시오.` (`The keyring is on hold (temporary lock). Approve with Touch ID, then try again.` on an English OS)
+- Releasing: `lock.sh unlock` (Touch ID window) or the window of a command that needs a value. When approved, `임시 잠금을 풀었습니다` (released the hold). If it is not on, 0 without a window
+- It cannot be released from a session without a screen (SSH) or by phone approval (phone approval is registered when the lock is turned on). Release it at the Mac
+- Listing and opening the setup window still work (they do not read values). Automatic pulls and automatic syncs are skipped with `잠겨 있어 동기화를 건너뜀` (skipped sync because locked)
+- `lock.sh status` shows `잠금: 사용 안 함, 임시 잠금(사용 차단) 걸림 (MM-DD HH:MM) (lock.sh unlock)` (lock not in use, temporary lock on)
+- The AI does not delete `hold.json`. Releasing goes through the user's approval (Touch ID)
+
+## Lock-exempt items
+Picks items to use without Touch ID while the lock is in use. For unattended batch, cron and SSH jobs.
+- Picking: [선택...] (Choose...) on the `잠금 제외` (Lock exempt) row of the Lock tab (toggle on). The picker has a search field (name, user, website), a checkbox list (picked items first, scrolls past 12 rows) and a `N개 선택 · 전체 M개` (N selected · M total) line
+  - [확인] (OK) only remembers the picked list. It applies when you press [저장] (Save) on the Lock tab (Touch ID approval). [취소] (Cancel) changes nothing
+  - A missing name (a renamed or deleted item) shows as `(없음)` (none); uncheck it to drop it from the list
+- Saving turns the picked items' values back to plaintext and re-encrypts items that are no longer picked. The result message gets `잠금 제외 N개` (N lock-exempt)
+- While locked, a command that uses only these items (`with-keyring.sh` and so on) runs without a Touch ID window. If an item that is not lock-exempt is mixed in, it is a Touch ID window as before (exit code 6 if not granted)
+- While unlocked, saving, editing or pulling these items writes plaintext. A real value that starts with `ks1:` cannot be told apart from plaintext, so it is encrypted
+- The designation is kept in this Mac's lock settings (`exempt` in `keyring/KS_LOCK`) and is not synced. The values sync like any other item. To exempt them on another device, pick them there separately
+- The list is included in the lock settings' verification value (HMAC). Swapping in an edited list makes unlocking fail with `잠금 설정이 변조됨` (lock settings tampered)
+- After a rename the new name is not exempt (it is encrypted). Pick it again if needed
+- Turning the lock off removes the list too (deleted with the lock settings). The temporary lock (use block) is set only while the lock is not in use, so the two never overlap
+- The list (`kc.js list`) shows `잠금 제외` (lock exempt) in a fifth column, and `lock.sh status` shows a `잠금 제외: N개 (A, B)` (lock exempt: N (A, B)) line. The menu bar does not show it
+- The AI does not choose or change the list. When a batch job stops because of the lock, it points the user to this feature
 
 ## Unlocking and time rules
 - While the lock is in use, when a command that needs a value (`with-keyring.sh`, `save.sh`, `edit.sh`, `rename.sh`, `sync.sh`, `import.sh`, `migrate.sh`) meets a locked value, a Touch ID window opens automatically. The window reason is `에이전트 키링 잠금 해제` (`Unlock agent keyring` on an English OS)
@@ -74,9 +107,9 @@ If phone approval is registered, the line `To unlock with phone approval: lock.s
 
 | Command | Action |
 |---|---|
-| `$D/lock.sh status` | State lines (no secret values). `잠금: 사용 안 함` (lock not in use), `잠금: 잠김 (lock.sh unlock)` (locked), `잠금: 열림, ... 최대 MM-DD HH:MM까지` (unlocked, ... until MM-DD HH:MM at most; unlock time + maximum time) |
-| `$D/lock.sh lock` | Locks now. Exit code 0 even if already locked |
-| `$D/lock.sh unlock` | Opens the Touch ID window and unlocks. If already unlocked, 0 without a window. 6 if not granted |
+| `$D/lock.sh status` | State lines (no secret values). `잠금: 사용 안 함` (lock not in use; with `, 임시 잠금(사용 차단) 걸림` (temporary lock on) appended when the temporary lock is on), `잠금: 잠김 (lock.sh unlock)` (locked), `잠금: 열림, ... 최대 MM-DD HH:MM까지` (unlocked, ... until MM-DD HH:MM at most; unlock time + maximum time). With lock-exempt items, a `잠금 제외: N개 (A, B)` (lock exempt: N (A, B)) line |
+| `$D/lock.sh lock` | Locks now. Exit code 0 even if already locked. When the lock is not in use, sets the temporary lock (use block, above) |
+| `$D/lock.sh unlock` | Opens the Touch ID window and unlocks (or releases the temporary lock). If already unlocked or not on hold, 0 without a window. 6 if not granted |
 | `$D/lock.sh unlock --phone` | Prints a phone approval link and exits at once (see "Phone approval" below). If already unlocked, 0 without a link |
 | `$D/lock.sh phone add [--page URL]` | Registers phone approval (at the Mac). After Touch ID, opens the `Register Phone Approval` window and waits for the result. Registered 0, [Later], denied or timed out 6, a session without a screen (SSH and so on) 1 |
 | `$D/lock.sh settings --phone [--idle TIME] [--max TIME]` | Prints a phone approval link for a time settings change and exits at once ("Settings change" below). TIME is `1d2h30m` · `6h` · `45m` · `0` (off), at most 30 days. A field not given keeps its current value. Same values: 0 without a link; bad format or both 0: 2; phone approval not registered: 1 |
@@ -86,7 +119,7 @@ If phone approval is registered, the line `To unlock with phone approval: lock.s
 - While locked, `status` shows the last lock reason as `마지막 잠김: <reason> (time)` (last locked: reason). The reasons are `미사용 시간 초과` (idle time exceeded), `최대 시간 도달` (maximum time reached), `지금 잠그기` (Lock Now), `잠자기` (sleep), `화면 잠금` (screen lock), `사용자 전환` (user switch), `종료 신호` (termination signal), `키링 끝내기` (Quit Keyring) and `강제 종료됨` (killed)
 - While unlocked, it shows up to the 5 latest `최근 요청: <action> <name> <time>` (recent request) lines, and adds `N시간 뒤 잠김` (locks in N hours) when less than 1 day remains until the next lock (whichever of the two time rules comes first), or `N분 뒤 잠김` (locks in N minutes) when less than 1 hour remains
 - If the lock is in use, `status` appends the line `폰 승인: 등록됨 (패스키 XXXXXXXX, lock.sh unlock --phone)` (phone approval: registered (passkey XXXXXXXX, ...)) or `폰 승인: 등록 안 됨 (lock.sh phone add)` (phone approval: not registered)
-- When the user says "키링 잠가줘" (lock the keyring), run `lock.sh lock`. When they say "잠금 상태" (lock status), run `lock.sh status`
+- When the user says "키링 잠가줘" (lock the keyring), run `lock.sh lock`. When they say "잠금 상태" (lock status), run `lock.sh status`. If a temporary lock was set, also tell them that values are not encrypted
 - Unless the user asked, the AI does not open an unlock window with `lock.sh unlock`. Retrying after exit code 6 also happens after telling the user
 
 ## Phone approval
@@ -141,7 +174,7 @@ Settings change (away from the Mac)
 Removing the registration
 - "폰 승인 지워줘" (remove phone approval; phone lost, replaced and so on): `lock.sh phone remove`. Result: `Removed the phone approval registration`. The passkey stays on the phone, but it cannot be used without this Mac's key share
 - Removal also cancels a pending phone request (registration or unlock). If the registration was removed or replaced after a request, a late approval for that request does not unlock the keyring
-- [Turn off lock (keep data)] and [Reset keyring] also remove the registration. After turning the lock back on, register again following the save on the Lock tab. The passkey left on the phone can be reused with [Approve with the existing passkey fingerprint]
+- Turning the lock off (turn off [잠금 사용] (Use lock) on the Lock tab and [Save]) and [Reset keyring] also remove the registration. After turning the lock back on, register again following the save on the Lock tab. The passkey left on the phone can be reused with [Approve with the existing passkey fingerprint]
 
 ## Menu bar
 - While the resident program is running, the menu bar shows a key-ring icon: filled while unlocked, outline while locked. It does not appear in the Dock
@@ -208,6 +241,8 @@ A recovery path for states that Touch ID cannot unlock (settings moved from anot
 - A real password that starts with `ks1:` cannot be told apart from an encrypted value. It is refused for upload and folder writes (`암호화된 값은 보내지 않음: NAME`, not sending encrypted value). Use that item on this Mac only. Keyring reset also treats it as an encrypted item and deletes it
 - A session without a screen (SSH) cannot show a Touch ID window. Requesting a locked value ends with exit code 6 without a window, even when a locked resident program exists. An SSH command run while the lock is unlocked opens the value, but only while the Mac's screen stays unlocked, because screen lock and sleep lock the keyring at once
 - A Mac without Secure Enclave cannot use the lock (above)
+- The temporary lock (use block) only blocks keyring commands. A program running with the same user's permission can read the keychain plaintext directly or delete the marker file (`hold.json`)
+- Lock-exempt values are plaintext, so they can be read from the keychain and backups even while locked. The protection is the same as with the lock not in use
 - A tmux or screen session started in the GUI session and attached over SSH shares the console security session, so a Touch ID window can appear on the Mac's screen. Only a person at the Mac can approve it
 - If a locked resident program is force-killed (`kill -9`), `status` shows the previous lock reason, not `강제 종료됨` (killed)
 - An already-locked resident program keeps the first lock reason. A different reason that comes later does not replace it

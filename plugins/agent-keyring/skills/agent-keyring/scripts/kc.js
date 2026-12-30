@@ -235,6 +235,25 @@ function parse(text) {
   return items;
 }
 
+const EXEMPT_MARK = '잠금 제외';
+
+/**
+ * 잠금 제외 항목 이름(키링 잠금 설정 keyring/KS_LOCK 의 exempt, 비밀 값 아님). 잠금을 쓰지 않거나 읽지 못하면 빈 배열
+ * @return {string[]}
+ */
+function exemptNames() {
+  const r = exec(sec(['find-generic-password', '-s', `${PREFIX}KS_LOCK`, '-w']));
+  if (r.code !== 0) {
+    return [];
+  }
+  try {
+    const ex = JSON.parse(r.out).exempt;
+    return Array.isArray(ex) ? ex.filter((n) => typeof n === 'string') : [];
+  } catch (e) {
+    return [];
+  }
+}
+
 /**
  * 키체인의 keyring/ (예전 접두어 포함) 항목을 이름 → 행으로 읽는다. PREFIXES 앞쪽 접두어가 우선
  * @return {Object<string, {prefix: string, user: string, site: string, memo: string, line: string}>}
@@ -333,10 +352,13 @@ function main(argv) {
     if (!noticeOff()) {
       expiryNotes(names.concat(others).map((n) => ({ name: n, memo: rows[n].memo }))).forEach((l) => console.log(l));
     }
-    const lines = names.map((n) => rows[n].line);
+    // 잠금 제외 항목(잠겨 있어도 Touch ID 없이 쓰임)은 다섯째 칸에 표시한다
+    const ex = exemptNames();
+    const out = (n) => rows[n].line + (ex.indexOf(n) >= 0 ? `\t${EXEMPT_MARK}` : '');
+    const lines = names.map(out);
     if (others.length) {
       lines.push(OTHERS_LINE);
-      others.forEach((n) => lines.push(rows[n].line));
+      others.forEach((n) => lines.push(out(n)));
     }
     // 주소가 맞는 항목(--site 가 없으면 거른 항목)이 없으면 종료 코드 1. 다른 후보는 참고로만 출력한다
     if (filtered && !names.length) {

@@ -40,9 +40,12 @@ enum Vault {
         return s
     }
 
-    /// 설정 변조 방지 값. HMAC-SHA256(mk, {"idleSec":N,"maxSec":M,"kind":"<kind>"}) 의 hex
-    static func settingsMac(mk: SymmetricKey, idleSec: Int, maxSec: Int, kind: String) -> String {
-        let canon = "{\"idleSec\":\(idleSec),\"maxSec\":\(maxSec),\"kind\":\(jsonString(kind))}"
+    /// 설정 변조 방지 값. HMAC-SHA256(mk, {"idleSec":N,"maxSec":M,"kind":"<kind>"}) 의 hex.
+    /// 잠금 제외 항목이 있으면 {"idleSec":N,"maxSec":M,"kind":"<kind>","exempt":["A","B"]}(이름순). 없으면 예전 형식 그대로(예전 HMAC 유지)
+    static func settingsMac(mk: SymmetricKey, idleSec: Int, maxSec: Int, kind: String, exempt: [String] = []) -> String {
+        var canon = "{\"idleSec\":\(idleSec),\"maxSec\":\(maxSec),\"kind\":\(jsonString(kind))"
+        if !exempt.isEmpty { canon += ",\"exempt\":[" + exempt.map(jsonString).joined(separator: ",") + "]" }
+        canon += "}"
         let mac = HMAC<SHA256>.authenticationCode(for: Data(canon.utf8), using: mk)
         return mac.map { String(format: "%02x", $0) }.joined()
     }
@@ -51,6 +54,17 @@ enum Vault {
         guard let d = try? JSONSerialization.data(withJSONObject: [s], options: []),
               let t = String(data: d, encoding: .utf8) else { return "\"\"" }
         return String(t.dropFirst().dropLast())
+    }
+
+    /// 잠금 제외 이름 규칙(일반 항목 이름, KS_ 내부 항목 제외)
+    static func exemptNameValid(_ n: String) -> Bool {
+        !n.isEmpty && n.count <= 200 && !n.hasPrefix("KS_") && n.unicodeScalars.allSatisfy { ("A"..."Z").contains($0) || ("0"..."9").contains($0) || $0 == "_" }
+    }
+
+    /// 잠금 제외 목록 정규화: 중복 제거 · 이름순. 비면 nil(KS_LOCK JSON 에 넣지 않음)
+    static func normExempt(_ names: [String]) -> [String]? {
+        let u = Array(Set(names)).sorted()
+        return u.isEmpty ? nil : u
     }
 
     static func hex(_ d: Data) -> String { d.map { String(format: "%02x", $0) }.joined() }
@@ -97,6 +111,8 @@ struct LockFile: Codable, Equatable {
     var settings: Settings
     var mac: String
     var phone: Phone? = nil
+    /// 잠금 제외 항목 이름(이름순, 비면 넣지 않음). 설정 HMAC 에 들어간다. 이 기기에만 있고 동기화하지 않는다
+    var exempt: [String]? = nil
 
     static func decode(_ data: Data) throws -> LockFile {
         let f = try JSONDecoder().decode(LockFile.self, from: data)
@@ -110,8 +126,13 @@ struct LockFile: Codable, Equatable {
         return try e.encode(self)
     }
 
-    /// settings 가 mac 과 맞는지
+    /// 지금 settings · exempt 의 HMAC
+    func computeMac(mk: SymmetricKey) -> String {
+        Vault.settingsMac(mk: mk, idleSec: settings.idleSec, maxSec: settings.maxSec, kind: kind, exempt: exempt ?? [])
+    }
+
+    /// settings · exempt 가 mac 과 맞는지
     func macValid(mk: SymmetricKey) -> Bool {
-        Vault.settingsMac(mk: mk, idleSec: settings.idleSec, maxSec: settings.maxSec, kind: kind) == mac
+        computeMac(mk: mk) == mac
     }
 }

@@ -101,10 +101,12 @@ Username, Website and Notes are not encrypted, so the list can still be read whi
 
 Ask the agent "Turn on the keyring lock", or run `keyring.js setup` to open the setup window, then move to the Lock tab (←/→ on the tab row).
 
+- The "Use lock" (잠금 사용) toggle at the top of the Lock tab (Space) sets whether the lock is used. While off, the PIN and time fields are hidden. Turning it on fills the recommended values (15 minutes after last use, 4 hours maximum) when all time fields are empty. The toggle takes effect only on [Save]
 - Lock not in use: enter PIN and Confirm PIN
 - Lock in use: Current PIN is required. Fill in New PIN and Confirm new PIN only when changing the PIN
-- [Turn off]: stores every value unencrypted again and stops using the lock. The phone approval registration is removed too. It works only while the keyring is unlocked
+- Turning the lock off: turn the toggle off and [Save]. After a confirmation screen, every value is stored unencrypted again and the lock is no longer used. The phone approval registration is removed too. It works only while the keyring is unlocked
 - [Forgot PIN]: resets the lock without the PIN when you have forgotten it. Shown while the lock is in use (see "Lost PIN" below)
+- Lock exempt: [Choose...] (Enter) on the "Lock exempt" row picks items to use without a PIN even while locked. It applies when you [Save] (current PIN) (see "Lock-exempt items (for batch jobs)" in the macOS section below)
 - Phone approval: the Lock tab shows only a one-line registration status. Saving with phone approval not registered is followed by the registration screen (link and QR code). Open it on the phone and approve with the fingerprint to register. If you choose [Later] (Esc), it moves on without registering, and you register later with `keyring.js phone add`
 - Once phone approval is registered, the phone fingerprint unlocks the keyring where the PIN cannot be entered (agent commands over SSH, servers without a screen). If you forget the PIN, you can also set a new PIN without resetting (see "Lost PIN" below). From the second device on, registration uses the same passkey
 - The Lock tab shows "If you lose the PIN, items that were never synced cannot be recovered."
@@ -200,7 +202,11 @@ The resident program is the app bundle `scripts/mac/AgentKeyring.app` (executabl
 
 **Setup**
 
-Ask the agent "키링 잠금 켜줘" (turn on the keyring lock), or open the setup window (`osascript -l JavaScript scripts/bw.js setup`) and go to the Lock tab. Enter the times in days, hours and minutes fields.
+Ask the agent "키링 잠금 켜줘" (turn on the keyring lock), or open the setup window (`osascript -l JavaScript scripts/bw.js setup`) and go to the Lock tab.
+
+The "Use lock" (잠금 사용) toggle at the top of the Lock tab sets whether the lock is used. It is off on a fresh install, and the time fields cannot be edited while it is off. Turning it on fills the recommended values (15 minutes after last use, 4 hours maximum) when all time fields are empty; the values can be edited. The toggle takes effect only on [Save].
+
+Enter the times in days, hours and minutes fields.
 
 | Field | Rule |
 |---|---|
@@ -208,12 +214,11 @@ Ask the agent "키링 잠금 켜줘" (turn on the keyring lock), or open the set
 | Maximum (최대 유지) | Ends the keyring once this time has passed since unlocking (see "Lifetime rules"). If all fields are empty, there is no maximum time |
 | Limit | Each group totals 30 days or less. When setting up the lock for the first time, fill in at least one time field |
 
-- Recommended example: 15 minutes after last use, 4 hours maximum
 - Saving with the maximum empty shows "최대 사용 안 함" (maximum not used) in the result message
-- [Save]: when the lock is not in use, turns it on and encrypts every plaintext item in the keychain. When it is in use, changes only the times. Turning the lock on and changing settings need Touch ID approval
+- [Save] (toggle on): when the lock is not in use, turns it on and encrypts every plaintext item in the keychain. When it is in use, changes only the times. Turning the lock on and changing settings need Touch ID approval
 - When phone approval is not registered, saving is followed by the phone approval registration window (link and QR code). Touch ID is not asked for again. If you choose [Later], it moves on without registering, and you register later with `lock.sh phone add`. The Lock tab shows a one-line registration status
 - When turning the lock on, it first checks once with Touch ID that unlocking works, before encrypting anything. If not approved, nothing changes
-- [Turn off lock (keep data)]: turns every value back into plaintext and stops using the lock. Items and sync connections are kept, and the phone approval registration is removed. A confirmation screen comes first
+- [Save] (toggle off): when the lock is in use, turns it off (keeping data). Every value goes back to plaintext; items and sync connections are kept, and the phone approval registration is removed. A confirmation screen comes first. When the lock is not in use, nothing changes
 - [Reset keyring]: when Touch ID cannot unlock, deletes the encrypted items and sync connection info and resets (see "Keyring reset" below)
 - "Settings…" in the menu bar also opens the Lock tab
 
@@ -229,12 +234,57 @@ Ask the agent "키링 잠금 켜줘" (turn on the keyring lock), or open the set
 | Command | Action |
 |---|---|
 | `scripts/lock.sh status` | Shows the lock state, when it will lock, and recent requests. While locked, it shows why and when the keyring last locked |
-| `scripts/lock.sh lock` | Locks immediately |
-| `scripts/lock.sh unlock` | Shows the Touch ID window and unlocks |
+| `scripts/lock.sh lock` | Locks immediately. When the lock is not in use, sets a temporary lock (use block) |
+| `scripts/lock.sh unlock` | Shows the Touch ID window and unlocks (or releases the temporary lock) |
 | `scripts/lock.sh unlock --phone` | Shows a phone fingerprint approval link and exits at once. Check the result with `lock.sh phone wait` |
 | `scripts/lock.sh phone add` | Shows the phone approval registration window (link and QR code) after checking with Touch ID. If already registered, it asks whether to register again. It can be run only in front of the Mac screen |
 | `scripts/lock.sh settings --phone --idle 6h` | Shows a phone approval link for changing the lock times and exits at once. The phone page shows the new values, and approving with the fingerprint saves them. `--idle` (after last use) · `--max` (max hold), times like `1d2h30m` · `6h` · `45m` · `0` (off) |
 | `scripts/lock.sh phone remove` · `phone wait` | Removes the phone approval registration · waits for the result |
+
+**Temporary lock (use block)**
+
+When the lock is not in use, asking "키링 잠가줘" (lock the keyring, `lock.sh lock`) sets a temporary lock. Use it to stop agents and scripts from taking values out through the keyring while you are away.
+
+- Values are not encrypted. Only keyring commands are blocked; direct reads of the keychain (`security` command and so on) are not. To encrypt the values too, turn on "Use lock" on the Lock tab
+- Setting it needs no approval. It leaves only a marker file (`hold.json`) in the config folder and survives restarting the Mac
+- While it is on, a command that needs a value shows a Touch ID window; if approved, the temporary lock is released and the command continues. If not approved, it shows "키링이 임시 잠금(사용 차단) 상태입니다. Touch ID 로 승인한 뒤 다시 시도하십시오." (the keyring is on hold; approve with Touch ID, then try again) and exits with code 6
+- `lock.sh unlock` also releases it. An SSH session or phone approval cannot release it
+- Listing and the setup window still work. Automatic pulls and automatic syncs are skipped
+- Turning the lock on clears the temporary lock
+
+**Lock-exempt items (for batch jobs)**
+
+Picks items to use without Touch ID or a PIN while the lock is in use. For unattended batch, cron and SSH jobs (macOS, Linux).
+
+- Pick them with [Choose...] on the "Lock exempt" row of the Lock tab. The picker has a search field (name, user, website), a checkbox list (picked items first, scrolls when long) and an "N selected · M total" line
+- They apply when you [Save] on the Lock tab (Touch ID or the current PIN). The picked items' values are stored unencrypted, and items no longer picked are encrypted again
+- While locked, a command that uses only these items runs without approval. If another item is mixed in, approval is needed as before (exit code 6 if not granted)
+- The designation is kept per device and is not synced. The values sync like any other item. The list is part of the lock settings' verification value (HMAC), so swapping in an edited list makes unlocking fail with "잠금 설정이 변조됨" (lock settings tampered)
+- After a rename the new name is not lock-exempt. Pick it again if needed
+- The list shows "잠금 제외" (lock exempt) in a fifth column, and `lock.sh status` (Linux `keyring.js status`) shows "잠금 제외: N개 (names, ...)" (lock exempt: N (names, ...))
+- These values are plaintext, so their protection is the same as with the lock not in use
+
+**Using it in conversation**
+
+| Example request | Action |
+|---|---|
+| "키링 잠가줘" (lock the keyring) | Locks immediately. When the lock is not in use, sets a temporary lock (use block). On Linux without the lock it shows "잠금을 쓰지 않습니다" (lock not in use) |
+| "키링 잠금 상태 알려줘" (tell me the keyring lock state) | Reports the lock state, when it will lock, and recent requests |
+| "키링 잠금 해제해줘" (unlock the keyring) | Shows the Touch ID window (the PIN screen on Linux) |
+| "폰으로 키링 잠금 해제해줘" (unlock the keyring with my phone) | Passes a phone approval link into the conversation. Open it on the phone and approve with a fingerprint, and the work continues (see "Remote unlock example" below) |
+| "키링 잠금 6시간으로 늘려줘" (extend the keyring lock to 6 hours) | Passes a phone approval link that shows the values being changed. Approving with a fingerprint saves them |
+| "배치에 쓰는 토큰은 잠겨 있어도 쓰게 해줘" (let the batch token work even while locked) | Points you to "Lock exempt" [Choose...] on the setup Lock tab. You pick the items in the window |
+| "폰 승인 등록해줘" (register phone approval) | At the Mac, after Touch ID, shows the registration window (link and QR code) |
+| "키링 잠금 켜줘" (turn on the keyring lock) | Opens the setup window on the Lock tab. The PIN and times are entered only in the window |
+
+Remote unlock example (away from the Mac)
+
+1. From the phone or a remote session, ask "폰으로 키링 잠금 해제해줘" (unlock the keyring with my phone)
+2. The agent passes the approval link and ends its reply
+3. Open the link on the phone and approve with a fingerprint. The approval page closes itself after 1 minute
+4. The agent checks the result and continues the original work. For an agent that cannot wait in the background, reply "승인함" (approved) in the conversation
+
+Phone approval must be registered once at the Mac after turning the lock on.
 
 **Lifetime rules**
 
@@ -303,6 +353,8 @@ Reset can only be run from [Reset keyring] on the setup window's Lock tab. No co
 - A tmux or screen session started in the GUI session and attached over SSH shares the console security session, so a Touch ID window can appear on the Mac's screen. Only a person at the Mac can approve it
 - If a locked resident program is force-killed (`kill -9`), `status` shows the previous lock reason, not "강제 종료됨" (killed)
 - An already-locked resident program keeps the first lock reason
+- The temporary lock (use block) only blocks keyring commands. A program running with the same user's permission can read keychain values directly or delete the marker file (`hold.json`)
+- Lock-exempt values are plaintext, so they can be read from the keychain and backups even while locked
 - The Windows `sync.lock` is not yet reclaimed automatically. macOS and Linux reclaim a stale `sync.lock` whose holder process no longer exists
 - Screen lock and sleep lock the keyring at once. Unlocking locally and then using values over SSH works only while the Mac's screen stays unlocked
 - Whether a resident program started from an SSH session receives the Mac's screen lock and sleep signals has not been checked (not measured). If it does not, it exits only at the idle time or the maximum time
@@ -763,6 +815,7 @@ Detailed changes for each version and the actions needed when upgrading are reco
 
 | Version | Main changes |
 |---|---|
+| 3.9.0 | "Use lock" toggle on the setup Lock tab (turning it on fills 15 minutes and 4 hours; turning it off and saving turns the lock off), macOS temporary lock (use block): "키링 잠가줘" (lock the keyring) blocks keyring commands when the lock is not in use and Touch ID releases it, lock-exempt items (for batch jobs, macOS and Linux): items usable without approval while locked, picked per device, conversation examples and remote unlock steps |
 | 3.8.0 | Change lock times with phone approval (macOS): `lock.sh settings --phone`, the approval page shows the new values, a fingerprint approval per change. The phone link output now says to pass the link first and run phone wait in the background |
 | 3.7.1 | Phone approval unlock guidance fix: the AI does not wait on `phone wait` in the response that passes the approval link (runs it in the background and ends the response). Fixes the link not reaching remote or phone users |
 | 3.7.0 | macOS menu bar lock warning: the icon blinks from 1 minute before locking (an orange icon with "Reduce motion"), menu "계속 쓰기" (Keep Using) postpones a lock from the time-after-last-use rule, remaining time under 1 minute in seconds, hovering over the icon shows the remaining time in seconds |

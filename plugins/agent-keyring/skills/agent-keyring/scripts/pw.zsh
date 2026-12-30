@@ -29,9 +29,22 @@ ks_lock_on() {
   (( _ks_lock ))
 }
 
-# ks_lock_state : 잠금 상태 off | locked | open 을 출력한다(keyring status, 창 없음)
+# ks_hold_on : 임시 잠금(사용 차단)이 걸려 있으면 종료 코드 0. 잠금을 쓰지 않을 때 lock.sh lock 이 거는 설정 폴더의 hold.json(값은 암호화하지 않음)
+ks_hold_on() {
+  [[ -e ${KS_CONF_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/agent-keyring}/hold.json ]]
+}
+
+# ks_hold_guard : 임시 잠금이 걸려 있으면 승인(Touch ID)을 받아 푼다(keyring hold-release, KS_NO_PROMPT=1 이면 창 없이 6).
+#   종료 코드 0 풀림 · 걸려 있지 않음 · 잠금을 씀(잠금이 대신함), 6 받지 못함(문구는 keyring 이 표준 오류로 냄)
+ks_hold_guard() {
+  ks_hold_on || return 0
+  ks_lock_on && return 0
+  "$_ks_agent" hold-release ${KS_NO_PROMPT:+--no-prompt} > /dev/null || return 6
+}
+
+# ks_lock_state : 잠금 상태 off | locked | open 을 출력한다(keyring status, 창 없음). 잠금을 쓰지 않아도 임시 잠금이 걸려 있으면 locked
 ks_lock_state() {
-  ks_lock_on || { print off; return 0; }
+  ks_lock_on || { if ks_hold_on; then print locked; else print off; fi; return 0; }
   local st
   st=$("$_ks_agent" status 2> /dev/null)
   if [[ $st =~ '"state" *: *"open"' ]]; then
@@ -124,6 +137,8 @@ _ks_pw_part() {
 ks_pw_read() {
   local svc=$1 acct=${2:-} text= hex= _ks_t _ks_v
   local -i i=2 n mixed=0
+  # 임시 잠금(사용 차단)이면 승인을 받은 뒤에만 읽는다
+  ks_hold_guard || return 6
   _ks_pw_part "$svc" "$acct" || return 1
   while true; do
     if [[ $_ks_t == hex ]]; then
@@ -195,7 +210,7 @@ ks_acct() {
 # ks_pw_write 서비스 계정 웹사이트 메모 값 : 저장한 뒤 다시 읽어 같은 값이면 종료 코드 0
 #   계정 · 웹사이트 · 메모는 ks_q 로 감싸 " \ 도 그대로 저장한다. security -i 는 한 줄씩 읽으므로 줄바꿈이 있으면 쓰지 않고 종료 코드 3
 #   security -i 는 긴 줄을 잘라 실행하므로(값 · 키체인 경로가 잘린 채 저장됨) 줄마다 길이를 먼저 확인하고, 넘으면 아무것도 쓰지 않고 종료 코드 2
-#   잠금을 쓰면(KS_LOCK 자신은 빼고) 값을 keyring seal 로 봉인해 쓰고, 다시 읽을 때 연 값으로 비교한다. 봉인하지 못하면 아무것도 쓰지 않고 종료 코드 6(잠김) · 1
+#   잠금을 쓰면(KS_LOCK 자신은 빼고) 값을 keyring seal 로 봉인해 쓰고(잠금 제외 항목은 평문 그대로), 다시 읽을 때 연 값으로 비교한다. 봉인하지 못하면 아무것도 쓰지 않고 종료 코드 6(잠김) · 1
 ks_pw_write() {
   local svc=$1 acct=$2 site=$3 memo=$4 hex cmd kc= REPLY line qa qs sealed=
   local -a cmds np
@@ -204,9 +219,12 @@ ks_pw_write() {
   [[ -n ${KS_KEYCHAIN:-} ]] && kc=" $(ks_q "$KS_KEYCHAIN")"
   if [[ $svc != keyring/KS_LOCK ]] && ks_lock_on; then
     [[ ${KS_NO_PROMPT:-} == 1 ]] && np=(--no-prompt)
-    sealed=$(print -rn -- "$5" | "$_ks_agent" seal "$(_ks_lock_name "$svc")" "$acct" "$site" $np)
+    # 명령 치환이 끝 줄바꿈을 지우지 않게 x 를 붙였다 뗀다(잠금 제외 항목은 평문이 그대로 돌아옴)
+    sealed=$(print -rn -- "$5" | "$_ks_agent" seal "$(_ks_lock_name "$svc")" "$acct" "$site" $np; rc=$?; print -n x; exit $rc)
     rc=$?
-    if (( rc != 0 )) || [[ $sealed != ks1:* ]]; then
+    sealed=${sealed%x}
+    # 잠금 제외 항목이면 상주 프로그램이 평문을 그대로 돌려준다(그 밖에는 ks1:)
+    if (( rc != 0 )) || { [[ $sealed != ks1:* ]] && [[ $sealed != "$5" ]]; }; then
       (( rc == 6 )) && return 6
       return 1
     fi

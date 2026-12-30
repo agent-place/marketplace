@@ -318,6 +318,8 @@ class Check {
     this.text = o.text || '';
     this.checked = !!o.value;
     this.show = o.show || (() => true);
+    // 바뀐 뒤 부를 함수(선택). 다른 칸을 채우는 데 쓴다(잠금 사용 토글)
+    this.onChange = o.onChange || null;
   }
 
   get value() {
@@ -327,6 +329,9 @@ class Check {
   handle(k) {
     if (k.text === ' ' || k.name === 'left' || k.name === 'right') {
       this.checked = !this.checked;
+      if (this.onChange) {
+        this.onChange(this);
+      }
       return true;
     }
     return false;
@@ -343,7 +348,8 @@ class Link {
   constructor(o) {
     this.type = 'link';
     this.key = o.key;
-    this.label = '';
+    // 이름 칸(선택). 없으면 이름 칸 없이 값 자리에 그린다
+    this.label = o.label || '';
     this.text = o.text;
     this.action = o.action;
     this.show = o.show || (() => true);

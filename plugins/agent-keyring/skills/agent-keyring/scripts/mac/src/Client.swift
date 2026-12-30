@@ -148,12 +148,14 @@ enum Client {
     }
 
     /// 이미 응답하는 상주 프로그램이 있으면 quit 으로 끝낸 뒤 새로 띄우고, nonce 가 같은 응답을 15초까지 기다린다
-    static func start(mk: SymmetricKey, idleSec: Int, maxSec: Int) throws {
+    /// exempt: 잠금 제외 항목(HMAC 을 확인한 KS_LOCK 의 값). 상주 프로그램은 이 이름의 봉인 요청에 평문을 그대로 돌려준다
+    static func start(mk: SymmetricKey, idleSec: Int, maxSec: Int, exempt: [String]) throws {
         stopRunning()
         Agent.ensureConfDir()
         let nonce = Vault.hex(Data((0..<16).map { _ in UInt8.random(in: 0...255) }))
         let hex = mk.withUnsafeBytes { Vault.hex(Data($0)) }
-        let line = Data("{\"mk\":\"\(hex)\",\"idleSec\":\(idleSec),\"maxSec\":\(maxSec),\"nonce\":\"\(nonce)\"}\n".utf8)
+        let ex = String(data: IO.json(exempt.filter(Vault.exemptNameValid)), encoding: .utf8) ?? "[]"
+        let line = Data("{\"mk\":\"\(hex)\",\"idleSec\":\(idleSec),\"maxSec\":\(maxSec),\"nonce\":\"\(nonce)\",\"exempt\":\(ex)}\n".utf8)
         guard let pid = spawnDetached([Proc.selfPath(), "serve"], stdin: line) else {
             throw ClientError.failed(L("잠금 상주 프로그램을 시작하지 못했습니다", "Could not start the lock agent"), 1)
         }
@@ -240,7 +242,7 @@ enum Client {
         guard lock.macValid(mk: mk) else {
             throw ClientError.failed(L("잠금 설정이 변조됨", "The lock settings were tampered with"), 1)
         }
-        try start(mk: mk, idleSec: lock.settings.idleSec, maxSec: lock.settings.maxSec)
+        try start(mk: mk, idleSec: lock.settings.idleSec, maxSec: lock.settings.maxSec, exempt: lock.exempt ?? [])
         afterUnlock()
         return true
     }
@@ -358,6 +360,8 @@ enum Client {
         } else if let s = s {
             res["state"] = "open"
             for k in ["unlockedAt", "lastUsed", "idleSec", "maxSec", "maxAt", "expiresAt", "recent"] { res[k] = s[k] ?? NSNull() }
+            // 잠금 제외(상주 프로그램이 HMAC 을 확인한 목록). 예전 상주 프로그램이면 없음
+            if let e = s["exempt"] as? [String] { res["exempt"] = e }
         } else {
             switch readLock() {
             case .absent: break
@@ -378,8 +382,14 @@ enum Client {
     }
 
     /// 응답하는 상주 프로그램을 잠근다(상주 프로그램은 남음). 없으면 그대로 0
+    /// 지금 잠근다. 잠금을 쓰지 않으면(KS_LOCK 없음) 임시 잠금(사용 차단, Hold)을 걸고 한 줄로 알린다
     static func cmdLock() -> Never {
-        if ping() != nil { _ = call(["op": "lock"]) }
+        if ping() != nil { _ = call(["op": "lock"]); exit(0) }
+        if case .absent = readLock() {
+            do { try Hold.set() } catch { finish(error) }
+            print(L("키링을 임시 잠금(사용 차단)했습니다. 값은 암호화하지 않고 키링 명령만 막습니다. 풀려면: lock.sh unlock (Touch ID)",
+                    "Put the keyring on hold (temporary lock). Values are not encrypted; only keyring commands are blocked. To release: lock.sh unlock (Touch ID)"))
+        }
         exit(0)
     }
 
@@ -390,10 +400,26 @@ enum Client {
     }
 
     static func cmdUnlock() -> Never {
+        // 잠금을 쓰지 않으면(상주 프로그램도 없음) 임시 잠금(사용 차단)을 푼다(걸려 있지 않으면 할 일 없음)
+        if ping() == nil, case .absent = readLock() {
+            if !Hold.active() { exit(0) }
+            if Hold.release(prompt: true) != 0 { fail(Hold.heldMessage, 6) }
+            print(L("임시 잠금을 풀었습니다", "Released the hold"))
+            exit(0)
+        }
         do { try ensureOpen(prompt: true); exit(0) } catch { finish(error) }
     }
 
-    /// 표준 입력 {idleSec, maxSec[, kind][, phoneReg]} -> 새 KS_LOCK JSON. phoneReg 이면 폰 승인 등록 요청도 시작한다. 키체인에는 쓰지 않는다(bw.js 가 쓴다).
+    /// 입력의 exempt(잠금 제외 이름 배열). 없으면 nil. 배열이 아니거나 규칙(대문자 · 숫자 · _, KS_ 제외)에 맞지 않는 이름이 있으면 종료 코드 1
+    static func exemptInput(_ o: [String: Any]) -> [String]? {
+        guard let raw = o["exempt"] else { return nil }
+        guard let a = raw as? [String], a.count <= 1000, a.allSatisfy(Vault.exemptNameValid) else {
+            fail(L("입력 형식 오류: exempt 는 항목 이름 배열(대문자 · 숫자 · _, KS_ 제외)", "Malformed input: exempt must be an array of item names (A-Z, 0-9, _; not KS_)"), 1)
+        }
+        return a
+    }
+
+    /// 표준 입력 {idleSec, maxSec[, kind][, phoneReg][, exempt]} -> 새 KS_LOCK JSON. phoneReg 이면 폰 승인 등록 요청도 시작한다. 키체인에는 쓰지 않는다(bw.js 가 쓴다).
     /// 감싼 뒤 한 번 풀어(Touch ID 창 하나) 같은 마스터 키가 나오는지 확인하고 나서 상주 프로그램을 시작하고 출력한다.
     /// 승인을 받지 못하면 6, 풀린 키가 다르면 1. 어느 쪽이든 아무것도 출력 · 시작하지 않는다(bw.js 는 항목을 봉인하지 않음)
     static func cmdEnable() -> Never {
@@ -404,6 +430,7 @@ enum Client {
                    "Malformed input: {idleSec, maxSec} (0 or more, maxSec at most 2592000)"), 1)
         }
         let kind = (o["kind"] as? String) ?? "se"
+        let exempt = exemptInput(o)
         do {
             let mk = Vault.newMasterKey()
             var lock: LockFile
@@ -420,7 +447,8 @@ enum Client {
             default:
                 fail(L("지원하지 않는 잠금 종류: \(kind)", "Unsupported lock kind: \(kind)"), 1)
             }
-            lock.mac = Vault.settingsMac(mk: mk, idleSec: idle, maxSec: maxS, kind: lock.kind)
+            lock.exempt = Vault.normExempt(exempt ?? [])
+            lock.mac = lock.computeMac(mk: mk)
             let data = try lock.encode()
             // 잠금 해제가 되는지 먼저 확인한다(되지 않는 잠금으로 항목을 봉인하지 않게)
             let back = try Wrap.unwrap(lock: lock)
@@ -429,18 +457,20 @@ enum Client {
                 throw ClientError.failed(L("잠금 키를 확인하지 못했습니다(감싼 키를 풀면 다른 값). 잠금을 켜지 않았습니다",
                                            "Could not verify the lock key (unwrapping gave a different key). The lock was not turned on"), 1)
             }
-            try start(mk: mk, idleSec: idle, maxSec: maxS)
+            try start(mk: mk, idleSec: idle, maxSec: maxS, exempt: lock.exempt ?? [])
             // 잠금 탭 [저장]: 같은 Touch ID 로 폰 승인 등록을 이어서 시작한다(결과 · 링크는 phone.json, 출력은 KS_LOCK 그대로)
             if o["phoneReg"] as? Bool == true, let raw = String(data: data, encoding: .utf8) {
                 PhoneUnlock.startRegAfterSave(mk: mk, raw: raw)
             }
+            // 잠금을 켜면 임시 잠금(사용 차단)은 필요 없다(같은 Touch ID 로 승인함)
+            Hold.clear()
             var d = data; d.append(10)
             FileHandle.standardOutput.write(d)
             exit(0)
         } catch { finish(error) }
     }
 
-    /// 표준 입력 {lock:<KS_LOCK>, idleSec, maxSec[, phoneReg]} -> 새 KS_LOCK JSON(같은 감싸기, 새 설정과 HMAC).
+    /// 표준 입력 {lock:<KS_LOCK>, idleSec, maxSec[, phoneReg][, exempt]} -> 새 KS_LOCK JSON(같은 감싸기, 새 설정 · 잠금 제외와 HMAC).
     /// Touch ID 로 마스터 키를 풀어 예전 HMAC 을 확인하고, 새 설정으로 상주 프로그램을 다시 시작한 뒤에 출력한다(키체인에는 쓰지 않음).
     /// 받지 못하면 6, 입력 · 설정 변조는 1
     static func cmdSettings() -> Never {
@@ -453,6 +483,7 @@ enum Client {
             fail(L("입력 형식 오류: {lock, idleSec, maxSec}(0 이상, maxSec 는 2592000 이하)",
                    "Malformed input: {lock, idleSec, maxSec} (0 or more, maxSec at most 2592000)"), 1)
         }
+        let exempt = exemptInput(o)
         do {
             let mk = try Wrap.unwrap(lock: old)
             guard old.macValid(mk: mk) else {
@@ -460,9 +491,11 @@ enum Client {
             }
             var next = old
             next.settings = .init(idleSec: idle, maxSec: maxS)
-            next.mac = Vault.settingsMac(mk: mk, idleSec: idle, maxSec: maxS, kind: next.kind)
+            // exempt 를 주지 않으면 지금 목록 그대로
+            if let e = exempt { next.exempt = Vault.normExempt(e) }
+            next.mac = next.computeMac(mk: mk)
             let data = try next.encode()
-            try start(mk: mk, idleSec: idle, maxSec: maxS)
+            try start(mk: mk, idleSec: idle, maxSec: maxS, exempt: next.exempt ?? [])
             // 폰 승인을 등록하지 않았으면 같은 Touch ID 로 등록을 이어서 시작한다(enable 과 같음)
             if o["phoneReg"] as? Bool == true, next.phone == nil, let raw = String(data: data, encoding: .utf8) {
                 PhoneUnlock.startRegAfterSave(mk: mk, raw: raw)

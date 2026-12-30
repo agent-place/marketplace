@@ -223,6 +223,8 @@ final class AgentServer: NSObject {
     /// 잠금 해제 때 KS_LOCK 에서 다시 읽는다. q 에서 읽고 바꾼다
     var idleSec: Int
     var maxSec: Int
+    /// 잠금 제외 항목(HMAC 을 확인한 KS_LOCK 의 목록). 이 이름의 봉인 요청에는 평문을 그대로 돌려준다. 잠금 해제 때 다시 읽는다(q)
+    var exempt: Set<String>
     let nonce: String
     let selfPath = Proc.selfPath()
     let sock = Agent.sockPath
@@ -245,12 +247,13 @@ final class AgentServer: NSObject {
     /// 화면 없는 세션(SSH 등)에서 시작했으면 잠그는 대신 종료한다. 시작할 때 한 번 정한다
     let exitOnLock = !PhoneUnlock.hasGUI()
 
-    init(mk bytes: [UInt8], idleSec: Int, maxSec: Int, nonce: String) {
+    init(mk bytes: [UInt8], idleSec: Int, maxSec: Int, exempt: [String], nonce: String) {
         mk = UnsafeMutableRawBufferPointer.allocate(byteCount: 32, alignment: 16)
         mlock(mk.baseAddress!, 32)
         mk.copyBytes(from: bytes)
         self.idleSec = idleSec > 0 ? idleSec : 0
         self.maxSec = maxSec > 0 ? maxSec : 0
+        self.exempt = Set(exempt.filter(Vault.exemptNameValid))
         self.nonce = nonce
     }
 
@@ -387,6 +390,7 @@ final class AgentServer: NSObject {
             key.withUnsafeBytes { mk.copyMemory(from: $0) }
             idleSec = max(0, lock.settings.idleSec)
             maxSec = max(0, lock.settings.maxSec)
+            exempt = Set((lock.exempt ?? []).filter(Vault.exemptNameValid))
             let now = Agent.now()
             unlockedAt = now
             lastUsed = now
@@ -424,7 +428,8 @@ final class AgentServer: NSObject {
 
     func status() -> [String: Any] {
         ["ok": true, "locked": locked, "unlockedAt": unlockedAt, "lastUsed": lastUsed, "idleSec": idleSec, "maxSec": limit(),
-         "maxAt": unlockedAt + limit(), "expiresAt": deadline(), "nonce": nonce, "pid": Int(getpid()), "recent": recent]
+         "maxAt": unlockedAt + limit(), "expiresAt": deadline(), "nonce": nonce, "pid": Int(getpid()), "recent": recent,
+         "exempt": exempt.sorted()]
     }
 
     /// 사용 기록. touch 가 false 면(백그라운드 동기화의 bg 요청) 기록만 남기고 마지막 사용 시각은 그대로 둔다(유휴 잠금을 미루지 않음)
@@ -467,8 +472,10 @@ final class AgentServer: NSObject {
                 let site = (it["site"] as? String) ?? ""
                 names.append(name)
                 if op == "seal" {
-                    guard let pw = it["pw"] as? String,
-                          let v = try? Vault.seal(mk: key, name: name, user: user, site: site, pw: pw) else { return (bad, false) }
+                    guard let pw = it["pw"] as? String else { return (bad, false) }
+                    // 잠금 제외 항목은 봉인하지 않고 평문 그대로 돌려준다(ks1: 로 시작하는 평문은 봉인 값과 구분할 수 없어 봉인)
+                    if exempt.contains(name) && !Vault.isSealed(pw) { values.append(pw); continue }
+                    guard let v = try? Vault.seal(mk: key, name: name, user: user, site: site, pw: pw) else { return (bad, false) }
                     values.append(v)
                 } else {
                     guard let v = it["value"] as? String else { return (bad, false) }
@@ -677,7 +684,7 @@ final class AgentServer: NSObject {
         exit(0)
     }
 
-    /// serve: 표준 입력 {mk:hex, idleSec, maxSec, nonce}
+    /// serve: 표준 입력 {mk:hex, idleSec, maxSec, nonce[, exempt]}
     static func serve() -> Never {
         var lim = rlimit(rlim_cur: 0, rlim_max: 0)
         setrlimit(RLIMIT_CORE, &lim)
@@ -692,8 +699,9 @@ final class AgentServer: NSObject {
         let idle = (o["idleSec"] as? Int) ?? 0
         let maxS = (o["maxSec"] as? Int) ?? 0
         let nonce = (o["nonce"] as? String) ?? ""
+        let ex = (o["exempt"] as? [String]) ?? []
         var bytes = [UInt8](mk)
-        let s = AgentServer(mk: bytes, idleSec: idle, maxSec: maxS, nonce: nonce)
+        let s = AgentServer(mk: bytes, idleSec: idle, maxSec: maxS, exempt: ex, nonce: nonce)
         for i in bytes.indices { bytes[i] = 0 }
         input.resetBytes(in: 0..<input.count)
         s.run()

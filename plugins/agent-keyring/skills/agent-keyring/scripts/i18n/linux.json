@@ -75,6 +75,8 @@
     "키 · 인증서로 보임. 줄바꿈이 사라졌을 수 있으므로 base64 한 줄로 바꿔 저장": "Looks like a key or certificate. Line breaks may be lost, so save it as a single base64 line",
     "잠금": "Lock",
     "잠금 사용 안 함": "Lock not in use",
+    "잠금 사용": "Use lock",
+    "사용": "Use",
     "잠금 사용 중 (열림)": "Lock in use (unlocked)",
     "잠금 사용 중 (잠김)": "Lock in use (locked)",
     "잠금을 끌까요?": "Turn off the lock?",
@@ -134,7 +136,19 @@
     "폰 승인: 등록 안 됨 · 저장하면 등록 화면이 이어집니다": "Phone approval: not registered · Save opens the registration screen next",
     "PIN 으로 확인한 뒤 등록 QR 을 보입니다.": "After the PIN check, the registration QR code is shown.",
     "Enter 다음  Esc 취소": "Enter next  Esc cancel",
-    "다음": "Next"
+    "다음": "Next",
+    "잠금 제외": "Lock exempt",
+    "선택...": "Choose...",
+    "잠금 제외 항목": "Lock-exempt items",
+    "찾기": "Find",
+    "이름 · 사용자 · 웹사이트": "Name · user · website",
+    "(없음)": "(none)",
+    "{0}개 선택 · 전체 {1}개": "{0} selected · {1} total",
+    "항목이 없습니다": "No items",
+    "확인": "OK",
+    "체크한 항목은 키링이 잠겨 있어도 PIN 없이 쓰이고(SSH · 배치 포함), 값은 암호화하지 않고 저장합니다. 사람이 없는 배치 작업에 쓰는 항목만 고르십시오. [저장]을 눌러야 적용됩니다.": "Checked items are used without a PIN even while the keyring is locked (SSH and batch jobs included), and their values are stored unencrypted. Choose only items used by unattended batch jobs. Changes apply when you press [Save].",
+    "Space 선택  Tab 다음  Ctrl+S 확인  Esc 취소": "Space select  Tab next  Ctrl+S OK  Esc cancel",
+    "잠금 제외 {0}개 선택. [저장]을 눌러야 적용됩니다.": "{0} lock-exempt item(s) selected. Press [Save] to apply."
   },
   "patterns": [
     [

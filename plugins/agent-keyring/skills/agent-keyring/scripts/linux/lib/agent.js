@@ -75,8 +75,9 @@ function request(req) {
  * 상주 프로그램을 띄우고 mk 를 표준 입력으로 넘긴다. 소켓이 응답할 때까지 최대 15초 기다린다(응답하면 바로 돌아감).
  * 이미 응답하는 프로그램이 있으면 먼저 lock 으로 종료시킨다
  */
-function start(mk, settings) {
+function start(mk, settings, exempt) {
   const s = settings || {};
+  const ex = Array.isArray(exempt) ? exempt.filter((n) => typeof n === 'string') : [];
   if (request({ op: 'status' })) {
     request({ op: 'lock' });
     for (let i = 0; i < 40 && request({ op: 'status' }); i++) common.sleep(50);
@@ -91,7 +92,7 @@ function start(mk, settings) {
   });
   child.on('error', () => {});
   child.unref();
-  const line = JSON.stringify({ mk: Buffer.from(mk).toString('hex'), idleSec: s.idleSec || 0, maxSec: s.maxSec || 0, nonce }) + '\n';
+  const line = JSON.stringify({ mk: Buffer.from(mk).toString('hex'), idleSec: s.idleSec || 0, maxSec: s.maxSec || 0, exempt: ex, nonce }) + '\n';
   child.stdin.on('error', () => {});
   child.stdin.write(line);
   child.stdin.end();
@@ -122,6 +123,8 @@ function serve() {
   let holdLock = false;
   const lockDir = path.join(common.confDir(), 'agent.lock');
   const recent = [];
+  // 잠금 제외 항목(설정 HMAC 을 확인한 KS_LOCK 의 목록). 이 이름의 평문 값은 seal 요청에 평문 그대로 돌려준다
+  let exempt = new Set();
 
   // 모든 종료 경로: mk 를 0 으로 덮고, 시작 잠금을 놓고, 내가 만든 소켓 파일만 지운다.
   // 소켓을 연 뒤의 종료(reason 있음)는 종료 원인을 남긴다(시작 실패는 남기지 않음: 다른 상주 프로그램의 기록을 덮지 않게)
@@ -181,6 +184,7 @@ function serve() {
     return {
       ok: true, unlockedAt, lastUsed, idleSec, maxSec: limit(), expiresAt: deadline(),
       nonce, recent: recent.map((e) => ({ op: e.op, name: e.name, at: e.at })),
+      exempt: Array.from(exempt).sort(),
     };
   }
   function note(op, items) {
@@ -204,7 +208,10 @@ function serve() {
       const tampered = [];
       try {
         for (const it of req.items) {
-          if (req.op === 'seal') {
+          if (req.op === 'seal' && exempt.has(String(it.name)) && typeof it.pw === 'string' && !vault.isSealed(it.pw)) {
+            // 잠금 제외: 평문으로 둔다(ks1: 로 시작하는 실제 값은 읽을 때 원래 값이 나오도록 암호화)
+            values.push(it.pw);
+          } else if (req.op === 'seal') {
             values.push(vault.seal(mk, it.name, it.user || '', it.site || '', it.pw));
           } else if (!vault.isSealed(it.value)) {
             values.push(it.value);
@@ -295,6 +302,7 @@ function serve() {
     mk = Buffer.from(o.mk, 'hex');
     idleSec = Number(o.idleSec) > 0 ? Number(o.idleSec) : 0;
     maxSec = Number(o.maxSec) > 0 ? Number(o.maxSec) : 0;
+    exempt = new Set(Array.isArray(o.exempt) ? o.exempt.filter((n) => typeof n === 'string') : []);
     unlockedAt = lastUsed = nowSec();
     nonce = typeof o.nonce === 'string' ? o.nonce : '';
     takeLock(() => claimSocket(listen));
