@@ -2,6 +2,7 @@
 // kc.ps1 이 처음 실행할 때 한 번 컴파일해 %LOCALAPPDATA%\agent-keyring\bin\ks-<이 파일의 해시>-ps<버전>.dll 로 두고 이후에는 불러온다.
 //   KsCred2   자격 증명 관리자(advapi32)       KsHttp   HTTPS(HttpClient 재사용)
 //   KsArgon2  Argon2id(RFC 9106)               KsCose   Bitwarden v2 암호화(COSE, XAES-256-GCM, GCM 직접 구현)
+//   KsLock    잠금(ks1:) 값 암호화 · HKDF      KsWin    Windows Hello 창을 앞으로
 using System;
 using System.Collections.Generic;
 using System.Net.Http;
@@ -1010,4 +1011,105 @@ public static class KsCose
 
     /// <summary>64-byte AES-CBC-HMAC key wrapped as type 7 (legacy-key)</summary>
     public static string WrapLegacyKey(byte[] raw, KsKey key) { return Encrypt(raw, key, CT_LEGACY); }
+}
+
+/// <summary>
+/// 잠금(ks1:) 암호 기능. 리눅스 linux/lib/vault.js 와 같은 형식:
+/// ks1: + base64(nonce 12 | 암호문 | 태그 16), AES-256-GCM, 추가 인증 데이터 = "agent-keyring/ks1" NUL 이름 NUL 사용자 NUL 웹사이트
+/// </summary>
+public static class KsLock
+{
+    public const string Head = "ks1:";
+
+    private static byte[] Rand(int n)
+    {
+        byte[] b = new byte[n];
+        using (RandomNumberGenerator r = RandomNumberGenerator.Create()) r.GetBytes(b);
+        return b;
+    }
+
+    private static byte[] Aad(string name, string user, string site)
+    {
+        return Encoding.UTF8.GetBytes("agent-keyring/ks1\0" + name + "\0" + (user ?? "") + "\0" + (site ?? ""));
+    }
+
+    public static bool IsSealed(string s) { return s != null && s.StartsWith(Head, StringComparison.Ordinal); }
+
+    public static string Seal(byte[] mk, string name, string user, string site, string pw)
+    {
+        byte[] plain = Encoding.UTF8.GetBytes(pw ?? "");
+        try { return Head + Convert.ToBase64String(EncryptBytes(mk, Aad(name, user, site), plain)); }
+        finally { Array.Clear(plain, 0, plain.Length); }
+    }
+
+    /// <summary>키 · 이름 · 사용자 · 웹사이트 중 하나라도 다르거나 값이 바뀌었으면 null</summary>
+    public static string Open(byte[] mk, string name, string user, string site, string s)
+    {
+        if (!IsSealed(s)) return null;
+        byte[] b;
+        try { b = Convert.FromBase64String(s.Substring(Head.Length)); } catch (FormatException) { return null; }
+        byte[] plain = DecryptBytes(mk, Aad(name, user, site), b);
+        if (plain == null) return null;
+        try { return Encoding.UTF8.GetString(plain); } finally { Array.Clear(plain, 0, plain.Length); }
+    }
+
+    /// <summary>nonce 12 | 암호문 | 태그 16</summary>
+    public static byte[] EncryptBytes(byte[] key, byte[] aad, byte[] plain)
+    {
+        byte[] nonce = Rand(12), tag;
+        byte[] ct = KsCose.GcmEncrypt(key, nonce, aad, plain, out tag);
+        byte[] o = new byte[28 + ct.Length];
+        Buffer.BlockCopy(nonce, 0, o, 0, 12);
+        Buffer.BlockCopy(ct, 0, o, 12, ct.Length);
+        Buffer.BlockCopy(tag, 0, o, 12 + ct.Length, 16);
+        return o;
+    }
+
+    /// <summary>검증에 실패하면 null</summary>
+    public static byte[] DecryptBytes(byte[] key, byte[] aad, byte[] b)
+    {
+        if (b == null || b.Length < 28) return null;
+        byte[] nonce = new byte[12], tag = new byte[16], ct = new byte[b.Length - 28];
+        Buffer.BlockCopy(b, 0, nonce, 0, 12);
+        Buffer.BlockCopy(b, 12, ct, 0, ct.Length);
+        Buffer.BlockCopy(b, 12 + ct.Length, tag, 0, 16);
+        try { return KsCose.GcmDecrypt(key, nonce, aad, ct, tag); } catch (CryptographicException) { return null; }
+    }
+
+    /// <summary>HKDF-SHA256(소금 없음), 32바이트</summary>
+    public static byte[] Hkdf(byte[] ikm, string info)
+    {
+        byte[] prk, i = Encoding.UTF8.GetBytes(info), t = new byte[i.Length + 1];
+        using (HMACSHA256 h = new HMACSHA256(new byte[32])) prk = h.ComputeHash(ikm);
+        Buffer.BlockCopy(i, 0, t, 0, i.Length);
+        t[i.Length] = 1;
+        using (HMACSHA256 h = new HMACSHA256(prk)) return h.ComputeHash(t);
+    }
+}
+
+/// <summary>
+/// Windows Hello 창을 앞으로 가져오기. 상주 프로그램은 화면에 창이 없어 Hello 창이 다른 창 뒤에 뜰 수 있다.
+/// </summary>
+public static class KsWin
+{
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern IntPtr FindWindow(string cls, string title);
+    [DllImport("user32.dll")] private static extern bool SetForegroundWindow(IntPtr h);
+    [DllImport("user32.dll")] private static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] private static extern void keybd_event(byte vk, byte scan, uint flags, UIntPtr extra);
+    [DllImport("user32.dll")] private static extern bool DestroyIcon(IntPtr h);
+
+    /// <summary>창을 찾아 앞에 두었으면(이미 앞이면) true</summary>
+    public static bool FocusHello()
+    {
+        IntPtr h = FindWindow("Credential Dialog Xaml Host", null);
+        if (h == IntPtr.Zero) return false;
+        if (GetForegroundWindow() == h) return true;
+        // Windows 는 배경 프로그램의 창 전환을 막는다. Alt 를 한 번 눌렀다 떼면 허용된다
+        keybd_event(0x12, 0, 0, UIntPtr.Zero);
+        keybd_event(0x12, 0, 2, UIntPtr.Zero);
+        SetForegroundWindow(h);
+        return GetForegroundWindow() == h;
+    }
+
+    public static void FreeIcon(IntPtr h) { try { DestroyIcon(h); } catch (Exception) { } }
 }

@@ -32,6 +32,8 @@
   - On Android it may stay in the keyboard app's clipboard history (Samsung Keyboard, Gboard) (not checked on a device)
 - On macOS, with the Touch ID lock set up, copying keychain items while locked yields only encrypted values
   - Its effect and limits are described in the [macOS guide](macos.en.md#protection-and-limits)
+- On Windows, with the lock set up, copying Credential Manager items while locked yields only encrypted values
+  - Its effect and limits are described in the [Windows guide](windows.en.md#protection-and-limits)
 
 ## Limitations
 

@@ -20,6 +20,7 @@ SKILL.ko.md 와 다른 문서의 macOS 명령은 아래 표로 바꿔 읽는다.
 | `$D/import.sh [--file 파일]... scan\|apply ...` | `$K import [--file 파일]... scan\|apply ...` |
 | `$D/migrate.sh [--dry-run]` | `$K migrate [--dry-run]` |
 | `$D/update.sh [--check]` | `$K update [--check]` |
+| `osascript -l JavaScript $D/bw.js uninstall` | `$K uninstall` (플러그인을 지우기 전 정리, `references/maintenance.ko.md`) |
 | (macOS 에 없음) | `$K unlock` · `$K lock` · `$K status` (PIN 잠금, 아래 "잠금(PIN)") |
 
 - 필요한 것: node 18 이상. Bitwarden 동기화 · 폴더 동기화에 추가로 설치할 것은 없다

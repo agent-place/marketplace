@@ -83,7 +83,7 @@ To paste a value into another app or a phone directly, the user asks for a clipb
 - The clipboard is cleared after 30 seconds
   - Not cleared if something else was copied in the meantime
   - The clearing time can be set, as in "clear it after 1 minute" (up to 10 minutes, 0 = never clear)
-- If the keyring is locked, the user's Touch ID (PIN on Linux) approval is needed before copying
+- If the keyring is locked, the user's approval (Touch ID, Windows Hello or the PIN) is needed before copying
   - Lock-exempt items are copied without approval
 - Because the clipboard of an SSH session is on the remote device, where the value cannot be pasted, sessions connected over SSH do not copy
 - Run directly: macOS `scripts/copy.sh NAME[:PW|USER] [--clear seconds]`, Windows `kc.ps1 copy NAME[:PW|USER] [-Clear seconds]`, Linux `keyring.js copy NAME[:PW|USER] [--clear seconds]`
@@ -129,6 +129,22 @@ Invoke-WithKeyring GITHUB:PW { Invoke-RestMethod https://api.github.com/user -He
 
 If the item does not exist or the spec is invalid, the script exits with code 44 without running the command.
 
+### Connecting git
+
+On macOS and Linux, `git push` and `git pull` can log in with a keyring item. Ask the agent "Connect git to the keyring", or run the command inside the repository.
+
+| Command | Action |
+|---|---|
+| `scripts/git.sh connect GITHUB` | Connects the current repository to the `GITHUB` item<br>With `--global`, applies to all repositories |
+| `scripts/git.sh disconnect GITHUB` | Disconnects (the item is kept) |
+| `scripts/git.sh check` | Finds git and shell settings that read the store directly instead of through the keyring |
+
+- Used only for https addresses; values are not passed to a host that differs from the item's website
+- When the keyring is locked: macOS and Windows show the approval window; on Linux, unlock with `keyring.js unlock` and run the command again
+- The connection keeps working when the lock is turned on or off and when the plugin is updated
+- Settings that read keyring items directly, for example with the `security` command, read ciphertext once the lock is on, and the login fails
+  - Turning the lock on finds such settings and shows them in the result
+
 ### Item selection and value delivery
 
 - **Priority**: the agent's and the tool's default authentication methods (browser password manager autofill, logged-in sessions, SSO, passkeys, `gh auth`, git credentials, SSH keys) used first
@@ -155,3 +171,31 @@ Secret values are entered by an automation program (an existing tool or a script
 - Saved items and settings are kept after updating
 - For the Claude Code plugin, the previous version's folder in the plugin cache is deleted the first time the keyring list is viewed with the new version
   - If a session using the previous version is still running, that folder is deleted after the session ends
+
+## Uninstalling the keyring
+
+Run the cleanup before removing the plugin. If the plugin is removed with the lock on, saved values stay as ciphertext and cannot be read.
+
+1. Ask the agent "키링 삭제해줘" (uninstall the keyring).
+2. Choose [Proceed] in the confirmation window. If the keyring is locked, approve with Touch ID, Windows Hello or the PIN.
+3. When the cleanup finishes, the agent removes the plugin.
+
+| Target | Handling |
+|---|---|
+| Saved items | Kept<br>Usable again after reinstalling |
+| Lock | Turned off, and every value is restored |
+| git connections | Disconnected in all connected repositories |
+| Resident program | Ended |
+| Sync connections and settings | Kept by default<br>Deleted only when selected in the confirmation window |
+
+- If any value cannot be restored, the cleanup stops and shows the reason; do not remove the plugin in that case
+- Windows does not support git connections, so there are none to clean up
+- If another agent on the same device also uses the keyring, its lock and git connections are turned off too
+
+**If the plugin was removed without the cleanup**
+
+Reinstall the plugin on the same device and follow the steps above to restore the values. Until it is reinstalled, git connections behave as follows.
+
+- macOS, items not encrypted by the lock: keeps working by reading the value from the Keychain
+- macOS, items left as ciphertext: not passed to git; a message asks to reinstall the plugin
+- Linux: a message says the keyring was not found

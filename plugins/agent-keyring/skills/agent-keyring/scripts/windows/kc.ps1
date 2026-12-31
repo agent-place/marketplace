@@ -29,14 +29,19 @@
 #                                            edit · rename · delete · migrate · put · save.ps1 · import.ps1 뒤에는 자동 동기화(Bitwarden 이나 동기화 폴더 연결 · autoSync 가 false 가 아닐 때)
 #   powershell -File kc.ps1 setup            셋업 창(키링 동기화): Bitwarden 탭(서버 주소 · API 키 · 마스터 암호로 잠금 해제) · 폴더 탭(폴더 · 기기 이름 · 동기화 암호로 연결 뒤 첫 동기화).
 #                                            결과 줄(연결 · 첫 동기화 · 해지)을 출력한다. 닫으면 종료 코드 1
-#   powershell -File kc.ps1 unlock           표준 입력의 마스터 암호로 잠금 해제(셋업을 마친 뒤 · 시험용)
+#   powershell -File kc.ps1 lock             지금 잠근다. 잠금을 쓰지 않으면 임시 잠금(사용 차단, 값은 암호화하지 않음)을 건다(lock.ps1)
+#   powershell -File kc.ps1 unlock           승인 창(Windows Hello · 키링 PIN)을 띄워 잠금이나 임시 잠금을 푼다. SSH 터미널이면 그 터미널에서 PIN 을 받는다. 받지 못하면 6
+#   powershell -File kc.ps1 lock-status      잠금 상태 줄(비밀 값 없음). 켜기 · 끄기 · 설정은 셋업 창 잠금 탭(환경 변수 KS_SETUP_TAB=lock 이면 그 탭으로 엶)
+#   powershell -File kc.ps1 lock-sweep       (내부용) 상주 프로그램이 해제 뒤 한 번 부른다
+#   powershell -File kc.ps1 bw-unlock        표준 입력의 Bitwarden 마스터 암호로 금고 잠금 해제(셋업을 마친 뒤 · 시험용)
 #   powershell -File kc.ps1 status           서버 · 계정 · 잠금 해제 여부 · 동기화한 항목 수 · 마지막으로 받은 시각
 #   powershell -File kc.ps1 disconnect       Bitwarden 연결 해지(내부 항목 · 로컬 사본 · 기준 상태 · 설정을 지움, 자격 증명 관리자 항목과 금고는 그대로)
 #   powershell -File kc.ps1 folders [폴더,폴더] 동기화할 폴더 선택 창(keyring 폴더는 기본값, 다른 폴더는 읽기 전용). 이름을 주면 창 없이 그 폴더로
 #   powershell -File kc.ps1 folder-connect   표준 입력 JSON {"path", "name", "pass", "confirm"} 으로 동기화 폴더 연결(folder.ps1) 뒤 첫 동기화. 입력이 틀리면 1, JSON 이 아니면 2
 #   powershell -File kc.ps1 folder-disconnect [--remove-file]  폴더 동기화 해지(폴더 키 · 병합 기준 · 설정의 폴더 경로를 지움. --remove-file 이면 폴더의 이 PC 파일도)
 #   powershell -File kc.ps1 folder-status [--fresh]  폴더 · 기기 · 연결 상태와 기기 파일 목록. --fresh 는 출력 없이 새 기기 파일이 있으면 0, 없으면 1
-# 종료 코드: 0 성공, 1 실패, 2 오프라인 · 사용법 오류, 4 잠금 해제 필요, 5 마스터 암호 틀림, 44 항목 없음
+#   powershell -File kc.ps1 uninstall        플러그인을 지우기 전 정리: 잠금을 쓰면 승인을 받아 끄고(모든 값을 암호화 전 값으로) 상주 프로그램을 끝낸다. 확인 창에서 고르면 동기화 연결 정보 · 설정도 지운다(자격 증명 관리자 항목은 그대로). 취소 · 실패하면 1, 승인을 받지 못하면 6
+# 종료 코드: 0 성공, 1 실패, 2 오프라인 · 사용법 오류, 4 Bitwarden 잠금 해제 필요, 5 마스터 암호 틀림, 6 키링이 잠겨 있음(승인을 받지 못함), 44 항목 없음
 # -Site · -Match 는 별칭. 이 파일을 점 소싱하면 param 변수가 부른 쪽 변수를 덮으므로(save.ps1 의 $Site 등) 겹치지 않는 이름을 쓴다
 param([string]$Command, [string]$Name, [string]$Arg, [switch]$DryRun, [Alias('Site')][string]$ListSite, [Alias('Match')][string]$ListMatch,
     [Alias('Any')][switch]$ListAny, [Alias('Query')][string]$ListQuery, [Alias('Top')][int]$ListTop = 0, [Alias('Save')][string]$SaveTitle, [string]$SaveUser = '', [string]$SaveSite = '', [string]$SaveMemo = '',
@@ -144,6 +149,8 @@ function Get-KsText([string]$Text) {
 . (Join-Path $PSScriptRoot 'bw.ps1')
 # 폴더 동기화(.keyring 파일)와 동기화 순서(Invoke-KsSync)
 . (Join-Path $PSScriptRoot 'folder.ps1')
+# 잠금(값 암호화 · 승인 · 상주 프로그램 연결)과 임시 잠금
+. (Join-Path $PSScriptRoot 'lock.ps1')
 
 # 설정 폴더(%APPDATA%\agent-keyring, 시험용 KS_CONF_DIR)
 function Get-KsConfDir {
@@ -236,14 +243,15 @@ function Move-KsLegacy([switch]$DryRun) {
         $old = $entry.Target
         $new = $script:KsPrefix + $entry.Name
         if ($DryRun) { "옮길 대상: $old -> $new (사용자 이름 $($entry.User))"; continue }
-        $item = [KsCred2]::Read($old, $true)
+        # 잠겨 있으면 여기서 승인을 받는다(받지 못하면 멈춤)
+        $item = Read-KsLocal $entry.Name -WithPassword
         if (-not $item) { "건너뜀: $old (읽지 못함)"; $failed = $true; continue }
         $saved = $null
         try {
-            [KsCred2]::Write($new, $item.User, $item.Password, $item.Site, $item.Memo)
-            $saved = [KsCred2]::Read($new, $true)
-            if ($saved -and $saved.Password -eq $item.Password -and $saved.User -eq $item.User) {
-                [void][KsCred2]::Delete($old)
+            # 저장을 확인하면 Write-KsRaw 가 예전 접두어 항목을 지운다
+            Write-KsLocal $entry.Name $item.User $item.Password $item.Site $item.Memo
+            $saved = Read-KsLocal $entry.Name -WithPassword
+            if ($saved -and $saved.Target -ceq $new -and $saved.Password -ceq $item.Password -and $saved.User -ceq $item.User) {
                 "옮김: $old -> $new"
             } else {
                 "실패: $new 저장을 확인하지 못해 $old 유지"
@@ -269,7 +277,10 @@ function Test-KsSyncOn {
 function Invoke-KsAutoSync {
     if (-not (Test-KsSyncOn)) { return }
     '== 자동 동기화 =='
-    & (Join-Path $PSScriptRoot 'sync.ps1') 2>&1 | ForEach-Object { "$_" }
+    # 잠겨 있으면 승인 창 없이 건너뛴다
+    $before = $env:KS_NO_PROMPT
+    $env:KS_NO_PROMPT = '1'
+    try { & (Join-Path $PSScriptRoot 'sync.ps1') 2>&1 | ForEach-Object { "$_" } } finally { $env:KS_NO_PROMPT = $before }
     $global:LASTEXITCODE = 0
 }
 
@@ -427,7 +438,7 @@ function Test-KsPullDue([string]$Mode = 'list') {
     }
     $fresh = $false
     try { $fresh = [bool](Test-KsFolderFresh) } catch { $fresh = $false }
-    if ($fresh) { return $true }
+    if ($fresh) { return -not (Test-KsBlocked) }
     $c = Read-KsBwConfigFile
     if (-not ($c.bitwarden -and $c.bitwarden.server)) { return $false }
     $every = 60 * $(if ($Mode -eq 'miss') { if ($env:KS_PULL_MISS) { [int]$env:KS_PULL_MISS } else { 60 } } else { if ($env:KS_PULL_EVERY) { [int]$env:KS_PULL_EVERY } else { 1440 } })
@@ -435,7 +446,8 @@ function Test-KsPullDue([string]$Mode = 'list') {
     foreach ($f in @((Join-Path $confDir 'last-sync.log'), (Join-Path $confDir 'last-sync.started'))) {
         if ((Test-Path -LiteralPath $f) -and (Get-Item -LiteralPath $f).LastWriteTime -gt $limit) { return $false }
     }
-    return $true
+    # 잠겨 있으면 받지 않는다(승인 창을 띄우지 않고, 시작 기록도 남기지 않아 해제한 뒤 받음)
+    return -not (Test-KsBlocked)
 }
 
 # 자동 받기. list 는 목록 전, miss 는 찾는 항목이 없을 때(거른 목록이 빔 · with-keyring 의 없는 항목) 부른다
@@ -461,7 +473,9 @@ function Invoke-KsAutoPull([string]$Mode = 'list', [switch]$ToError, [switch]$No
         "[IO.File]::WriteAllLines($(& $q $out), [string[]]`$o, (New-Object Text.UTF8Encoding(`$false))); " +
         "[IO.File]::WriteAllText($(& $q $done), [string]`$code)"
     $enc = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($cmd))
-    Start-Process $exe -WindowStyle Hidden -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', $enc | Out-Null
+    $before = $env:KS_NO_PROMPT
+    $env:KS_NO_PROMPT = '1'
+    try { Start-Process $exe -WindowStyle Hidden -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', $enc | Out-Null } finally { $env:KS_NO_PROMPT = $before }
     $wait = if ($NoWait) { 0 } elseif ($env:KS_PULL_WAIT) { [int]$env:KS_PULL_WAIT } else { 15 }
     $deadline = (Get-Date).AddSeconds($wait)
     while (-not (Test-Path -LiteralPath $done) -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 200 }
@@ -766,7 +780,10 @@ switch ($Command) {
             if ($notice) { try { $pulled = Invoke-KsAutoPull 'list' } catch { } }
             $items = & $read
         }
-        $items | ForEach-Object { "$($_.Name)`t$($_.User)`t$($_.Site)`t$($_.Memo)" }
+        # 잠금 제외 항목은 다섯째 칸에 표시한다
+        $free = @()
+        try { $free = @(Get-KsLockExempt (Read-KsLockConf)) } catch { }
+        $items | ForEach-Object { "$($_.Name)`t$($_.User)`t$($_.Site)`t$($_.Memo)$(if ($free -ccontains $_.Name) { "`t잠금 제외" })" }
         if ($script:KsOthers.Count) {
             '== 주소가 다른 후보 =='
             $script:KsOthers | ForEach-Object { "$($_.Name)`t$($_.User)`t$($_.Site)`t$($_.Memo)" }
@@ -823,7 +840,7 @@ switch ($Command) {
             Rename-KsItem $Name $Arg
         } catch {
             Write-Output $_.Exception.Message
-            exit 1
+            exit $(if ((Get-KsErrorCode $_) -eq 6) { 6 } else { 1 })
         }
         "변경됨: keyring/$Name -> keyring/$Arg"
         Invoke-KsAutoSync
@@ -831,7 +848,8 @@ switch ($Command) {
     'copy' {
         # 함수의 출력 중 문자열은 결과 줄, 정수는 종료 코드
         $code = 0
-        Invoke-KsCopy $Name $CopyClear | ForEach-Object { if ($_ -is [int]) { $code = $_ } else { $_ } }
+        try { Invoke-KsCopy $Name $CopyClear | ForEach-Object { if ($_ -is [int]) { $code = $_ } else { $_ } } }
+        catch { [Console]::Error.WriteLine((Get-KsInnerMessage $_)); $code = Get-KsErrorCode $_ }
         exit $code
     }
     'delete' {
@@ -841,7 +859,7 @@ switch ($Command) {
         Invoke-KsAutoSync
     }
     'migrate' {
-        $results = @(Move-KsLegacy -DryRun:$DryRun)
+        try { $results = @(Move-KsLegacy -DryRun:$DryRun) } catch { Write-Output (Get-KsInnerMessage $_); exit (Get-KsErrorCode $_) }
         $ok = $results[-1]
         $results[0..($results.Count - 2)] | Where-Object { $_ -is [string] }
         if (-not $DryRun -and $ok -is [bool] -and $ok) { Invoke-KsAutoSync }
@@ -852,7 +870,11 @@ switch ($Command) {
         if (-not $r) { '취소됨'; exit 1 }
         $r
     }
-    'unlock' {
+    'lock' { try { Lock-KsNow } catch { [Console]::Error.WriteLine((Get-KsInnerMessage $_)); exit (Get-KsErrorCode $_) } }
+    'unlock' { try { Invoke-KsUnlockCommand } catch { [Console]::Error.WriteLine((Get-KsInnerMessage $_)); exit (Get-KsErrorCode $_) } }
+    'lock-status' { try { Get-KsLockStatus } catch { [Console]::Error.WriteLine((Get-KsInnerMessage $_)); exit (Get-KsErrorCode $_) } }
+    'lock-sweep' { try { Invoke-KsLockSweep } catch { Write-Output (Get-KsInnerMessage $_); exit (Get-KsErrorCode $_) } }
+    'bw-unlock' {
         try { Invoke-KsBwUnlock ((Read-KsStdin) -replace '\r?\n$', '') } catch { [Console]::Error.WriteLine($_.Exception.Message); exit (Get-KsErrorCode $_) }
     }
     'put' {
@@ -865,7 +887,7 @@ switch ($Command) {
         if ($parts.Count -gt 4) { $pwText = ($parts[4..($parts.Count - 1)] -join "`n") }
         try {
             Save-KsItem $n "$($parts[1])".Trim() $pwText "$($parts[2])".Trim() "$($parts[3])".Trim()
-        } catch { $pwText = $null; [Console]::Error.WriteLine($_.Exception.Message); exit 1 }
+        } catch { $pwText = $null; [Console]::Error.WriteLine($_.Exception.Message); exit $(if ((Get-KsErrorCode $_) -eq 6) { 6 } else { 1 }) }
         "제목: keyring/$n"
         "암호 길이: $($pwText.Length)"
         $pwText = $null
@@ -908,6 +930,11 @@ switch ($Command) {
         if ($rest.Count -gt 1 -or ($rest.Count -and $rest[0] -cne '--remove-file')) { Write-Output '사용: kc.ps1 folder-disconnect [--remove-file]'; exit 2 }
         Disconnect-KsFolder -RemoveFile:($rest.Count -eq 1)
     }
+    'uninstall' {
+        try { $r = Invoke-KsUninstall { Show-KsUninstallConfirm } } catch { Write-Output (Get-KsInnerMessage $_); exit 1 }
+        $r.Lines
+        exit $r.Code
+    }
     'folder-status' {
         $rest = @(@($Name) + @($args) | Where-Object { $_ })
         if ($rest.Count -eq 1 -and $rest[0] -ceq '--fresh') {
@@ -919,7 +946,7 @@ switch ($Command) {
         Get-KsFolderStatus
     }
     default {
-        Write-Error '사용: kc.ps1 list [-Query 요청 [-Top N]] [-Site 주소] [-Match 단어] [-Any] [-Save keyring/NAME -SaveUser U -SaveSite S -SaveMemo M] | get NAME user|site|memo | copy NAME[:PW|USER] [-Clear 초] | edit NAME [-EditUser U] [-EditSite S] [-EditMemo M] | rename OLD NEW | delete NAME | migrate [-DryRun] | put | setup | unlock | status | disconnect | folders [폴더,폴더] | folder-connect | folder-disconnect [--remove-file] | folder-status [--fresh]'
+        Write-Error '사용: kc.ps1 list [-Query 요청 [-Top N]] [-Site 주소] [-Match 단어] [-Any] [-Save keyring/NAME -SaveUser U -SaveSite S -SaveMemo M] | get NAME user|site|memo | copy NAME[:PW|USER] [-Clear 초] | edit NAME [-EditUser U] [-EditSite S] [-EditMemo M] | rename OLD NEW | delete NAME | migrate [-DryRun] | put | setup | lock | unlock | lock-status | bw-unlock | status | disconnect | folders [폴더,폴더] | folder-connect | folder-disconnect [--remove-file] | folder-status [--fresh] | uninstall'
         exit 2
     }
 }

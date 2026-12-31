@@ -21,6 +21,7 @@ Read the macOS commands in SKILL.md and the other documents through the table be
 | `$D/import.sh [--file file]... scan\|apply ...` | `$K import [--file file]... scan\|apply ...` |
 | `$D/migrate.sh [--dry-run]` | `$K migrate [--dry-run]` |
 | `$D/update.sh [--check]` | `$K update [--check]` |
+| `osascript -l JavaScript $D/bw.js uninstall` | `$K uninstall` (cleanup before removing the plugin, `references/maintenance.md`) |
 | (not on macOS) | `$K unlock`, `$K lock`, `$K status` (PIN lock, "PIN lock" below) |
 
 - Requirements: node 18 or later. Nothing else needs to be installed for Bitwarden sync or folder sync

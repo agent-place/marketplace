@@ -55,7 +55,50 @@
     "해지하면 다시 셋업할 때까지 키링으로 항목을 읽을 수 없습니다.": "After disconnecting, the keyring cannot read Bitwarden items until you set it up again.",
     "agent-keyring - 동기화할 Bitwarden 폴더": "agent-keyring - Bitwarden folders to sync",
     "{0} 폴더는 기본값이며 키링으로 저장 · 변경 · 삭제합니다. 다른 폴더는 읽기와 with 에만 쓰고, 이름은 대문자와 _ 로 바꾸며(github.com -> GITHUB_COM) 겹치면 keyring 폴더 · 위쪽 폴더가 우선이고 나머지는 _2, _3 을 붙입니다.": "The {0} folder is the default; the keyring saves, edits and deletes items there. Other folders are only read and used with with; their names are converted to uppercase and _ (github.com -> GITHUB_COM). On a name clash the keyring folder and folders higher in the list win, and the others get _2, _3.",
-    "동기화 폴더": "Sync folders"
+    "동기화 폴더": "Sync folders",
+    "키링 삭제 준비": "Prepare to Uninstall Keyring",
+    "동기화 연결 정보와 설정도 지울까요?": "Also delete sync connections and settings?",
+    "저장한 항목은 자격 증명 관리자에 그대로 남고, 다시 설치하면 이어서 쓸 수 있습니다.": "Saved items stay in Credential Manager and can be used again after reinstalling.",
+    "[예] 지우기, [아니요] 남기기, [취소] 그만두기": "[Yes] delete, [No] keep, [Cancel] stop",
+    "키링 잠금을 먼저 끕니다. 승인을 받은 뒤 모든 값을 암호화 전 값으로 되돌립니다.": "The keyring lock is turned off first. After you approve, every value is stored unencrypted again.",
+    "다른 에이전트에도 키링을 설치해 쓰고 있으면 그쪽의 잠금도 함께 풀립니다.": "If another agent on this device also uses the keyring, its lock is turned off too.",
+    "직접 요청하지 않은 잠금 해제 창이면 취소하십시오.": "If you did not ask for this unlock window, cancel it.",
+    "키링 잠금 해제": "Unlock Keyring",
+    "키링 PIN 을 입력하십시오": "Enter the keyring PIN",
+    "확인": "OK",
+    "PIN 이 맞지 않습니다": "The PIN is incorrect",
+    "임시 잠금을 풀고 키링을 사용합니다": "Release the temporary lock and use the keyring",
+    "키링 임시 잠금(사용 차단)을 풀까요?": "Release the keyring's temporary lock?",
+    "키링": "Agent Keyring",
+    "잠금 해제...": "Unlock...",
+    "지금 잠그기": "Lock now",
+    "설정...": "Settings...",
+    "키링 끝내기": "Quit Keyring",
+    "키링: 열림 (최대 {0}까지)": "Keyring: unlocked (until {0} at most)",
+    "키링: 잠김": "Keyring: locked",
+    "키링 잠금 끄기": "Turn Off Keyring Lock",
+    "키링 잠금을 끌까요?": "Turn off the keyring lock?",
+    "승인을 받은 뒤 모든 값을 암호화 전 값으로 되돌려 자격 증명 관리자에 저장합니다.": "After you approve, every value is stored unencrypted in Credential Manager again.",
+    "키링 초기화": "Reset Keyring",
+    "암호화된 항목을 모두 지우고 잠금을 끌까요?": "Delete every encrypted item and turn off the lock?",
+    "PIN 을 잊었거나 Windows Hello 를 다시 설정해 잠금을 해제할 수 없을 때만 사용합니다. 되돌릴 수 없습니다.": "Use this only when the keyring can no longer be unlocked, because you forgot the PIN or set up Windows Hello again. It cannot be undone.",
+    "Bitwarden 과 동기화 폴더 연결도 해지합니다. 동기화해 둔 항목은 다시 연결하면 받을 수 있고, 동기화하지 않은 항목은 복구할 수 없습니다.": "Bitwarden and the sync folder are disconnected too. Synced items come back when you reconnect; items that were never synced cannot be recovered.",
+    "잠금": "Lock",
+    "잠금 사용": "Use lock",
+    "마지막 사용 후": "After last use",
+    "최대 유지": "Unlocked at most",
+    "일": "d",
+    "시간": "h",
+    "분": "min",
+    "승인 방식": "Approve with",
+    "키링 PIN": "Keyring PIN",
+    "PIN 확인": "Confirm PIN",
+    "바꿀 때만 입력": "Only to change it",
+    "숫자 8자리 이상": "8 or more digits",
+    "잠금 제외": "Lock exempt",
+    "{0}개": "{0} item(s)",
+    "잠금 제외 항목": "Lock-exempt items",
+    "고른 항목은 암호화하지 않고, 잠겨 있어도 승인 없이 사용합니다.": "Selected items are not encrypted and can be used without approval even when locked."
   },
   "patterns": [
     [
@@ -293,6 +336,114 @@
     [
       "^폴더 선택을 건너뛰었습니다 \\((.*)\\)$",
       "Skipped folder selection ($1)"
+    ],
+    [
+      "^잠금 사용 안 함$",
+      "Lock not in use"
+    ],
+    [
+      "^잠금 사용 중 \\(열림\\)$",
+      "Lock in use (unlocked)"
+    ],
+    [
+      "^잠금 사용 중 \\(잠김\\)$",
+      "Lock in use (locked)"
+    ],
+    [
+      "^잠금 설정을 읽을 수 없음$",
+      "Lock settings cannot be read"
+    ],
+    [
+      "^시간은 숫자만 입력하십시오$",
+      "Enter numbers only for the time."
+    ],
+    [
+      "^최대 30일을 넘을 수 없습니다$",
+      "The time cannot exceed 30 days."
+    ],
+    [
+      "^시간 칸을 하나 이상 채우십시오$",
+      "Fill in at least one time field."
+    ],
+    [
+      "^PIN 은 숫자만 입력하십시오$",
+      "Use digits only for the PIN."
+    ],
+    [
+      "^PIN 은 (\\d+)자리 이상이어야 합니다$",
+      "The PIN must have at least $1 digits."
+    ],
+    [
+      "^PIN 확인이 PIN 과 다릅니다$",
+      "Confirm PIN does not match the PIN."
+    ],
+    [
+      "^PIN 을 여러 번 틀려 (\\d+)초 뒤에 다시 입력할 수 있습니다$",
+      "Too many wrong PINs. Try again in $1 seconds."
+    ],
+    [
+      "^키링 PIN 입력을 취소했습니다$",
+      "PIN entry was cancelled."
+    ],
+    [
+      "^Windows Hello 승인을 취소했습니다$",
+      "Windows Hello approval was cancelled."
+    ],
+    [
+      "^승인을 기다리는 시간이 지났습니다\\. 다시 시도하십시오$",
+      "Timed out waiting for approval. Try again."
+    ],
+    [
+      "^Windows Hello 가 잠겨 있습니다\\. Windows 를 다시 시작한 뒤 시도하십시오$",
+      "Windows Hello is locked. Restart Windows and try again."
+    ],
+    [
+      "^이 PC 에서 Windows Hello 를 쓸 수 없습니다\\. .*$",
+      "Windows Hello is not available on this PC. Set up Hello in Windows Settings, or choose Keyring PIN."
+    ],
+    [
+      "^이 PC 의 Windows Hello 는 같은 키를 다시 만들지 못해 .*$",
+      "Windows Hello on this PC cannot recreate the same key, so it cannot be used for the lock. Choose Keyring PIN."
+    ],
+    [
+      "^Windows Hello 키를 찾지 못했습니다.*$",
+      "The Windows Hello key was not found (Hello was set up again, or the lock settings came from another PC). Use [Reset Keyring] on the Lock tab, then reconnect."
+    ],
+    [
+      "^Windows Hello 키로 잠금을 풀 수 없습니다.*$",
+      "The Windows Hello key cannot open the lock (Hello was set up again, or the lock settings changed). Use [Reset Keyring] on the Lock tab, then reconnect."
+    ],
+    [
+      "^잠금 설정이 변조됐습니다\\. 잠금을 풀지 않았습니다$",
+      "The lock settings were tampered with. The lock was not opened."
+    ],
+    [
+      "^잠금 설정을 읽을 수 없습니다: (.*)$",
+      "Cannot read the lock settings: $1"
+    ],
+    [
+      "^잠금 상주 프로그램을 시작하지 못했습니다$",
+      "Could not start the lock's background program."
+    ],
+    [
+      "^잠금 상주 프로그램이 응답하지 않습니다$",
+      "The lock's background program is not responding."
+    ],
+    [
+      "^다른 동기화가 진행 중입니다 \\((.*)\\)\\. 끝난 뒤 다시 실행하십시오\\.$",
+      "Another sync is running ($1). Try again when it finishes."
+    ],
+    [
+      "^암호화 전 값으로 되돌리지 못한 항목이 있어 잠금을 끄지 않았습니다: (.*)$",
+      "The lock was not turned off because these items could not be decrypted: $1"
+    ],
+    [
+      "^예전 잠금으로 암호화된 항목이 남아 있어 켜지 않았습니다: (.*)\\. 그 항목을 지운 뒤 다시 시도하십시오$",
+      "The lock was not turned on: $1 is still encrypted with an old lock. Delete that item and try again."
+    ],
+    [
+      "^키링이 잠겨 있습니다\\. kc\\.ps1 unlock 으로 승인한 뒤 다시 시도하십시오\\.$",
+      "The keyring is locked. Approve with kc.ps1 unlock, then try again."
     ]
   ]
 }

@@ -29,9 +29,11 @@
 //   osascript -l JavaScript bw.js phone-add [--page URL]  폰 승인 등록(lock.sh phone add): Touch ID 뒤 등록 창(QR · 링크)을 띄우고 결과까지 기다린다.
 //     잠금 탭 [저장]도 폰 승인이 등록돼 있지 않으면 같은 등록 창을 잇는다. 등록 0, [나중에] · 거부 · 시간 초과 6
 //   키링 초기화(lockReset)는 명령이 없다. 셋업 창 잠금 탭의 [키링 초기화]만 부른다(리눅스 PIN 분실과 같음)
+//   osascript -l JavaScript bw.js uninstall      플러그인을 지우기 전 정리(cmdUninstall): 확인 창 -> 잠금 끄기 -> git 연결 해지 -> 상주 프로그램 종료 -> (고르면) 동기화 · 설정 삭제
 // 종료 코드: 0 성공, 1 실패, 2 네트워크(오프라인), 4 Bitwarden 잠금 해제 필요, 5 마스터 암호 틀림, 6 키링 잠금 해제(Touch ID)를 받지 못함
 // 시험용 환경 변수: KS_CONF_DIR(설정 폴더), KS_KEYCHAIN(키체인 파일), KS_BW_CACERT(자체 서명 서버의 인증서),
 //   KS_SETUP_TAB(셋업 창의 처음 탭 bitwarden | folder | lock), KS_SETUP_SCRIPT(셋업 창을 띄우지 않고 단계 JSON 실행, setupScriptStep),
+//   KS_UNINSTALL_ANSWER(uninstall 확인 창 대신 ok | settings | cancel. KS_KEYCHAIN · KS_CONF_DIR 를 모두 준 때만),
 //   KS_TEST_LIST_FAIL(1 이면 키체인 목록 읽기가 실패한 것으로), KS_TEST_UNREADABLE(쉼표로 나눈 이름. 목록에는 있지만 값을 읽지 못한 것으로)
 ObjC.import('Foundation');
 ObjC.import('stdlib');
@@ -2215,7 +2217,17 @@ function lockEnable(input0) {
   if (problems.length) {
     throw new KsError([line].concat(problems, ['잠금은 켜졌습니다. 잠금 해제 때 남은 항목을 다시 암호화합니다']).join('\n'), 1);
   }
-  return line;
+  return line + directReadNote();
+}
+
+/** 키체인을 직접 읽는 git · 셸 설정이 있으면 그 안내(앞에 줄바꿈). 잠금을 켜면 그 설정은 암호문을 읽는다. 없거나 찾지 못하면 빈 문자열 */
+function directReadNote() {
+  try {
+    const r = exec(['/bin/sh', `${selfDir()}/git.sh`, 'check', '--quiet']);
+    return r.code === 0 && r.out.trim() ? `\n${r.out.trimEnd()}` : '';
+  } catch (e) {
+    return '';
+  }
 }
 
 /** lock-disable: 잠금 해제(잠겨 있으면 Touch ID) -> sync.lock 안에서 KS_LOCK 재확인 -> 모두 연 뒤에 평문으로 쓴다 -> KS_LOCK 삭제(실패하면 오류) -> keyring quit */
@@ -5745,6 +5757,128 @@ function installEditMenu(app) {
   app.mainMenu = mainMenu;
 }
 
+// ---- 키링 삭제 준비(uninstall) ----
+
+// 동기화 · 설정을 지울 때 지우는 설정 폴더의 이름. 모르는 파일과 2.x 가 남긴 파일(sync-repo 등)은 지우지 않고 알린다
+const UNINSTALL_FILES = ['config.json', 'bitwarden', 'folder', 'orig.json', 'last-sync.log', 'last-sync.started', 'pull.out', 'pull.out.done',
+  'phone.json', 'phone-qr.png', 'agent.sock', 'agent-exit.json', 'unlock.lock'];
+
+/**
+ * 삭제 준비 확인 창. 할 일을 보이고, 체크 상자(기본 해제)로 동기화 연결 정보와 설정도 지울지 고른다.
+ * 시험용 KS_UNINSTALL_ANSWER(ok | settings | cancel)는 KS_KEYCHAIN · KS_CONF_DIR 를 모두 준 격리 환경에서만 따른다
+ * @return {?{settings: boolean}} 취소하면 null
+ */
+function confirmUninstall() {
+  ObjC.import('Cocoa');
+  const app = $.NSApplication.sharedApplication;
+  app.setActivationPolicy($.NSApplicationActivationPolicyAccessory);
+  const alert = $.NSAlert.alloc.init;
+  alert.messageText = tr('키링을 삭제할 준비를 할까요?');
+  alert.informativeText = [
+    tr('잠금을 끄고 모든 항목을 암호화하지 않은 값으로 되돌립니다. git 연결을 해지하고 상주 프로그램을 끝냅니다.'),
+    tr('저장한 항목은 이 Mac 의 키체인에 그대로 남고, 다시 설치하면 이어서 쓸 수 있습니다.'),
+    tr('다른 에이전트에도 키링을 설치해 쓰고 있으면 그쪽의 잠금과 git 연결도 함께 풀립니다.'),
+  ].join('\n');
+  alert.addButtonWithTitle(tr('진행'));
+  alert.addButtonWithTitle(tr('취소'));
+  alert.alertStyle = $.NSAlertStyleWarning;
+  const box = $.NSButton.checkboxWithTitleTargetAction(tr('동기화 연결 정보와 설정도 지우기'), $(), null);
+  box.state = $.NSControlStateValueOff;
+  box.sizeToFit;
+  alert.accessoryView = box;
+  const checked = () => Number(box.state) === Number($.NSControlStateValueOn);
+  const answer = KEYCHAIN && env('KS_CONF_DIR') ? env('KS_UNINSTALL_ANSWER') : null;
+  if (answer) {
+    warn(`[삭제 준비 확인] ${alert.messageText.js} | ${alert.informativeText.js.replace(/\n/g, ' / ')} | 체크 상자=${box.title.js} | 기본=${checked() ? '선택' : '해제'}`);
+    return answer === 'ok' || answer === 'settings' ? { settings: answer === 'settings' } : null;
+  }
+  app.activateIgnoringOtherApps(true);
+  return Number(alert.runModal) === Number($.NSAlertFirstButtonReturn) ? { settings: checked() } : null;
+}
+
+/** 이 스킬을 지우는 방법 한 줄(설치 위치로 구분) */
+function uninstallHow() {
+  const skill = agentPath().replace(/\/scripts\/mac\/AgentKeyring\.app\/.*$/, '');
+  const m = /\/\.claude\/plugins\/cache\/([^/]+)\/agent-keyring\//.exec(skill);
+  return m ? `claude plugin uninstall agent-keyring@${m[1]}` : `설치한 도구에서 플러그인을 삭제하거나 스킬 폴더를 지웁니다: ${skill}`;
+}
+
+/** 동기화 연결 정보 · 설정 · 캐시를 지운다. git 연결 파일은 git.sh 가 맡는다. 결과 줄 */
+function removeSettings() {
+  const res = withSyncLock(60, () => {
+    disconnect();
+    folderDisconnect(false);
+    UNINSTALL_FILES.forEach((f) => removePath(`${CONF_DIR}/${f}`));
+  });
+  if (!res) {
+    throw syncBusy();
+  }
+  const cache = `${env('XDG_CACHE_HOME') || env('HOME') + '/.cache'}/agent-keyring`;
+  ['seen-version', 'last-check', 'latest-CHANGELOG.md', 'notified'].forEach((f) => removePath(`${cache}/${f}`));
+  // 빈 폴더만 지운다
+  [CONF_DIR, cache].forEach((d) => exec(['/bin/rmdir', d]));
+  const lines = ['동기화 연결 정보와 설정을 지웠습니다(Bitwarden 금고와 동기화 폴더의 파일은 그대로)'];
+  const items = [API_ITEM, KEY_ITEM, TOKEN_ITEM, FOLDER_KEY_ITEM].filter(kcExists);
+  if (items.length) {
+    lines.push(`실패: 연결 정보를 지우지 못했습니다: ${items.map((n) => PREFIX + n).join(', ')}`);
+  }
+  const left = $.NSFileManager.defaultManager.contentsOfDirectoryAtPathError(CONF_DIR, null);
+  const names = left.isNil() ? [] : ObjC.deepUnwrap(left);
+  if (names.length) {
+    lines.push(`설정 폴더에 남긴 파일: ${names.sort().join(', ')} (${CONF_DIR})`);
+  }
+  return lines;
+}
+
+/**
+ * uninstall: 플러그인을 지우기 전 정리. 확인 창 -> 잠금 끄기(잠겨 있으면 Touch ID) -> 암호문이 남지 않았는지 확인 -> git 연결 해지 -> 상주 프로그램 종료 -> (고르면) 동기화 · 설정 삭제.
+ * 값을 하나라도 되돌리지 못하면 그 자리에서 멈추고 플러그인을 지우지 말라고 알린다. keyring/ 항목은 지우지 않는다
+ * @return {string} 결과 줄
+ */
+function cmdUninstall() {
+  if (env('SSH_CONNECTION') || env('SSH_TTY')) {
+    throw new KsError('SSH 접속에서는 확인 창을 띄울 수 없습니다. 이 Mac 앞에서 실행하십시오. 정리가 끝나기 전에는 플러그인을 삭제하지 마십시오', 1);
+  }
+  const c = confirmUninstall();
+  if (!c) {
+    throw new KsError('취소했습니다. 바꾼 것이 없습니다. 정리하지 않고 플러그인을 삭제하면 암호화된 항목을 읽을 수 없습니다', 1);
+  }
+  const lines = [];
+  try {
+    if (kcExists(LOCK_ITEM)) {
+      lines.push(lockDisable());
+    } else {
+      // 임시 잠금(사용 차단)이 걸려 있으면 Touch ID 로 푼다
+      holdGuard();
+      lines.push('잠금을 쓰지 않습니다');
+    }
+    const sealed = lockTargets().list.filter((x) => isSealed(x.pw)).map((x) => x.name);
+    if (sealed.length) {
+      throw new KsError(`암호화된 채 남은 항목이 있습니다: ${sealed.join(', ')}`, 1);
+    }
+  } catch (e) {
+    throw new KsError(`${e.message}\n정리를 멈췄습니다. 암호화된 항목이 남아 있을 수 있으니 플러그인을 삭제하지 마십시오`, e.code || 1);
+  }
+  const git = exec(['/bin/sh', `${selfDir()}/git.sh`, 'disconnect', '--all']);
+  lines.push((git.out + git.err).trim() || 'git 연결 없음');
+  try {
+    agent(['quit'], undefined, true);
+  } catch (e) {
+    // 상주 프로그램이 없거나 이미 끝났다
+  }
+  if (c.settings) {
+    lines.push.apply(lines, removeSettings());
+  } else {
+    lines.push(`동기화 연결 정보와 설정은 남겼습니다: ${CONF_DIR}`);
+  }
+  lines.push('저장한 항목은 키체인에 암호화하지 않은 값으로 남아 있습니다. 다시 설치하면 그대로 쓸 수 있습니다');
+  if (lines.join('\n').indexOf('실패:') >= 0) {
+    throw new KsError(lines.concat('위의 실패한 줄을 확인한 뒤 다시 실행하십시오').join('\n'), 1);
+  }
+  lines.push(`정리를 마쳤습니다. 이제 삭제할 수 있습니다: ${uninstallHow()}`);
+  return lines.join('\n');
+}
+
 /**
  * @param {string[]} argv
  * @return {string|number} 출력할 문자열, 또는 with 의 종료 코드
@@ -5794,6 +5928,9 @@ function main(argv) {
   if (cmd === 'disconnect') {
     return disconnect();
   }
+  if (cmd === 'uninstall' && !rest.length) {
+    return cmdUninstall();
+  }
   if (cmd === 'folder-connect' && !rest.length) {
     return cmdFolderConnect();
   }
@@ -5813,7 +5950,7 @@ function main(argv) {
   if (cmd === 'folder-vectors' && rest.length === 1) {
     return cmdFolderVectors(rest[0]);
   }
-  throw new KsError('사용: bw.js setup | folders | disconnect | unlock | sync | pull | status | lock-enable | lock-disable | lock-settings | lock-reseal | lock-status | lock-phone-save | phone-add [--page URL] | folder-connect | folder-disconnect [--remove-file] | folder-status [--fresh]', 2);
+  throw new KsError('사용: bw.js setup | folders | disconnect | unlock | sync | pull | status | lock-enable | lock-disable | lock-settings | lock-reseal | lock-status | lock-phone-save | phone-add [--page URL] | folder-connect | folder-disconnect [--remove-file] | folder-status [--fresh] | uninstall', 2);
 }
 
 /**

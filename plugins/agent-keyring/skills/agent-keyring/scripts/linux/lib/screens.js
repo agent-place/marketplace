@@ -589,6 +589,30 @@ async function confirmDisconnect(tab, term) {
 }
 
 /**
+ * 키링 삭제 준비(uninstall) 확인 화면. 할 일을 보이고, 체크(기본 해제)로 동기화 연결 정보와 설정도 지울지 고른다. 처음 커서는 [취소]
+ * @return {Promise<Object>} {status: 'saved', settings: boolean} · {status: 'cancel'}
+ */
+async function uninstallScreen(req, store, term) {
+  const box = new Check({ key: 'settings', label: '', text: tr('동기화 연결 정보와 설정도 지우기'), value: false });
+  const r = await runForm({
+    title: `agent-keyring  ${tr('키링을 삭제할 준비를 할까요?')}`,
+    items: [box],
+    info: [
+      { text: tr('잠금을 끄고 모든 항목을 잠금 없이 읽을 수 있는 값으로 되돌립니다. git 연결을 해지하고 상주 프로그램을 끝냅니다.'), style: 'warn' },
+      { text: tr('저장한 항목은 이 기기에 그대로 남고, 다시 설치하면 이어서 쓸 수 있습니다.'), style: '' },
+      { text: tr('다른 에이전트에도 키링을 설치해 쓰고 있으면 그쪽의 잠금과 git 연결도 함께 풀립니다.'), style: '' },
+    ],
+    start: 'cancel',
+    help: tr('Space 선택  Tab 다음  Enter 확인  Esc 취소'),
+    buttons: [
+      { key: 'ok', label: tr('진행'), action: () => ({ done: { status: 'saved', settings: Boolean(box.value) } }) },
+      { key: 'cancel', label: tr('취소'), action: () => ({ done: null }) },
+    ],
+  }, term);
+  return r || { status: 'cancel' };
+}
+
+/**
  * PIN 분실 확인 화면. 이 기기의 암호화된 항목을 모두 지우고 Bitwarden · 폴더 연결을 해지한다는 경고를 보인다(처음 커서는 [취소]).
  * 폰 승인을 등록했으면 초기화 대신 폰 승인으로 새 PIN 을 저장하는 길을 안내한다
  * @return {Promise<boolean>} [초기화]를 고르면 true
@@ -1070,4 +1094,4 @@ function expandHome(p) {
   return s === '~' ? home() : s.startsWith('~/') ? path.join(home(), s.slice(2)) : s;
 }
 
-module.exports = { saveScreen, exemptScreen, syncScreen, syncState, saveFolder, saveBitwarden, saveLock, foldersScreen, unlockScreen, phoneScreen, phoneAddScreen, expandHome };
+module.exports = { saveScreen, exemptScreen, syncScreen, syncState, saveFolder, saveBitwarden, saveLock, foldersScreen, unlockScreen, phoneScreen, phoneAddScreen, uninstallScreen, expandHome };

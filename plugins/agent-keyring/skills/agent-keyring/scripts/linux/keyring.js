@@ -52,6 +52,8 @@
 //                                               connect: 표준 입력 JSON {path, name, pass, confirm} 으로 동기화 폴더를 연결하고 첫 동기화를 한다
 //                                               (폴더에 .keyring 파일이 없으면 confirm 이 pass 와 같아야 함). disconnect: 폴더 키 · 병합 기준 · 폴더 경로를 지움
 //                                               (기기 ID 와 바탕 저장소 항목은 남김. --remove-file: 폴더의 이 PC 파일도 지움)
+//   uninstall                                   플러그인을 지우기 전 정리: 확인 화면 -> 잠금 끄기(잠겨 있으면 PIN 화면) -> git 연결 해지 -> 상주 프로그램 종료 ->
+//                                               (고르면) 동기화 연결 정보 · 설정 삭제. 저장한 항목은 남긴다. 값을 되돌리지 못하면 멈춘다. 띄울 터미널이 없으면 종료 코드 3
 //   tui <요청 파일>                             (내부) 보이는 터미널에서 입력창을 실행
 //   store                                       쓰는 저장소
 //   import [--file 파일]... scan | apply [--remove-source (--backup | --no-backup)] 번호[=이름] ...
@@ -428,6 +430,9 @@ function screenFor(screens, kind) {
   if (kind === 'phoneAdd') {
     return screens.phoneAddScreen;
   }
+  if (kind === 'uninstall') {
+    return screens.uninstallScreen;
+  }
   return kind === 'folders' ? screens.foldersScreen : screens.syncScreen;
 }
 
@@ -441,7 +446,7 @@ async function showScreen(kind, req, manualArgs) {
   const job = makeJob(Object.assign({ kind, env: screenEnv() }, req));
   try {
     // 팝업 제목(tmux display-popup -T)은 창 문구
-    const title = kind === 'save' ? tr('키링 저장') : kind === 'folders' ? tr('키링 Bitwarden 폴더') : kind === 'unlock' ? tr('키링 잠금 해제') : kind === 'phoneAdd' ? tr('키링 폰 승인 등록') : tr('키링 동기화');
+    const title = kind === 'save' ? tr('키링 저장') : kind === 'folders' ? tr('키링 Bitwarden 폴더') : kind === 'unlock' ? tr('키링 잠금 해제') : kind === 'phoneAdd' ? tr('키링 폰 승인 등록') : kind === 'uninstall' ? tr('키링 삭제 준비') : tr('키링 동기화');
     const r = runVisible(job, [NODE, SELF, 'tui', job.req], title);
     if (r.result) {
       return r.result;
@@ -1236,6 +1241,123 @@ async function cmdTui(args) {
   return 0;
 }
 
+// ── 삭제 준비 ───────────────────────────────────────────────
+
+// 동기화 · 설정을 지울 때 지우는 설정 폴더의 이름. store.key 는 암호화 파일 저장소를 읽는 데 필요하므로 넣지 않는다
+const UNINSTALL_FILES = ['bitwarden', 'folder', 'orig.json', 'last-sync.log', 'last-sync.started', 'pull.out', 'pull.out.done',
+  'phone.json', 'agent.sock', 'agent-exit.json', 'lock-fails.json'];
+
+/** 동기화 연결 정보 · 설정 · 캐시를 지운다. 설정의 linux 부분(저장소 종류)은 남긴 항목을 다시 찾는 데 필요하므로 남긴다. 결과 줄 */
+function removeSettings(base) {
+  const dir = C.confDir();
+  require('./lib/bitwarden').disconnect(base);
+  const lines = require('./lib/folder').disconnect({ removeFile: false }, base).filter((l) => /^실패:/.test(l));
+  UNINSTALL_FILES.forEach((f) => fs.rmSync(path.join(dir, f), { recursive: true, force: true }));
+  const keep = C.readConfig().linux;
+  if (keep) {
+    C.writeConfig({ linux: keep });
+  } else {
+    fs.rmSync(path.join(dir, 'config.json'), { force: true });
+  }
+  const cache = path.join(process.env.XDG_CACHE_HOME || path.join(C.home(), '.cache'), 'agent-keyring');
+  ['seen-version', 'last-check', 'latest-CHANGELOG.md', 'notified'].forEach((f) => fs.rmSync(path.join(cache, f), { force: true }));
+  lines.unshift('동기화 연결 정보와 설정을 지웠습니다(Bitwarden 금고와 동기화 폴더의 파일은 그대로)');
+  const items = ['KS_BW_API', 'KS_BW_KEY', 'KS_BW_TOKEN', 'KS_FOLDER_KEY'].filter((n) => base.get(n, false));
+  if (items.length) {
+    lines.push(`실패: 연결 정보를 지우지 못했습니다: ${items.map((n) => `keyring/${n}`).join(', ')}`);
+  }
+  return lines;
+}
+
+/** uninstall: 플러그인을 지우기 전 정리(macOS bw.js cmdUninstall 과 같은 순서). 값을 되돌리지 못하면 멈추고 지우지 말라고 알린다 */
+async function cmdUninstall(args) {
+  if (args.length) {
+    out('사용: keyring.js uninstall');
+    return 2;
+  }
+  const L = require('./lib/lockstore');
+  const stop = '정리를 멈췄습니다. 암호화된 항목이 남아 있을 수 있으니 플러그인을 삭제하지 마십시오';
+  const c = await showScreen('uninstall', {}, ['uninstall']);
+  if (c.status === 'cancel') {
+    out('취소했습니다. 바꾼 것이 없습니다. 정리하지 않고 플러그인을 삭제하면 암호화된 항목을 읽을 수 없습니다');
+    return 1;
+  }
+  if (c.status !== 'saved') {
+    out(c.message || '확인 화면을 띄우지 못했습니다');
+    return c.status === 'no-terminal' ? 3 : 1;
+  }
+  if (L.lockState(openStore()) === 'locked') {
+    const u = await showScreen('unlock', {}, ['uninstall']);
+    if (u.status !== 'saved') {
+      out(u.status === 'cancel' ? '잠금을 해제하지 않았습니다' : u.message || '잠금을 해제하지 못했습니다');
+      out(stop);
+      return u.status === 'no-terminal' ? 3 : 6;
+    }
+  }
+  const lines = [];
+  const syncLock = path.join(C.ensureDir(C.confDir()), 'sync.lock');
+  if (!C.lock(syncLock, 60)) {
+    out(`동기화가 진행 중입니다 (${syncLock}). 끝난 뒤 다시 실행하십시오`);
+    out(stop);
+    return 1;
+  }
+  try {
+    const store = openStore();
+    const base = L.baseOf(store);
+    try {
+      if (L.lockState(store) === 'off') {
+        lines.push('잠금을 쓰지 않습니다');
+      } else {
+        lines.push(...L.disable(store));
+      }
+      const all = base.all();
+      const sealed = Object.keys(all).filter((n) => require('./lib/vault').isSealed(all[n].pw)).sort();
+      if (sealed.length) {
+        throw new Error(`암호화된 채 남은 항목이 있습니다: ${sealed.join(', ')}`);
+      }
+    } catch (e) {
+      out(e.message);
+      out(stop);
+      return e.ksCode || 1;
+    }
+    const git = require('child_process').spawnSync('sh', [path.join(__dirname, '..', 'git.sh'), 'disconnect', '--all'], { encoding: 'utf8' });
+    lines.push(`${git.stdout || ''}${git.stderr || ''}`.trim() || 'git 연결 없음');
+    L.lockNow();
+    if (c.settings) {
+      lines.push(...removeSettings(base));
+    } else {
+      lines.push(`동기화 연결 정보와 설정은 남겼습니다: ${C.confDir()}`);
+    }
+  } finally {
+    C.unlock(syncLock);
+  }
+  if (c.settings) {
+    // 빈 폴더만 지운다. 남은 파일은 알린다
+    let left = [];
+    try {
+      left = fs.readdirSync(C.confDir()).sort();
+      if (!left.length) {
+        fs.rmdirSync(C.confDir());
+      }
+    } catch (e) {
+      left = [];
+    }
+    if (left.length) {
+      lines.push(`설정 폴더에 남긴 파일: ${left.join(', ')} (${C.confDir()}). config.json · store.key 는 저장한 항목을 다시 읽는 데 필요합니다`);
+    }
+  }
+  lines.push('저장한 항목은 이 기기에 그대로 남아 있습니다. 다시 설치하면 그대로 쓸 수 있습니다');
+  lines.forEach((l) => out(l));
+  if (lines.join('\n').includes('실패:')) {
+    out('위의 실패한 줄을 확인한 뒤 다시 실행하십시오');
+    return 1;
+  }
+  const skill = path.resolve(__dirname, '..', '..');
+  const m = /\/\.claude\/plugins\/cache\/([^/]+)\/agent-keyring\//.exec(skill);
+  out(`정리를 마쳤습니다. 이제 삭제할 수 있습니다: ${m ? `claude plugin uninstall agent-keyring@${m[1]}` : `설치한 도구에서 플러그인을 삭제하거나 스킬 폴더를 지웁니다: ${skill}`}`);
+  return 0;
+}
+
 // ── 옮기기 ─────────────────────────────────────────────────
 
 async function cmdImport(args) {
@@ -1333,8 +1455,9 @@ async function dispatch(cmd, args) {
     case 'update': return require('./lib/update').runUpdate(args, out, err, [NODE, SELF]);
     case 'bitwarden': return cmdBitwarden(args);
     case 'folder': return cmdFolder(args);
+    case 'uninstall': return cmdUninstall(args);
     default:
-      out('사용: keyring.js list | get | save | edit | rename | delete | with | copy | sync | lock | unlock | phone | status | setup | store | import | migrate | update | bitwarden | folder');
+      out('사용: keyring.js list | get | save | edit | rename | delete | with | copy | sync | lock | unlock | phone | status | setup | store | import | migrate | update | bitwarden | folder | uninstall');
       return 2;
   }
 }

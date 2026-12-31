@@ -119,7 +119,13 @@
     "{0}개 선택 · 전체 {1}개": "{0} selected · {1} total",
     "항목이 없습니다": "No items",
     "체크한 항목은 키링이 잠겨 있어도 Touch ID 없이 쓰이고(SSH · 배치 포함), 값은 암호화하지 않고 저장합니다. 사람이 없는 배치 작업에 쓰는 항목만 고르십시오. [저장]을 눌러야 적용됩니다.": "Checked items are used without Touch ID even while the keyring is locked (SSH and batch jobs included), and their values are stored unencrypted. Choose only items used by unattended batch jobs. Changes apply when you click [Save].",
-    "동기화 폴더": "Sync folders"
+    "동기화 폴더": "Sync folders",
+    "키링을 삭제할 준비를 할까요?": "Prepare to uninstall the keyring?",
+    "잠금을 끄고 모든 항목을 암호화하지 않은 값으로 되돌립니다. git 연결을 해지하고 상주 프로그램을 끝냅니다.": "Turns off the lock and restores every item to its unencrypted value. Disconnects git and ends the resident program.",
+    "저장한 항목은 이 Mac 의 키체인에 그대로 남고, 다시 설치하면 이어서 쓸 수 있습니다.": "Saved items stay in the keychain on this Mac and can be used again after reinstalling.",
+    "다른 에이전트에도 키링을 설치해 쓰고 있으면 그쪽의 잠금과 git 연결도 함께 풀립니다.": "If another agent on this device also uses the keyring, its lock and git connections are turned off too.",
+    "진행": "Proceed",
+    "동기화 연결 정보와 설정도 지우기": "Also delete sync connections and settings"
   },
   "patterns": [
     [

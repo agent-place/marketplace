@@ -112,7 +112,7 @@ How to connect and how conflicts are handled are described in [Sync](manual/sync
 Ask "Turn on the keyring lock" and set it up on the Lock tab of the setup window. With the lock on, the keyring locks after the configured time, and secret values can be used only after approval while it is locked.
 
 - **macOS**: unlock with Touch ID ([macOS guide](manual/macos.en.md))
-- **Windows**: not supported
+- **Windows**: unlock with Windows Hello or a keyring PIN ([Windows guide](manual/windows.en.md#lock))
 - **Linux**: unlock with a numeric PIN ([Linux guide](manual/linux.en.md#pin-lock))
 
 On macOS and Linux, the keyring can also be unlocked with fingerprint approval on a phone.
@@ -125,7 +125,7 @@ On macOS and Linux, the keyring can also be unlocked with fingerprint approval o
 | Input window | Window | Window | Terminal screen |
 | Saving, managing, copy to clipboard, importing plaintext files | Supported | Supported | Supported (copy to clipboard needs a tool installed) |
 | Bitwarden and folder sync | Supported | Supported | Supported |
-| Lock | Touch ID | Not supported | PIN |
+| Lock | Touch ID | Windows Hello or PIN | PIN |
 | Phone fingerprint approval | Supported | Not supported | Supported |
 | Additional installation | None | None | node 18 or later |
 | Details | [macOS](manual/macos.en.md) | [Windows](manual/windows.en.md) | [Linux](manual/linux.en.md) |
@@ -143,6 +143,12 @@ New versions are checked once a week when the keyring list is queried. To check 
 
 Saved items and settings are kept after updating.
 
+## Uninstalling
+
+Please ask the agent "키링 삭제해줘" (uninstall the keyring) instead of removing the plugin directly. If the plugin is removed with the lock on, saved values stay as ciphertext.
+
+The agent turns the lock off, disconnects git and then removes the plugin. Saved items are kept ([Uninstalling the keyring](manual/usage.en.md#uninstalling-the-keyring)).
+
 ## Security Notes
 
 - Not printing values and sending them only to the host in the Website field are instructions in the skill and are not technically enforced
@@ -159,7 +165,7 @@ The full description is in [Security and Limitations](manual/security.en.md).
 | [Usage Details](manual/usage.en.md) | Input fields, window language, importing plaintext files, copy to clipboard, choosing fields to pass, running directly in a terminal |
 | [Sync](manual/sync.en.md) | Connecting, rules, disconnecting and limits of Bitwarden and the sync folder |
 | [macOS](manual/macos.en.md) | Touch ID lock, menu bar, temporary lock, lock-exempt items, phone approval, moving to a new Mac |
-| [Windows](manual/windows.en.md) | How to run, unsupported features, limitations |
+| [Windows](manual/windows.en.md) | Lock (Windows Hello, PIN), how to run, limitations |
 | [Linux](manual/linux.en.md) | Requirements, where input windows appear, PIN lock, Termux |
 | [Security and Limitations](manual/security.en.md) | Scope of protection and limitations |
 | [Troubleshooting](manual/troubleshooting.en.md) | Actions by symptom |

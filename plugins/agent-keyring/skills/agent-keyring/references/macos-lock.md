@@ -233,7 +233,7 @@ A recovery path for states that Touch ID cannot unlock (settings moved from anot
 - If the holding process no longer exists, the lock counts as stale: it is reclaimed automatically and the command continues. If there is no `owner`, the lock counts as stale only when the folder is older than 10 seconds
 - Reclaiming is done by renaming the folder, so only one process succeeds even when several try at once
 - A lock held by a live process is not reclaimed. The command then ends with `다른 동기화가 진행 중입니다` (another sync is in progress)
-- Windows does not reclaim it yet (see "Protection scope and limits" below)
+- Windows holds it by keeping the file open, so the next sync simply takes a file left by a killed sync
 
 ## Protection scope and limits
 - While locked, copying keychain items, backups or settings files yields only encrypted values (`ks1:`). The master key can only be unwrapped with this Mac's Secure Enclave key, and every unwrap needs Touch ID (or Apple Watch, or login password) approval. If phone approval is registered, fingerprint approval on the registered phone also unwraps it
@@ -251,5 +251,4 @@ A recovery path for states that Touch ID cannot unlock (settings moved from anot
 - If a locked resident program is force-killed (`kill -9`), `status` shows the previous lock reason, not `강제 종료됨` (killed)
 - An already-locked resident program keeps the first lock reason. A different reason that comes later does not replace it
 - Whether a resident program started from an SSH session receives the Mac's screen lock and sleep signals has not been checked (not measured). If it does not, it exits only at the idle time or the maximum time
-- The Windows `sync.lock` is not yet reclaimed automatically
 - Hands-on checks: Touch ID, a closed lid, sleep, user switch, the menu bar, SSH, restart and settings from another Mac are checked by a person. The automated tests use the test build's mock wrapping (Secure Enclave and Touch ID are not used in automated tests)

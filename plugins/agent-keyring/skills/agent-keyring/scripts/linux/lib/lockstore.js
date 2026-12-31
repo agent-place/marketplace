@@ -464,7 +464,7 @@ function enable(inner, opts) {
     if (o.withKey) {
       o.withKey(mk, hw, cfg);
     }
-    return [`잠금을 켰습니다: 항목 ${n}개 암호화, ${settingsText(settings)}${exempt ? `, 잠금 제외 ${exempt.length}개` : ''}, ${hw ? 'Android Keystore 사용' : 'Android Keystore 사용 안 함 (PIN 8자리 이상)'}`];
+    return [`잠금을 켰습니다: 항목 ${n}개 암호화, ${settingsText(settings)}${exempt ? `, 잠금 제외 ${exempt.length}개` : ''}, ${hw ? 'Android Keystore 사용' : 'Android Keystore 사용 안 함 (PIN 8자리 이상)'}`].concat(directReadNote());
   } finally {
     mk.fill(0);
     if (hw) hw.fill(0);
@@ -757,6 +757,12 @@ function resetLocked(base) {
     lines.push('서버 주소 · client_id · 폴더 경로는 칸에 채워 두었으니 비밀 값만 다시 입력하십시오.');
   }
   return lines;
+}
+
+/** 저장소를 직접 읽는 git · 셸 설정이 있으면 그 안내 줄들(git.sh check). 없거나 찾지 못하면 빈 배열 */
+function directReadNote() {
+  const r = require('child_process').spawnSync('sh', [require('path').join(__dirname, '..', '..', 'git.sh'), 'check', '--quiet'], { encoding: 'utf8' });
+  return r.status === 0 && r.stdout ? r.stdout.trimEnd().split('\n') : [];
 }
 
 module.exports = {

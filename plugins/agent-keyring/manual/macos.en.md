@@ -97,7 +97,7 @@ To stop agents and scripts from taking values out through the keyring while the 
 
 ### Lock-exempt items (for batch jobs)
 
-Items used by unattended batch, cron and SSH jobs can be marked lock-exempt, so they are used without Touch ID or a PIN while the lock is in use (macOS, Linux).
+Items used by unattended batch, cron and SSH jobs can be marked lock-exempt, so they are used without approval while the lock is in use.
 
 - The user picks them with [Choose...] on the "Lock exempt" row of the Lock tab
   - The picker: a search field (name, user, website), a checkbox list (picked items first, scrolls when long) and an "N selected · M total" line
@@ -254,8 +254,7 @@ To keep the agent from running a reset, no reset command is provided; the reset 
 - The temporary lock (use block) only blocks keyring commands (see "Temporary lock (use block)" above)
   - A program running with the same user's privileges can also delete the marker file (`hold.json`)
 - Lock-exempt values are plaintext (see "Lock-exempt items (for batch jobs)" above)
-- The Windows `sync.lock` is not yet reclaimed automatically
-  - macOS and Linux reclaim a stale `sync.lock` whose holder process no longer exists
+- A stale `sync.lock` whose holder process no longer exists is reclaimed automatically
 - Screen lock and sleep lock the keyring at once, so unlocking locally and then using values over SSH works only while the Mac's screen stays unlocked
 - Whether a resident program started from an SSH session receives the Mac's screen lock and sleep signals has not been checked (not measured)
   - If it does not, it exits only at the idle time or the maximum time

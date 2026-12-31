@@ -152,8 +152,7 @@
   - 동기화는 잠금이 해제된 상태에서 암호화 전 값으로 주고받음
 - 실제 암호가 `ks1:`로 시작하는 항목은 암호화된 값과 구분할 수 없어 Bitwarden과 동기화 폴더로 보내지 않음("암호화된 값은 보내지 않음: 이름")
   - 해당 항목은 이 기기에서만 사용
-- Windows(Windows Hello)의 잠금은 이후 단계로 계획되어 있으며 이 버전에는 포함되지 않음
-  - macOS는 [Touch ID 잠금](macos.md#touch-id-잠금)을 따름
+- macOS는 [Touch ID 잠금](macos.md#touch-id-잠금), Windows는 [Windows 잠금](windows.md#잠금)을 따름
 
 ### PIN 분실
 

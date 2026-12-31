@@ -152,8 +152,7 @@ Times are entered in days, hours and minutes fields.
   - Sync exchanges the original values while the keyring is unlocked
 - An item whose real password starts with `ks1:` cannot be told apart from an encrypted value, so it is not sent to Bitwarden or the sync folder ("암호화된 값은 보내지 않음: NAME" (encrypted values are not sent))
   - Such an item is used on this device only
-- The lock for Windows (Windows Hello) is planned for a later stage and is not part of this version
-  - For macOS, see [Touch ID lock](macos.en.md#touch-id-lock)
+- For macOS, see [Touch ID lock](macos.en.md#touch-id-lock); for Windows, see [Windows lock](windows.en.md#lock)
 
 ### Lost PIN
 

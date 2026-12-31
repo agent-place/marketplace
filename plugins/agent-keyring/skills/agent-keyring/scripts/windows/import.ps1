@@ -7,7 +7,7 @@
 #   powershell -File import.ps1 apply [-Path 파일;파일] [-RemoveSource (-Backup | -NoBackup)] 번호[=이름] ...
 #       고른 번호를 옮긴다. =이름 으로 제안 이름을 바꾼다. 같은 이름의 항목이 이미 있으면 건너뛴다
 #       -RemoveSource: 옮긴 값을 원본 파일에서 지운다(.env 는 그 줄을 주석으로 바꿈). 백업 여부(-Backup · -NoBackup)를 꼭 정한다
-# 종료 코드: 0 성공, 1 하나라도 실패 · 건너뜀, 2 사용법 오류
+# 종료 코드: 0 성공, 1 하나라도 실패 · 건너뜀, 2 사용법 오류, 6 키링이 잠겨 있음
 # import.sh(macOS)와 같은 규칙
 param(
     [Parameter(Position = 0)][string]$Mode,
@@ -274,6 +274,8 @@ if ($RemoveSource -and -not ($Backup -or $NoBackup)) { '-RemoveSource 는 -Backu
 if ($Backup -and $NoBackup) { '-Backup 과 -NoBackup 중 하나만 줌'; Clear-Values; exit 2 }
 $sel = @($Pick | Where-Object { $_ })
 if (-not $sel.Count) { '옮길 번호를 줌 (먼저 scan 으로 확인)'; Clear-Values; exit 2 }
+# 잠겨 있으면 옮기기 전에 승인을 받는다(중간에 멈추지 않게)
+try { Assert-KsReady } catch { Get-KsInnerMessage $_; Clear-Values; exit (Get-KsErrorCode $_) }
 
 $failed = 0; $moved = 0
 $rmLines = @{}   # "파일`n줄" -> 동작(comment:이름:변수 · delete · netrc)

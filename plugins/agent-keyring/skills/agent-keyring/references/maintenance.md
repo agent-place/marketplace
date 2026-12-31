@@ -1,4 +1,4 @@
-# Updates, cleaning up leftovers of old versions, cleaning up old shell load lines, migrating old items
+# Updates, cleaning up leftovers of old versions, uninstalling the keyring, cleaning up old shell load lines, migrating old items
 <!-- Translated from maintenance.ko.md (source). Edit the Korean file first, then update this file. -->
 
 `$D` is `scripts/` in the skill folder, and `$PS` is `powershell.exe -NoProfile -ExecutionPolicy Bypass -File` (start of SKILL.md). Never print or record secret values.
@@ -81,6 +81,26 @@ After cleaning up, report one line each on what was deleted and what was kept (w
 
 **The `- 정리:` line in the changes**
 When a new version leaves files, items or processes made by a previous version, the CHANGELOG section for that version gets a `- 정리:` line with the target and how to check it. If an applied change has this line, point it out as a to-do like the `- 올릴 때:` line, check as in the steps above, and clean up after getting consent.
+
+## Uninstalling the keyring (removing the plugin or skill)
+No hook runs when a plugin is removed, so run the cleanup command before removing it. If it is removed while the lock is on, values stay as ciphertext (`ks1:`).
+```bash
+osascript -l JavaScript $D/bw.js uninstall     # macOS (timeout 600000)
+node $D/linux/keyring.js uninstall             # Linux
+$PS $D/windows/kc.ps1 uninstall                # Windows
+```
+1. Tell the user you are running the cleanup command, then run it. It starts only when the user chooses [진행] (Proceed) in the confirmation window (a terminal screen on Linux). The AI does not choose for the user
+   - The checkbox `동기화 연결 정보와 설정도 지우기` (Also delete sync connections and settings) is off by default (kept). Windows asks with [Yes] delete, [No] keep
+2. It turns the lock off and restores every value. If locked, it asks for approval (Touch ID, Windows Hello or the PIN). Then it disconnects git everywhere and ends the resident program
+   - Windows has no git connection. If approval is not given, it exits with 6 and prints a line with `지우지 마십시오` (do not remove). Do not remove the plugin then
+3. When `정리를 마쳤습니다. 이제 삭제할 수 있습니다: ...` (cleanup finished, it can be removed now) appears with exit code 0, tell the user and run the removal command on that line
+   - With any other exit code, do not remove the plugin. Report the output as it is. `정리를 멈췄습니다` (cleanup stopped) means some items could not be restored
+   - macOS refuses in an SSH session (run it at the Mac). On Linux without a terminal to show, it exits with 3 and prints the command for the user to run
+- Saved items (`keyring/`) are not deleted and work again after reinstalling. If the user wants the items gone too, explain deleting them one by one before the cleanup ("Delete" in SKILL.md), and that with sync connected they are also deleted from other devices and Bitwarden
+- There is one keyring per device. If the user will keep using it from another agent such as Codex, say so first (the cleanup also turns off the lock and git connections there)
+- `저장소를 찾지 못해 건너뜀` (repository not found, skipped) means a connected repository was moved or deleted. For a moved one, run `$D/git.sh disconnect NAME` inside it. The connection file (`git-credential.sh`) is kept
+- `설정 폴더에 남긴 파일` (files left in the settings folder) are files the skill did not create or that are needed to read saved items (Linux `config.json`, `store.key`). Deleting `store.key` makes items in the encrypted file store unreadable
+- If the plugin was already removed without the cleanup: reinstall it on the same device, run the cleanup command, then remove it. The lock key information (`keyring/KS_LOCK`) stays in the store, so the values can be recovered
 
 ## Cleaning up old shell load lines (when upgraded from 2.1.x or earlier)
 2.1.x and earlier put load code in `~/.zshrc` and the PowerShell profile that loaded all items into environment variables at shell startup.

@@ -860,6 +860,27 @@ function Get-KsFolderState {
     return @{ Path = $f.Path; Device = [ordered]@{ id = $f.Id; name = $name }; Key = $key }
 }
 
+# 폴더 설정과 폴더 키 항목이 있는지. 값은 읽지 않으므로 잠겨 있어도 승인 창이 뜨지 않는다(상태 표시 · 새 파일 확인용)
+function Test-KsFolderKey {
+    $f = Get-KsFolderConf
+    return [bool]($f.Path -and $f.Id -and (Read-KsLocal $script:KsFolderKeyItem))
+}
+
+# 키링 초기화(lock.ps1 Reset-KsLock)가 부른다. folder\self.keyring 을 지우고, 기기 ID 가 있으면 설정에 folder.resetAt 을 남긴다.
+#   표시가 있는 동안 다시 연결한 폴더의 첫 동기화가 이 PC 예전 파일의 항목을 받고 삭제 기록을 만들지 않는다(리눅스 folder.js markReset 과 같음)
+function Set-KsFolderReset {
+    Remove-KsPath (Get-KsFolderSelfFile)
+    $c = Read-KsConfJson
+    if ($null -eq $c -or -not ($c['folder'] -is [Collections.IDictionary]) -or -not ($c['folder']['device'] -is [Collections.IDictionary]) -or -not $c['folder']['device']['id']) { return }
+    $c['folder']['resetAt'] = Get-KsNowIso
+    Write-KsConfJson $c
+}
+
+function Test-KsFolderReset {
+    $c = Read-KsConfJson
+    return [bool]($null -ne $c -and $c['folder'] -is [Collections.IDictionary] -and $c['folder']['resetAt'])
+}
+
 # Bitwarden 다른 폴더의 읽기 전용 사본 이름. 폴더 파일에 넣지 않고 폴더에서 받지도 않는다.
 #   bitwarden\base.json 의 ro 항목과 기록부의 ro 항목을 합친다. 기록부의 표시는 Bitwarden 이 사본을 받을 때 붙고
 #   자격 증명 관리자에서 그 항목이 없어질 때까지 남는다(Bitwarden 해지 · 동기화 중간 실패 · base.json 손상 때도 사본을 내보내지 않기 위함).
@@ -1055,7 +1076,7 @@ function Disconnect-KsFolder([switch]$RemoveFile) {
     $f = Get-KsFolderConf
     '폴더 동기화를 해지했습니다. 지운 것: 폴더 키(keyring/KS_FOLDER_KEY), 병합 기준, 설정의 폴더 경로'
     try { Remove-KsCred $script:KsFolderKeyItem } catch { }
-    if (Read-KsCred $script:KsFolderKeyItem) { "실패: keyring/$($script:KsFolderKeyItem) 을 지우지 못했습니다" }
+    if (Read-KsLocal $script:KsFolderKeyItem) { "실패: keyring/$($script:KsFolderKeyItem) 을 지우지 못했습니다" }
     foreach ($p in @((Get-KsFolderBaseDir), (Get-KsFolderLockFile), (Get-KsFolderSeenFile))) { Remove-KsPath $p }
     $removed = $false
     if ($RemoveFile -and $f.Path -and $f.Id) {
@@ -1069,6 +1090,8 @@ function Disconnect-KsFolder([switch]$RemoveFile) {
         if ($removed) { "이 PC 파일을 폴더에서 지웠습니다: $file" } else { "폴더에서 이 PC 파일을 찾지 못했습니다: $file" }
     }
     if ((Test-KsHas $c 'folder') -and $c['folder'] -is [Collections.IDictionary]) {
+        # 연결된 폴더를 해지하면 초기화 표시도 지운다(초기화는 해지 뒤 표시를 남김). 연결돼 있지 않으면 그대로 둔다
+        if ($c['folder']['path']) { $c['folder'].Remove('resetAt') }
         $c['folder'].Remove('path')
         Write-KsConfJson $c
     }
@@ -1150,15 +1173,13 @@ function Remove-KsFolderOldFile([string]$OldName) {
 function Get-KsFolderStatusText {
     $f = Get-KsFolderConf
     if (-not $f.Path) { return '연결 안 됨' }
-    $st = $null
-    try { $st = Get-KsFolderState } catch { $st = $null }
-    if (-not $st) { return '연결 안 됨 (폴더 키 없음)' }
+    if (-not (Test-KsFolderKey)) { return '연결 안 됨 (폴더 키 없음)' }
     $fi = New-Object IO.FileInfo (Get-KsFolderSeenFile)
     $when = '연결됨'
     if ($fi.Exists) { $when = "$(Format-KsShortTime $fi.LastWriteTimeUtc) 동기화" }
-    if (-not [IO.Directory]::Exists($st.Path)) { return "$when / 폴더에 접근할 수 없음" }
+    if (-not [IO.Directory]::Exists($f.Path)) { return "$when / 폴더에 접근할 수 없음" }
     $ids = New-Object 'Collections.Generic.HashSet[string]' ([StringComparer]::Ordinal)
-    foreach ($x in @(Get-KsFolderScan $st.Path)) { if ($null -ne $x.Header) { [void]$ids.Add([string]$x.Header['device']['id']) } }
+    foreach ($x in @(Get-KsFolderScan $f.Path)) { if ($null -ne $x.Header) { [void]$ids.Add([string]$x.Header['device']['id']) } }
     return "$when / 기기 $($ids.Count)대"
 }
 
@@ -1181,6 +1202,10 @@ function Invoke-KsFolderIn($Book, $Local, $St, $Unreadable) {
     $hk = Get-KsFolderHashKey $St.Key
     $ro = Get-KsReadOnlyNames $Book $Local
     $own = Get-KsFolderOwnPrev $St
+    # 키링 초기화 뒤 첫 동기화: 이 PC 의 예전 파일도 기준 없이 합친다(그 파일에만 있던 항목을 받음). 받지 못했으면 Block 에 까닭을 담아 쓰기를 막는다
+    $reset = Test-KsFolderReset
+    $res.Block = New-Object Collections.Generic.List[string]
+    $res.Merged = New-Object Collections.Generic.List[string]
     $ownDeleted = New-KsMap
     if ($null -ne $own.Body) { $ownDeleted = $own.Body['deleted'] }
     $view = Get-KsFolderView $Local
@@ -1193,7 +1218,7 @@ function Invoke-KsFolderIn($Book, $Local, $St, $Unreadable) {
             continue
         }
         $id = $x.Header['device']['id']
-        if ($id -ceq $St.Device['id']) { continue }
+        if ($id -ceq $St.Device['id'] -and -not $reset) { continue }
         if (-not $byDev.Contains($id) -or $x.Header['seq'] -gt $byDev[$id].Header['seq']) { $byDev[$id] = $x }
     }
     $picked = New-KsMap
@@ -1201,8 +1226,15 @@ function Invoke-KsFolderIn($Book, $Local, $St, $Unreadable) {
     foreach ($fname in (Get-KsSortedNames $picked.get_Keys())) {
         $x = $picked[$fname]
         $dev = $null
+        $mine = $x.Header['device']['id'] -ceq $St.Device['id']
         try { $dev = ConvertFrom-KsFolderFile $x.Text $St.Key }
         catch {
+            if ($mine -and (Get-KsFolderErrorCode $_) -ceq 'keyid') {
+                $res.Block.Add("이 PC 의 예전 파일 $($x.File) 은 다른 동기화 암호로 만들어져 항목을 되찾지 못했습니다. 그 파일의 동기화 암호로 다시 연결하거나, 그 파일을 폴더 밖으로 옮긴 뒤 다시 동기화하십시오")
+            } elseif ($mine) {
+                $res.Lines.Add("경고: 이 PC 의 예전 파일 $($x.File) 을 읽지 못해 그 파일의 항목은 되찾지 못했습니다")
+                continue
+            }
             # 풀지 못한 파일의 기기 이름은 확인되지 않은 값이라 줄바꿈 · 제어 문자를 뺀다(Get-KsFolderLabel)
             if ((Get-KsFolderErrorCode $_) -ceq 'keyid') { $res.Lines.Add("다른 동기화 암호로 만든 파일을 건너뛰었습니다: $(Get-KsFolderLabel $x.Header['device']['name'])") }
             else { $res.Lines.Add("손상된 파일을 건너뛰었습니다: $($x.File)") }
@@ -1213,7 +1245,8 @@ function Invoke-KsFolderIn($Book, $Local, $St, $Unreadable) {
             if ((Test-KsName $n) -and -not (Test-KsInternal $n)) { $items[$n] = $dev.Body['items'][$n] }
         }
         $id = $dev.Header['device']['id']
-        $base = Read-KsFolderBase $id
+        $base = $null
+        if (-not $mine) { $base = Read-KsFolderBase $id }
         $r = Merge-KsFolderDevice -Local $view -OrigOf (Get-KsFolderOrigMap $view $Book) -ReadOnly $ro -OwnDeleted $ownDeleted -Base $base `
             -Dev @{ header = $dev.Header; body = @{ items = $items } } -Hk $hk -Label (Get-KsFolderLabel $dev.Header['device']['name']) -Unreadable $Unreadable
         $failed = New-Object Collections.Generic.List[string]
@@ -1258,8 +1291,10 @@ function Invoke-KsFolderIn($Book, $Local, $St, $Unreadable) {
         if ($failed.Count) {
             # 순번을 올리면 다음 동기화가 같은 파일을 "변경 없음"으로 건너뛰어 다시 시도하지 않는다. 반영한 항목은 새 해시라 다시 받지 않는다
             if ($null -ne $base) { $r['base']['seq'] = $base['seq'] } else { $r['base']['seq'] = 0 }
+            if ($mine) { $res.Block.Add("키링 초기화 뒤 이 PC 의 예전 파일에서 받은 항목을 자격 증명 관리자에 반영하지 못했습니다: $($failed -join ', '). 다시 동기화하십시오") }
         }
-        Write-KsFolderBase $id $r['base']
+        # 이 PC 파일의 기준은 남기지 않는다(다음 동기화부터 이 PC 파일은 다시 받지 않음)
+        if ($mine) { $res.Merged.Add($x.File) } else { Write-KsFolderBase $id $r['base'] }
         foreach ($n in (Get-KsKeys $r['hist'])) {
             if (-not $res.Hist.Contains($n)) { $res.Hist[$n] = New-KsList }
             foreach ($e in $r['hist'][$n]) { $res.Hist[$n].Add($e) }
@@ -1267,6 +1302,9 @@ function Invoke-KsFolderIn($Book, $Local, $St, $Unreadable) {
     }
     Write-KsFolderSeen $seen
     $res.Items = $Local.Count
+    if ($reset -and $null -ne $Unreadable -and $Unreadable.Count) {
+        $res.Block.Add("값을 읽지 못한 항목이 있어 키링 초기화 뒤 첫 쓰기를 하지 않았습니다: $($Unreadable -join ', '). 자격 증명 관리자를 확인한 뒤 다시 동기화하십시오")
+    }
     return $res
 }
 
@@ -1289,28 +1327,55 @@ function Get-KsFolderFileLines([string]$Path, [string]$DeviceId) {
 #   Local: 같은 실행의 자격 증명 관리자 항목 맵(폴더 받기 · Bitwarden 결과 반영), Hist: 같은 실행의 폴더 받기가 모은 밀린 값.
 #   Unreadable: 목록에는 있지만 값을 읽지 못한 이름. 이 PC 파일의 직전 항목을 그대로 두고 삭제 기록을 만들지 않는다.
 #   "폴더 <경로>" 와 기기 파일 목록 줄을 낸다. 폴더에 접근할 수 없으면 아무것도 내지 않는다(폴더 받기가 이미 알림)
-function Invoke-KsFolderOut($Book, $Local, $St, $Hist, $Unreadable) {
+#   In: 같은 실행의 폴더 받기 결과(Invoke-KsFolderIn). 키링 초기화 뒤 첫 쓰기에서 이 PC 의 예전 파일을 받았는지 확인하는 데 쓴다
+function Invoke-KsFolderOut($Book, $Local, $St, $Hist, $Unreadable, $In) {
     if (-not [IO.Directory]::Exists($St.Path)) { return }
+    $reset = Test-KsFolderReset
+    if ($reset -and ($null -eq $In -or $In.Block.Count)) {
+        # 이 PC 예전 파일을 아직 받지 못했다. 덮어쓰면 그 파일에만 있던 항목을 잃는다
+        if ($null -ne $In) { throw (New-KsBwError ($In.Block -join '. ') 1) }
+        throw (New-KsBwError '키링 초기화 뒤 이 PC 의 예전 파일에서 아직 받지 못해 쓰지 않았습니다. 다시 동기화하십시오' 1)
+    }
     $ro = Get-KsReadOnlyNames $Book $Local
     $own = Get-KsFolderOwnPrev $St
     $now = Get-KsNowIso
     $view = Get-KsFolderView $Local
-    $body = New-KsFolderSnapshot -Local $view -ReadOnly $ro -OrigOf (Get-KsFolderOrigMap $view $Book) -Prev $own.Body -Hist $Hist -Now $now -Unreadable $Unreadable
+    # 초기화 뒤 첫 쓰기는 예전 파일을 이전 기록으로 쓰지 않는다(지운 항목을 삭제로 기록하지 않게). 순번은 이어 간다
+    $prev = $own.Body
+    if ($reset) { $prev = $null }
+    $body = New-KsFolderSnapshot -Local $view -ReadOnly $ro -OrigOf (Get-KsFolderOrigMap $view $Book) -Prev $prev -Hist $Hist -Now $now -Unreadable $Unreadable
+    # 암호화된 값(ks1:)이 있으면 파일을 쓰지 않는다
+    foreach ($n in (Get-KsKeys $body['items'])) {
+        Assert-KsPlain $n $body['items'][$n]['pw']
+        if ($body['items'][$n]['hist'] -is [Collections.IList]) { foreach ($e in $body['items'][$n]['hist']) { Assert-KsPlain $n $e['pw'] } }
+    }
     $held = ConvertTo-KsNameSet $Unreadable
     foreach ($n in (Get-KsKeys $Book)) { if (-not $Local.Contains($n) -and -not $held.Contains($n)) { $Book.Remove($n) } }
     $file = Get-KsFolderFileName $St.Device['name']
     $target = Join-Path $St.Path $file
     $same = $false
-    if ($null -ne $own.Body -and $own.Header['device']['name'] -ceq $St.Device['name'] -and (ConvertTo-KsCanon $own.Body) -ceq (ConvertTo-KsCanon $body)) {
+    if (-not $reset -and $null -ne $own.Body -and $own.Header['device']['name'] -ceq $St.Device['name'] -and (ConvertTo-KsCanon $own.Body) -ceq (ConvertTo-KsCanon $body)) {
         try {
             $h = Read-KsFolderHeader (Read-KsText $target)
             $same = $h['device']['id'] -ceq $St.Device['id'] -and $h['seq'] -eq $own.Seq
         } catch { $same = $false }
     }
+    if ($reset -and [IO.File]::Exists($target) -and $In.Merged -cnotcontains $file) {
+        # 합치지 못한(손상 · 크기 초과) 이 PC 의 예전 파일은 덮어쓰기 전에 복사해 둔다
+        $keep = Join-Path (Get-KsFolderConfDir) "reset-prev-$([DateTime]::Now.ToString('yyyyMMdd-HHmmss')).keyring"
+        [void][IO.Directory]::CreateDirectory((Get-KsFolderConfDir))
+        try { [IO.File]::Copy($target, $keep, $false) }
+        catch { throw (New-KsBwError "이 PC 의 예전 파일 $file 을 복사해 두지 못해 덮어쓰지 않았습니다 ($(Get-KsInnerMessage $_))" 1) }
+        "경고: 합치지 못한 이 PC 의 예전 파일 $file 을 덮어쓰기 전에 $keep 로 복사했습니다"
+    }
     if (-not $same) {
         $text = ConvertTo-KsFolderFile @{ Key = $St.Key; Lock = (Get-KsFolderLock $St); Device = $St.Device; Written = $now; Seq = ($own.Seq + 1); Body = $body }
         Write-KsReplaceText $target $text
         Write-KsReplaceText (Get-KsFolderSelfFile) $text
+    }
+    if ($reset) {
+        $c = Read-KsConfJson
+        if ($null -ne $c -and $c['folder'] -is [Collections.IDictionary]) { $c['folder'].Remove('resetAt'); Write-KsConfJson $c }
     }
     # 이 PC 가 쓴 파일은 자동 받기 대상이 아니다
     $fi = New-Object IO.FileInfo $target
@@ -1338,14 +1403,14 @@ function Test-KsFolderFresh {
         if (-not $mine) { $changed = $true; break }
     }
     # 폴더 키가 없으면 받아도 병합할 수 없다
-    return $changed -and $null -ne (Get-KsFolderState)
+    return $changed -and (Test-KsFolderKey)
 }
 
 # folder-status 출력 줄을 낸다
 function Get-KsFolderStatus {
     $f = Get-KsFolderConf
-    $st = $null
-    if ($f.Path) { $st = Get-KsFolderState }
+    $st = $false
+    if ($f.Path) { $st = Test-KsFolderKey }
     $conn = '안 됨'
     if ($st) { $conn = '됨' } elseif ($f.Path) { $conn = '안 됨 (폴더 키 없음)' }
     $show = { param($v) if ($v) { $v } else { '-' } }
@@ -1383,7 +1448,9 @@ function ConvertTo-KsBwFailLines($ErrorRecord) {
 #   한 단계의 예외는 "실패:" 줄로 바꾸고 다음 단계를 계속한다. 기록부는 finally 에서 쓴다(중간에 실패한 Bitwarden 동기화가 붙인 ro 표시를 잃지 않게).
 #   자격 증명 관리자는 처음에 한 번만 읽고 세 단계가 같은 맵을 고쳐 쓴다. 동기화가 쓴 항목의 수정 시각은 쓴 직후 확인하려고 다시 읽을 때 함께 얻는다.
 #   자격 증명 관리자 목록을 읽지 못하면 세 단계를 모두 하지 않는다(빈 목록을 모두 지운 것으로 보지 않게). 목록에는 있지만 값을 읽지 못한 항목은 세 단계 모두 건드리지 않고 실패 줄을 낸다
+#   잠겨 있으면(임시 잠금 포함) 아무것도 읽기 전에 승인을 받는다. 받지 못하면 종료 코드 6 의 예외
 function Invoke-KsSync {
+    Assert-KsReady
     $book = Read-KsLedger
     $before = ConvertTo-KsJsonText $book
     $lines = New-Object Collections.Generic.List[string]
@@ -1453,7 +1520,7 @@ function Invoke-KsSync {
             try {
                 $hist = $null
                 if ($null -ne $fin) { $hist = $fin.Hist }
-                foreach ($l in @(Invoke-KsFolderOut $book $local $st $hist $unreadable)) { $lines.Add($l) }
+                foreach ($l in @(Invoke-KsFolderOut $book $local $st $hist $unreadable $fin)) { $lines.Add($l) }
             } catch {
                 $lines.Add("실패: 폴더에 쓰지 못했습니다 ($(Get-KsInnerMessage $_))")
                 if (-not $code) { $code = 1 }

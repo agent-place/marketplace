@@ -13,6 +13,9 @@ Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
 [System.Windows.Forms.Application]::EnableVisualStyles()
 
+# 잠겨 있으면 입력을 받기 전에 승인을 받는다(다 입력한 뒤 저장하지 못하는 일이 없게)
+try { Assert-KsReady } catch { Get-KsInnerMessage $_; exit (Get-KsErrorCode $_) }
+
 # 기존 항목이 있으면 비어 있는 제안값을 그 속성으로 채움
 $existing = $null
 if ($Title.StartsWith('env/')) { $Title = 'keyring/' + $Title.Substring(4) }
