@@ -45,7 +45,7 @@
 //   bitwarden setup | folders | disconnect | unlock | sync | status
 //                                               setup: 셋업 화면을 Bitwarden 탭으로 연다
 //                                               disconnect: Bitwarden 연결 해지(내부 항목 · 로컬 사본 · 기준 상태 · 설정을 지움, 바탕 저장소 항목과 금고는 그대로)
-//                                               folders: 동기화할 폴더 선택 창(keyring 폴더는 늘 포함, 다른 폴더는 읽기 전용). unlock: 표준 입력의 마스터 암호로 잠금 해제
+//                                               folders: 동기화할 폴더 선택 창(keyring 폴더는 기본값, 다른 폴더는 읽기 전용). unlock: 표준 입력의 마스터 암호로 잠금 해제
 //   folder connect | disconnect [--remove-file] | status
 //                                               connect: 표준 입력 JSON {path, name, pass, confirm} 으로 동기화 폴더를 연결하고 첫 동기화를 한다
 //                                               (폴더에 .keyring 파일이 없으면 confirm 이 pass 와 같아야 함). disconnect: 폴더 키 · 병합 기준 · 폴더 경로를 지움

@@ -7,7 +7,7 @@
 // 사용:
 //   osascript -l JavaScript bw.js setup           셋업 창(키링 동기화). Bitwarden 탭: 서버 주소 · API 키 · 마스터 암호로 잠금을 풀고 동기화할 폴더를 고른다.
 //                                                 폴더 탭: 폴더 · 기기 이름 · 동기화 암호로 동기화 폴더를 연결하고 첫 동기화를 한다. [저장]은 지금 탭만 처리한다
-//   osascript -l JavaScript bw.js folders         동기화할 폴더 선택 창. keyring 폴더는 늘 포함, 다른 폴더는 읽기 전용(config.json 의 extraFolders)
+//   osascript -l JavaScript bw.js folders         동기화할 폴더 선택 창. keyring 폴더는 기본값, 다른 폴더는 읽기 전용(config.json 의 extraFolders)
 //   osascript -l JavaScript bw.js disconnect      Bitwarden 연결 해지: 내부 항목 · 금고 사본 · 기준 · 설정을 지운다(키체인 항목 · Bitwarden 금고는 그대로)
 //   osascript -l JavaScript bw.js unlock          표준 입력의 마스터 암호로 사용자 키를 풀어 키체인에 둔다(셋업을 마친 뒤 · 시험용)
 //   osascript -l JavaScript bw.js sync            키체인과 Bitwarden · 동기화 폴더를 맞춘다(sync.sh 가 부른다). 오프라인이면 종료 코드 2
@@ -578,7 +578,18 @@ function kcReadRaw(name) {
   if (!pw) {
     throw new KsError(`키체인 값을 읽지 못했습니다: ${PREFIX}${name}`, 1);
   }
-  return { user: acct ? acct[1] : '', pw: pw[1], acct: kcAttr(r.out, 'acct'), site: kcAttr(r.out, 'gena') };
+  // 긴 값(봉인한 접근 토큰 등)은 kcWrite 가 KC_CHUNK 바이트씩 <이름>~2 · ~3 … 에 나눠 둔다. 조각이 KC_CHUNK 보다 짧으면 끝
+  let value = pw[1];
+  for (let i = 2, last = value; last.length === KC_CHUNK; i++) {
+    const p = exec(sec(['find-generic-password', '-s', `${PREFIX}${name}~${i}`, '-g']));
+    const m = p.code === 0 ? /^password: "(.*)"$/m.exec(p.err) : null;
+    if (!m) {
+      break;
+    }
+    last = m[1];
+    value += last;
+  }
+  return { user: acct ? acct[1] : '', pw: value, acct: kcAttr(r.out, 'acct'), site: kcAttr(r.out, 'gena') };
 }
 
 /**
@@ -625,11 +636,25 @@ function kcWrite(name, user, value, storedValue) {
   const seal = storedValue !== undefined ? isSealed(storedValue) : name !== LOCK_ITEM && lockOn();
   const stored = storedValue !== undefined ? storedValue : seal ? sealOne(name, user, '', value) : value;
   // 봉인 값은 사이트(빈 값)에 묶이므로 -G 로 사이트를 비운다
-  const line = `add-generic-password -U -a ${secQ(user)} -s ${secQ(PREFIX + name)} -l ${secQ(PREFIX + name)}${seal ? ' -G ""' : ''} -X "${hex(utf8(stored))}"${KEYCHAIN ? ' ' + secQ(KEYCHAIN) : ''}\n`;
-  if (seal && len(utf8(line)) > KC_LINE_MAX) {
-    throw new KsError(`키체인에 저장하지 못했습니다: ${PREFIX}${name} (값이 너무 김)`, 1);
+  const svc = PREFIX + name;
+  const kc = KEYCHAIN ? ' ' + secQ(KEYCHAIN) : '';
+  const h = hex(utf8(stored));
+  const add = (s, extra, part) => `add-generic-password -U -a ${secQ(user)} -s ${secQ(s)} -l ${secQ(s)}${extra} -X "${part}"${kc}`;
+  let lines = [add(svc, seal ? ' -G ""' : '', h)];
+  // security -i 한 줄 한도를 넘으면(봉인한 접근 토큰 등) KC_CHUNK 바이트씩 <이름>~2 · ~3 … 에 나눈다(kcReadRaw 가 이어 읽음). KS_ 값은 ASCII 라 바이트 = 글자
+  if (len(utf8(lines[0])) > KC_LINE_MAX && /^[\x20-\x7e]*$/.test(stored)) {
+    const size = KC_CHUNK * 2;
+    lines = [add(svc, seal ? ' -G ""' : '', h.slice(0, size))];
+    for (let off = size, i = 2; off < h.length; off += size, i++) {
+      lines.push(add(`${svc}~${i}`, '', h.slice(off, off + size)));
+    }
   }
-  exec(['/usr/bin/security', '-i'], line);
+  if (lines.some((l) => len(utf8(l)) > KC_LINE_MAX)) {
+    throw new KsError(`키체인에 저장하지 못했습니다: ${svc} (값이 너무 김)`, 1);
+  }
+  // 예전 조각이 남아 있으면 이어 읽히므로 먼저 지운다
+  kcDeleteParts(svc);
+  lines.forEach((l) => exec(['/usr/bin/security', '-i'], l + '\n'));
   const back = kcReadRaw(name);
   if (!back || back.pw !== stored) {
     throw new KsError(`키체인에 저장하지 못했습니다: ${PREFIX}${name}`, 1);
@@ -2032,7 +2057,18 @@ function sealTargets(list) {
       } else if (!isSealed(v)) {
         failed.push(t.name);
       } else if (t.ks) {
-        kcWrite(t.name, t.user, t.pw, v);
+        try {
+          kcWrite(t.name, t.user, t.pw, v);
+        } catch (e) {
+          if (t.name !== TOKEN_ITEM) {
+            failed.push(t.name);
+          } else {
+            // 접근 토큰은 봉인하면 security -i 한 줄 한도를 넘을 수 있다. 다시 받을 수 있는 캐시이므로 평문으로 두지 않고 지운다
+            exec(sec(['delete-generic-password', '-s', PREFIX + TOKEN_ITEM]));
+            kcDeleteParts(PREFIX + TOKEN_ITEM);
+            t.dropped = true;
+          }
+        }
       } else if (!writeLocal(t.name, { user: t.user, site: t.site, memo: t.memo, pw: t.pw }, t.row, v)) {
         failed.push(t.name);
       }
@@ -2109,7 +2145,7 @@ function sealPlainItems(force) {
   const todo = t.list.filter((x) => (force ? !isEx(x) || isSealed(x.pw) : !isSealed(x.pw) && !isEx(x)))
     .sort((a, b) => Number(isSealed(b.pw)) - Number(isSealed(a.pw)));
   const failed = todo.length ? sealTargets(todo) : [];
-  const sealed = todo.filter((x) => !x.exempt);
+  const sealed = todo.filter((x) => !x.exempt && !x.dropped);
   // 잠금 제외인데 봉인돼 있는 항목은 열어 평문으로 쓴다
   const free = force ? [] : t.list.filter((x) => isEx(x) && isSealed(x.pw));
   const freeFailed = [];
@@ -2561,6 +2597,7 @@ function resetLocked() {
     if (!kcDeleteAll(PREFIX + n)) {
       failed.push(n);
     }
+    kcDeleteParts(PREFIX + n);
   });
   if (failed.length) {
     // KS_LOCK 을 남겨 다시 실행할 수 있게 한다
@@ -4393,11 +4430,13 @@ function saveBitwarden(app, state) {
     }
     kcWrite(API_ITEM, v.id, secret);
     exec(sec(['delete-generic-password', '-s', PREFIX + TOKEN_ITEM]));
+    kcDeleteParts(PREFIX + TOKEN_ITEM);
     return 'Bitwarden client_secret 을 바꿨습니다.';
   }
   kcWrite(API_ITEM, v.id, secret);
   // API 키가 바뀌었을 수 있으므로 저장해 둔 접근 토큰은 버린다
   exec(sec(['delete-generic-password', '-s', PREFIX + TOKEN_ITEM]));
+  kcDeleteParts(PREFIX + TOKEN_ITEM);
   const re = reconnectHint().bitwarden;
   updateConfig((c) => {
     const back = {};
@@ -4519,15 +4558,26 @@ function askSync(app, state, error) {
       },
     };
   };
-  // Bitwarden 칸 묶음: 링크 줄 아래 네 칸
-  const bwView = $.NSView.alloc.initWithFrame($.NSMakeRect(0, 0, width, baseHeight));
+  // Bitwarden 칸 묶음: 링크 줄 아래 네 칸, 맨 아래 동기화 폴더 줄(연결된 경우만 보임)
+  const bwView = $.NSView.alloc.initWithFrame($.NSMakeRect(0, 0, width, baseHeight + row));
   const bwFields = [
     { key: 'server', label: tr('서버 주소') },
     { key: 'id', label: 'client_id' },
     { key: 'secret', label: 'client_secret', secure: true, hint: state.bitwarden.hasSecret ? tr('비워 두면 저장된 값 사용') : '' },
     { key: 'pw', label: tr('마스터 암호'), secure: true, hint: tr('저장하지 않음') },
   ];
-  bwFields.forEach((fd, i) => addField(bwView, fd, row * (bwFields.length - 1 - i), i));
+  bwFields.forEach((fd, i) => addField(bwView, fd, row * (bwFields.length - i), i));
+  // 동기화 폴더: [선택...] 으로 동기화할 Bitwarden 폴더 선택 창을 연다(고르면 바로 저장)
+  const bwFoldersName = $.NSTextField.labelWithString(tr('동기화 폴더'));
+  bwFoldersName.frame = $.NSMakeRect(0, 3, labelWidth - 8, 18);
+  bwView.addSubview(bwFoldersName);
+  labels.bwFolders = bwFoldersName;
+  const bwFoldersButton = $.NSButton.buttonWithTitleTargetAction(tr('선택...'), KS_SETUP_CONTROLLER, 'bwFoldersPick:');
+  bwFoldersButton.sizeToFit;
+  bwFoldersButton.frame = $.NSMakeRect(labelWidth - 6, -2, Math.max(Number(bwFoldersButton.frame.size.width), 84), 28);
+  bwView.addSubview(bwFoldersButton);
+  bwFoldersName.hidden = !state.bitwarden.connected;
+  bwFoldersButton.hidden = !state.bitwarden.connected;
   KS_SETUP_SERVER_INPUT = inputs.server.focus;
   const link = $.NSButton.buttonWithTitleTargetAction(tr('Bitwarden 웹 금고에서 API 키 보기 (설정 > 보안 > 키)'), KS_SETUP_CONTROLLER, 'openApiKeyPage:');
   link.bordered = false;
@@ -4535,7 +4585,7 @@ function askSync(app, state, error) {
   // 링크 글(영문은 더 김)이 잘리지 않게 글 폭만큼 넓히고, 창 폭을 넘으면 왼쪽으로 당긴다
   link.sizeToFit;
   const linkWidth = Math.min(width, Math.max(inputWidth, Math.ceil(Number(link.frame.size.width))));
-  link.frame = $.NSMakeRect(Math.min(labelWidth - 4, width - linkWidth), row * bwFields.length + 2, linkWidth, 20);
+  link.frame = $.NSMakeRect(Math.min(labelWidth - 4, width - linkWidth), row * (bwFields.length + 1) + 2, linkWidth, 20);
   bwView.addSubview(link);
   // 폴더 칸 묶음: Bitwarden 칸과 같은 줄 위치. 암호 확인 칸은 따로 묶어 숨긴다
   const fdView = $.NSView.alloc.initWithFrame($.NSMakeRect(0, 0, width, baseHeight));
@@ -4570,7 +4620,7 @@ function askSync(app, state, error) {
   const phoneNote = wrapNote(phoneTabText(state.lock.phone), $.NSColor.labelColor);
   lockNotes.push(phoneNote);
   const lockHeight = row + warnHeight + 6 + row * 3 + 4 + lockNotes.reduce((h, n) => h + noteHeight(n) + 2, 0);
-  const formHeight = Math.max(baseHeight, lockHeight);
+  const formHeight = Math.max(baseHeight + row, lockHeight);
   const lockView = $.NSView.alloc.initWithFrame($.NSMakeRect(0, 0, width, formHeight));
   let lockTop = formHeight;
   // 맨 위 줄: 잠금 사용 토글. 켜면 시간 칸을 쓰고(비어 있으면 권장값을 채움), 끄고 [저장]하면 잠금 끄기(확인 창). 처음 상태는 지금 잠금을 쓰는지
@@ -4708,7 +4758,7 @@ function askSync(app, state, error) {
     order,
     errorTab: state.tab,
     errorField: error.field && labels[error.field] ? error.field : '',
-    buttons: [['API 키 링크', link], ['선택...', pick], ['잠금 제외 선택...', exemptButton], ['해지', off.button], ['키링 초기화', lockResetBtn.button], ['닫기', cancel.button], ['저장', ok.button]],
+    buttons: [['API 키 링크', link], ['동기화 폴더 선택...', bwFoldersButton], ['선택...', pick], ['잠금 제외 선택...', exemptButton], ['해지', off.button], ['키링 초기화', lockResetBtn.button], ['닫기', cancel.button], ['저장', ok.button]],
     tab: state.tab,
     confirmShown: false,
   };
@@ -5027,6 +5077,13 @@ function setupController() {
           $.NSApplication.sharedApplication.stopModalWithCode(KS_PHONE_CLOSE);
         },
       },
+      // Bitwarden 탭의 동기화 폴더 [선택...]: 폴더 선택 창(고르면 바로 저장), 결과는 상태 줄에
+      'bwFoldersPick:': {
+        types: ['void', ['id']],
+        implementation: () => {
+          KS_SYNC_UI.status.stringValue = tr(setupFoldersPick($.NSApplication.sharedApplication));
+        },
+      },
       // 잠금 제외 선택 창: 열기 · 찾기 칸 입력 · 체크
       'lockExemptPick:': {
         types: ['void', ['id']],
@@ -5189,7 +5246,7 @@ function exemptCount() {
 }
 
 /**
- * 동기화할 폴더를 고르는 창. keyring 폴더는 늘 포함(바꿀 수 없음). 나머지 폴더는 체크 상자로 고른다
+ * 동기화할 폴더를 고르는 창. keyring 폴더는 기본값(바꿀 수 없음). 나머지 폴더는 체크 상자로 고른다
  * @param {string[]} names keyring 을 뺀 금고의 폴더 이름
  * @param {string[]} selected 지금 고른 폴더
  * @return {?string[]} 고른 폴더, 취소하면 null
@@ -5197,7 +5254,7 @@ function exemptCount() {
 function askFolders(app, primary, names, selected) {
   const alert = $.NSAlert.alloc.init;
   alert.messageText = tr('동기화할 Bitwarden 폴더');
-  alert.informativeText = tr('{0} 폴더는 늘 포함하고, 키링으로 저장 · 변경 · 삭제합니다.\n다른 폴더의 항목은 읽기와 with-keyring 에만 쓰고 바꾸지 않습니다. 이름은 대문자와 _ 로 바꿔 쓰고(예: github.com -> GITHUB_COM), 겹치면 keyring 폴더 · 위쪽 폴더가 우선이며 나머지는 _2, _3 을 붙입니다.', primary);
+  alert.informativeText = tr('{0} 폴더는 기본값이며, 키링으로 저장 · 변경 · 삭제합니다.\n다른 폴더의 항목은 읽기와 with-keyring 에만 쓰고 바꾸지 않습니다. 이름은 대문자와 _ 로 바꿔 쓰고(예: github.com -> GITHUB_COM), 겹치면 keyring 폴더 · 위쪽 폴더가 우선이며 나머지는 _2, _3 을 붙입니다.', primary);
   alert.addButtonWithTitle(tr('저장'));
   alert.addButtonWithTitle(tr('취소'));
   const row = 24;
@@ -5205,7 +5262,7 @@ function askFolders(app, primary, names, selected) {
   const all = [primary].concat(names);
   const inner = $.NSView.alloc.initWithFrame($.NSMakeRect(0, 0, width, row * all.length));
   const boxes = all.map((n, i) => {
-    const b = $.NSButton.checkboxWithTitleTargetAction(n === primary ? tr('{0} (늘 포함)', n) : n, $(), null);
+    const b = $.NSButton.checkboxWithTitleTargetAction(n === primary ? tr('{0} (기본값)', n) : n, $(), null);
     b.frame = $.NSMakeRect(0, row * (all.length - 1 - i), width, row - 2);
     b.state = n === primary || selected.includes(n) ? $.NSControlStateValueOn : $.NSControlStateValueOff;
     if (n === primary) {
@@ -5227,6 +5284,15 @@ function askFolders(app, primary, names, selected) {
     return null;
   }
   return names.filter((n, i) => Number(boxes[i + 1].state) === Number($.NSControlStateValueOn));
+}
+
+/** 셋업 창 Bitwarden 탭의 동기화 폴더 [선택...]: 폴더 선택 창을 띄우고 결과 한 줄(실패하면 사유)을 돌려준다 */
+function setupFoldersPick(app) {
+  try {
+    return chooseFolders(app).split('\n')[0];
+  } catch (e) {
+    return `폴더 선택을 건너뛰었습니다 (${e.message})`;
+  }
 }
 
 /**
@@ -5287,6 +5353,7 @@ function disconnect() {
     while (exec(sec(['delete-generic-password', '-s', PREFIX + n])).code === 0) {
       any = true;
     }
+    kcDeleteParts(PREFIX + n);
     return any;
   });
   const fm = $.NSFileManager.defaultManager;

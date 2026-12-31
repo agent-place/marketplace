@@ -64,8 +64,8 @@
     "기기 1대": "1 device",
     "기기 {0}대": "{0} devices",
     "동기화할 Bitwarden 폴더": "Bitwarden folders to sync",
-    "{0} 폴더는 늘 포함하고, 키링으로 저장 · 변경 · 삭제합니다.\n다른 폴더의 항목은 읽기와 with-keyring 에만 쓰고 바꾸지 않습니다. 이름은 대문자와 _ 로 바꿔 쓰고(예: github.com -> GITHUB_COM), 겹치면 keyring 폴더 · 위쪽 폴더가 우선이며 나머지는 _2, _3 을 붙입니다.": "The {0} folder is always included; the keyring saves, edits and deletes items there.\nItems in other folders are only read and used with with-keyring, never changed. Their names are converted to uppercase and _ (e.g. github.com -> GITHUB_COM). On a name clash the keyring folder and folders higher in the list win, and the others get _2, _3.",
-    "{0} (늘 포함)": "{0} (always included)",
+    "{0} 폴더는 기본값이며, 키링으로 저장 · 변경 · 삭제합니다.\n다른 폴더의 항목은 읽기와 with-keyring 에만 쓰고 바꾸지 않습니다. 이름은 대문자와 _ 로 바꿔 쓰고(예: github.com -> GITHUB_COM), 겹치면 keyring 폴더 · 위쪽 폴더가 우선이며 나머지는 _2, _3 을 붙입니다.": "The {0} folder is the default; the keyring saves, edits and deletes items there.\nItems in other folders are only read and used with with-keyring, never changed. Their names are converted to uppercase and _ (e.g. github.com -> GITHUB_COM). On a name clash the keyring folder and folders higher in the list win, and the others get _2, _3.",
+    "{0} (기본값)": "{0} (default)",
     "Bitwarden 연결을 해지할까요?": "Disconnect Bitwarden?",
     "이 기기의 API 키 · 사용자 키 · 로컬 사본을 지웁니다. Bitwarden 금고의 항목은 그대로 남습니다.\n해지하면 다시 셋업할 때까지 키링으로 항목을 읽을 수 없습니다.": "This deletes the API key, user key and local copy on this device. Items in your Bitwarden vault stay as they are.\nAfter disconnecting, the keyring cannot read Bitwarden items until you set it up again.",
     "폴더 동기화를 해지할까요?": "Disconnect folder sync?",
@@ -118,7 +118,8 @@
     "(없음)": "(missing)",
     "{0}개 선택 · 전체 {1}개": "{0} selected · {1} total",
     "항목이 없습니다": "No items",
-    "체크한 항목은 키링이 잠겨 있어도 Touch ID 없이 쓰이고(SSH · 배치 포함), 값은 암호화하지 않고 저장합니다. 사람이 없는 배치 작업에 쓰는 항목만 고르십시오. [저장]을 눌러야 적용됩니다.": "Checked items are used without Touch ID even while the keyring is locked (SSH and batch jobs included), and their values are stored unencrypted. Choose only items used by unattended batch jobs. Changes apply when you click [Save]."
+    "체크한 항목은 키링이 잠겨 있어도 Touch ID 없이 쓰이고(SSH · 배치 포함), 값은 암호화하지 않고 저장합니다. 사람이 없는 배치 작업에 쓰는 항목만 고르십시오. [저장]을 눌러야 적용됩니다.": "Checked items are used without Touch ID even while the keyring is locked (SSH and batch jobs included), and their values are stored unencrypted. Choose only items used by unattended batch jobs. Changes apply when you click [Save].",
+    "동기화 폴더": "Sync folders"
   },
   "patterns": [
     [
@@ -364,6 +365,26 @@
     [
       "^실패: 잠금 제외 항목을 평문으로 쓰지 못함: (.*)$",
       "Failed: could not write lock-exempt items as plaintext: $1"
+    ],
+    [
+      "^동기화할 폴더: (.*) \\(항목 (\\d+)개\\) - 오프라인이라 저장된 사본 기준입니다\\. 다음 받기 때 반영됩니다\\.$",
+      "Folders to sync: $1 ($2 items) - offline, so this is based on the saved copy. It is applied on the next pull."
+    ],
+    [
+      "^동기화할 폴더: (.*) \\(항목 (\\d+)개\\)$",
+      "Folders to sync: $1 ($2 items)"
+    ],
+    [
+      "^(.*) 폴더 밖의 폴더가 없습니다\\.$",
+      "There are no folders other than $1."
+    ],
+    [
+      "^폴더 선택을 취소했습니다\\.$",
+      "Folder selection cancelled."
+    ],
+    [
+      "^폴더 선택을 건너뛰었습니다 \\((.*)\\)$",
+      "Skipped folder selection ($1)"
     ]
   ]
 }

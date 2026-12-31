@@ -54,7 +54,8 @@
     "이 기기의 API 키 · 사용자 키 · 로컬 사본을 지웁니다. Bitwarden 금고의 항목은 그대로 남습니다.": "This deletes the API key, user key and local copy on this device. Items in your Bitwarden vault stay as they are.",
     "해지하면 다시 셋업할 때까지 키링으로 항목을 읽을 수 없습니다.": "After disconnecting, the keyring cannot read Bitwarden items until you set it up again.",
     "agent-keyring - 동기화할 Bitwarden 폴더": "agent-keyring - Bitwarden folders to sync",
-    "{0} 폴더는 늘 포함하고 키링으로 저장 · 변경 · 삭제합니다. 다른 폴더는 읽기와 with 에만 쓰고, 이름은 대문자와 _ 로 바꾸며(github.com -> GITHUB_COM) 겹치면 keyring 폴더 · 위쪽 폴더가 우선이고 나머지는 _2, _3 을 붙입니다.": "The {0} folder is always included; the keyring saves, edits and deletes items there. Other folders are only read and used with with; their names are converted to uppercase and _ (github.com -> GITHUB_COM). On a name clash the keyring folder and folders higher in the list win, and the others get _2, _3."
+    "{0} 폴더는 기본값이며 키링으로 저장 · 변경 · 삭제합니다. 다른 폴더는 읽기와 with 에만 쓰고, 이름은 대문자와 _ 로 바꾸며(github.com -> GITHUB_COM) 겹치면 keyring 폴더 · 위쪽 폴더가 우선이고 나머지는 _2, _3 을 붙입니다.": "The {0} folder is the default; the keyring saves, edits and deletes items there. Other folders are only read and used with with; their names are converted to uppercase and _ (github.com -> GITHUB_COM). On a name clash the keyring folder and folders higher in the list win, and the others get _2, _3.",
+    "동기화 폴더": "Sync folders"
   },
   "patterns": [
     [
@@ -272,6 +273,26 @@
     [
       "^키링 파일 형식이 아닙니다 \\((.*)\\)$",
       "Not a keyring file ($1)"
+    ],
+    [
+      "^동기화할 폴더: (.*) \\(항목 (\\d+)개\\) - 오프라인이라 저장된 사본 기준입니다\\. 다음 받기 때 반영됩니다\\.$",
+      "Folders to sync: $1 ($2 items) - offline, so this is based on the saved copy. It is applied on the next pull."
+    ],
+    [
+      "^동기화할 폴더: (.*) \\(항목 (\\d+)개\\)$",
+      "Folders to sync: $1 ($2 items)"
+    ],
+    [
+      "^(.*) 폴더 밖의 폴더가 없습니다\\.$",
+      "There are no folders other than $1."
+    ],
+    [
+      "^폴더 선택을 취소했습니다\\.$",
+      "Folder selection cancelled."
+    ],
+    [
+      "^폴더 선택을 건너뛰었습니다 \\((.*)\\)$",
+      "Skipped folder selection ($1)"
     ]
   ]
 }

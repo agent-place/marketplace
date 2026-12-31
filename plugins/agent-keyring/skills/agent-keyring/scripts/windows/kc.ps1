@@ -29,7 +29,7 @@
 #   powershell -File kc.ps1 unlock           표준 입력의 마스터 암호로 잠금 해제(셋업을 마친 뒤 · 시험용)
 #   powershell -File kc.ps1 status           서버 · 계정 · 잠금 해제 여부 · 동기화한 항목 수 · 마지막으로 받은 시각
 #   powershell -File kc.ps1 disconnect       Bitwarden 연결 해지(내부 항목 · 로컬 사본 · 기준 상태 · 설정을 지움, 자격 증명 관리자 항목과 금고는 그대로)
-#   powershell -File kc.ps1 folders [폴더,폴더] 동기화할 폴더 선택 창(keyring 폴더는 늘 포함, 다른 폴더는 읽기 전용). 이름을 주면 창 없이 그 폴더로
+#   powershell -File kc.ps1 folders [폴더,폴더] 동기화할 폴더 선택 창(keyring 폴더는 기본값, 다른 폴더는 읽기 전용). 이름을 주면 창 없이 그 폴더로
 #   powershell -File kc.ps1 folder-connect   표준 입력 JSON {"path", "name", "pass", "confirm"} 으로 동기화 폴더 연결(folder.ps1) 뒤 첫 동기화. 입력이 틀리면 1, JSON 이 아니면 2
 #   powershell -File kc.ps1 folder-disconnect [--remove-file]  폴더 동기화 해지(폴더 키 · 병합 기준 · 설정의 폴더 경로를 지움. --remove-file 이면 폴더의 이 PC 파일도)
 #   powershell -File kc.ps1 folder-status [--fresh]  폴더 · 기기 · 연결 상태와 기기 파일 목록. --fresh 는 출력 없이 새 기기 파일이 있으면 0, 없으면 1

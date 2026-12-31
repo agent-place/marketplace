@@ -1129,7 +1129,7 @@ function Set-KsBwFolders($Choices, [string[]]$Picked) {
     return "동기화할 폴더: $((@($conf.Folder) + @($Picked)) -join ', ') (항목 ${n}개)$note"
 }
 
-# 폴더 선택 창(Windows Forms CheckedListBox). keyring 폴더는 늘 포함. 결과 한 줄(한글 그대로, 창 글만 창 언어)
+# 폴더 선택 창(Windows Forms CheckedListBox). keyring 폴더는 기본값. 결과 한 줄(한글 그대로, 창 글만 창 언어)
 function Show-KsBwFolders {
     $ch = Get-KsBwFolderChoices
     if (-not $ch.Names.Count) { return "$($ch.Primary) 폴더 밖의 폴더가 없습니다." }
@@ -1144,7 +1144,7 @@ function Show-KsBwFolders {
     $form.MinimizeBox = $false
     $form.TopMost = $true
     $label = New-Object System.Windows.Forms.Label
-    $label.Text = Get-KsText '{0} 폴더는 늘 포함하고 키링으로 저장 · 변경 · 삭제합니다. 다른 폴더는 읽기와 with 에만 쓰고, 이름은 대문자와 _ 로 바꾸며(github.com -> GITHUB_COM) 겹치면 keyring 폴더 · 위쪽 폴더가 우선이고 나머지는 _2, _3 을 붙입니다.' $ch.Primary
+    $label.Text = Get-KsText '{0} 폴더는 기본값이며 키링으로 저장 · 변경 · 삭제합니다. 다른 폴더는 읽기와 with 에만 쓰고, 이름은 대문자와 _ 로 바꾸며(github.com -> GITHUB_COM) 겹치면 keyring 폴더 · 위쪽 폴더가 우선이고 나머지는 _2, _3 을 붙입니다.' $ch.Primary
     # 안내 글 높이는 언어마다 달라 재서 정한다(최소 64)
     $size = [System.Windows.Forms.TextRenderer]::MeasureText($label.Text, $label.Font, (New-Object System.Drawing.Size(436, 1000)), [System.Windows.Forms.TextFormatFlags]::WordBreak)
     $lh = [Math]::Max($size.Height + 4, 64)
@@ -1478,7 +1478,7 @@ function Show-KsSyncSetupForm($State, $Err) {
     Add-Type -AssemblyName System.Windows.Forms
     Add-Type -AssemblyName System.Drawing
     [System.Windows.Forms.Application]::EnableVisualStyles()
-    $ui = @{ State = $State; Err = $Err; Labels = @{}; Inputs = @{}; Rows = @{}; ConfirmShown = [bool]$State.Folder.Confirm; Tab = $State.Tab }
+    $ui = @{ State = $State; Err = $Err; Labels = @{}; Inputs = @{}; Rows = @{}; Statuses = @{}; ConfirmShown = [bool]$State.Folder.Confirm; Tab = $State.Tab }
     $form = New-Object System.Windows.Forms.Form
     $form.Text = Get-KsText '키링 동기화'
     # 칸 이름 너비: 가장 긴 이름에 맞춘다(최소 100. 영문 "Confirm password" 등이 잘리지 않게, 글꼴은 칸 이름과 같은 창 기본 글꼴).
@@ -1531,6 +1531,25 @@ function Show-KsSyncSetupForm($State, $Err) {
                 Add-KsSetupRow $ui $page $k $y $w
                 $y += 30
             }
+            # 연결된 경우만: 동기화 폴더 [선택...] 으로 동기화할 Bitwarden 폴더 선택 창을 연다(고르면 바로 저장). 결과는 이 탭의 상태 줄에
+            if ($State.Bitwarden.Connected) {
+                $fl = New-Object System.Windows.Forms.Label
+                $fl.Text = Get-KsText '동기화 폴더'
+                $fl.SetBounds(8, $y + 3, $lw, 20)
+                $page.Controls.Add($fl)
+                $fb = New-Object System.Windows.Forms.Button
+                $fb.Text = Get-KsText '선택...'
+                $fb.SetBounds((12 + $lw), ($y - 1), 80, 24)
+                $fb.Tag = $ui
+                $fb.Add_Click({
+                    param($s, $e)
+                    $u = $s.Tag
+                    try { $msg = [string](@(Show-KsBwFolders) | Select-Object -First 1) } catch { $msg = "폴더 선택을 건너뛰었습니다 ($($_.Exception.Message))" }
+                    $u.Statuses['bitwarden'].Text = Get-KsText $msg
+                })
+                $page.Controls.Add($fb)
+                $y += 30
+            }
         } else {
             Add-KsSetupRow $ui $page 'path' $y 262
             $pick = New-Object System.Windows.Forms.Button
@@ -1569,6 +1588,7 @@ function Show-KsSyncSetupForm($State, $Err) {
         $status.ForeColor = [System.Drawing.SystemColors]::GrayText
         $status.SetBounds(8, $y + 6, (452 + $wide), 20)
         $page.Controls.Add($status)
+        $ui.Statuses[$tab] = $status
         $heights[$tab] = $y + 34
     }
     $pageHeight = [Math]::Max($heights['bitwarden'], $heights['folder'])

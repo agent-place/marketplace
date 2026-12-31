@@ -46,13 +46,13 @@ node $D/linux/keyring.js setup                   # Linux (terminal-screen input 
 - The commands `bw.js folder-connect`, `keyring.js folder connect` and `kc.ps1 folder-connect` take the sync password as JSON on standard input. They are for the setup window and tests. The AI never takes the sync password in the conversation to pass it on; it opens the setup window
 
 ## Folder selection
-Opens after setup, and also on the request "동기화할 폴더 바꿔줘" (change folders to sync).
+Opens after setup, and also from `동기화 폴더` (Sync folders) [선택...] on the Bitwarden tab of the setup window (shown only when connected). For the request "동기화할 폴더 바꿔줘" (change folders to sync), open it with the command below.
 ```bash
 osascript -l JavaScript $D/bw.js folders         # macOS
 $PS $D/windows/kc.ps1 folders                    # Windows
 node $D/linux/keyring.js bitwarden folders       # Linux
 ```
-- The `keyring` folder is always synced (read and write). Other selected folders are read-only copies ("Other folders" in `references/sync.md`)
+- The `keyring` folder is the default and is always synced (read and write). Other selected folders are read-only copies ("Other folders" in `references/sync.md`)
 - The selected folders are written to `bitwarden.extraFolders` in the config file. A sync after the change applies it
 
 ## Stored values and locations

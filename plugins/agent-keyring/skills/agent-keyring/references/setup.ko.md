@@ -45,13 +45,13 @@ node $D/linux/keyring.js setup                   # 리눅스 (터미널 화면 �
 - 명령 `bw.js folder-connect` · `keyring.js folder connect` · `kc.ps1 folder-connect` 는 표준 입력 JSON 으로 동기화 암호를 받는다. 셋업 창 · 시험용이다. AI 는 동기화 암호를 대화로 받아 넘기지 않고 셋업 창을 띄운다
 
 ## 폴더 선택
-셋업에 이어 뜨고, "동기화할 폴더 바꿔줘" 요청에도 띄운다.
+셋업에 이어 뜨고, 셋업 창 Bitwarden 탭의 `동기화 폴더` [선택...](연결된 경우만 보임)으로도 연다. "동기화할 폴더 바꿔줘" 요청에는 아래 명령으로 띄운다.
 ```bash
 osascript -l JavaScript $D/bw.js folders         # macOS
 $PS $D/windows/kc.ps1 folders                    # Windows
 node $D/linux/keyring.js bitwarden folders       # 리눅스
 ```
-- `keyring` 폴더는 늘 동기화한다(읽기 · 쓰기). 고른 다른 폴더는 읽기 전용 사본이다(`references/sync.ko.md` 의 "다른 폴더")
+- `keyring` 폴더는 기본값이며 늘 동기화한다(읽기 · 쓰기). 고른 다른 폴더는 읽기 전용 사본이다(`references/sync.ko.md` 의 "다른 폴더")
 - 고른 폴더는 설정 파일의 `bitwarden.extraFolders` 에 적힌다. 바꾼 뒤 동기화하면 반영된다
 
 ## 저장하는 값과 위치

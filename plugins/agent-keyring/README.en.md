@@ -448,6 +448,8 @@ Ask the agent "Set up the keyring", "Connect Bitwarden" or "Connect folder sync"
 
 The setup window has a Bitwarden tab and a Folder tab. On a PC connected only to a sync folder, the Folder tab opens first; otherwise the Bitwarden tab opens first.
 
+Once Bitwarden is connected, the bottom of the Bitwarden tab shows `Sync folders` [Choose...]. Clicking [Choose...] opens the window for picking Bitwarden folders to sync, and the choice is saved right away (4.4).
+
 - [Save] saves and connects the current tab only
 - [Disconnect] appears only on a connected tab (4.8)
 - Password fields on a connected tab are empty. If you save with them empty, only the other fields are updated
@@ -545,7 +547,7 @@ For each sync target (Bitwarden, each device file in the folder), each PC keeps 
 
 ### 4.4 Other folders (read-only)
 
-Items in other Bitwarden folders chosen in the folder selection window ("Bitwarden folders to sync") (e.g. a team shared folder `Work`) are only downloaded from Bitwarden to the OS store.
+Items in other Bitwarden folders chosen in the folder selection window ("Bitwarden folders to sync", opened from `Sync folders` [Choose...] on the setup window's Bitwarden tab) (e.g. a team shared folder `Work`) are only downloaded from Bitwarden to the OS store.
 
 - The item name is made by converting the Bitwarden item name to uppercase and `_` (`github.com` -> `GITHUB_COM`). If it collides with an item in the `keyring` folder, `_2`, `_3` is appended
 - Values edited in the OS store are reverted to the Bitwarden value at the next sync. Make edits in the Bitwarden app
@@ -825,6 +827,7 @@ Detailed changes for each version and the actions needed when upgrading are reco
 
 | Version | Main changes |
 |---|---|
+| 3.9.1 | Fixed enabling the lock stopping with "value too long" because of the long Bitwarden access token (macOS, long internal items are stored in parts), `Sync folders` [Choose...] on the setup window's Bitwarden tab, folder selection window now says "default" |
 | 3.9.0 | "Use lock" toggle on the setup Lock tab (turning it on fills 15 minutes and 4 hours; turning it off and saving turns the lock off), macOS temporary lock (use block): "키링 잠가줘" (lock the keyring) blocks keyring commands when the lock is not in use and Touch ID releases it, lock-exempt items (for batch jobs, macOS and Linux): items usable without approval while locked, picked per device, conversation examples and remote unlock steps |
 | 3.8.0 | Change lock times with phone approval (macOS): `lock.sh settings --phone`, the approval page shows the new values, a fingerprint approval per change. The phone link output now says to pass the link first and run phone wait in the background |
 | 3.7.1 | Phone approval unlock guidance fix: the AI does not wait on `phone wait` in the response that passes the approval link (runs it in the background and ends the response). Fixes the link not reaching remote or phone users |

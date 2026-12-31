@@ -642,6 +642,8 @@ async function syncScreen(req, store, term) {
     id: new Field({ key: 'id', label: 'client_id', value: b.id, placeholder: 'user.xxxxxxxx-...' }),
     secret: new Field({ key: 'secret', label: 'client_secret', secret: true, placeholder: state.bitwarden.hasSecret ? tr('비워 두면 저장된 값 사용') : tr('붙여 넣기 가능 (화면에는 * 로)') }),
     pw: new Field({ key: 'pw', label: tr('마스터 암호'), secret: true, placeholder: tr('저장하지 않음') }),
+    // 연결된 경우만: 동기화할 Bitwarden 폴더 선택 화면(고르면 바로 저장)
+    folders: new Link({ key: 'bwFolders', label: tr('동기화 폴더'), text: tr('선택...'), show: () => state.bitwarden.connected, action: () => ({ done: { status: 'foldersPick' } }) }),
   };
   // 입력 칸 위 링크: 서버 주소 칸에 맞는 웹 금고의 API 키 화면(macOS 셋업 창의 링크와 같음). 브라우저를 열 수 없으면 주소만 보인다
   const apiKeyLink = new Link({
@@ -810,7 +812,7 @@ async function syncScreen(req, store, term) {
       title: `agent-keyring  ${tr('키링 동기화')}`,
       items: [tabs],
       groups: [
-        [apiKeyLink, bf.server, bf.id, bf.secret, bf.pw],
+        [apiKeyLink, bf.server, bf.id, bf.secret, bf.pw, bf.folders],
         [ff.path, ff.name, ff.pass, ff.confirm],
         [lf.use, lf.hint, lf.pin, lf.newPin, lf.confirm, lf.idleD, lf.idleH, lf.idleM, lf.maxD, lf.maxH, lf.maxM, lf.total, lf.exempt, lf.phoneHint, lf.lost, lf.termux],
       ],
@@ -839,6 +841,18 @@ async function syncScreen(req, store, term) {
     }, term);
     if (!r || r.status === 'cancel') {
       return { status: 'cancel' };
+    }
+    if (r.status === 'foldersPick') {
+      start = 'bwFolders';
+      let msg;
+      try {
+        const fr = await foldersScreen(null, store, term);
+        msg = fr.status === 'saved' ? fr.message : '폴더 선택을 취소했습니다.';
+      } catch (e) {
+        msg = `폴더 선택을 건너뛰었습니다 (${e.message})`;
+      }
+      info = [{ text: tr(msg), style: '' }];
+      continue;
     }
     if (r.status === 'exemptPick') {
       info = undefined;
@@ -923,7 +937,7 @@ async function syncScreen(req, store, term) {
 }
 
 /**
- * 동기화할 Bitwarden 폴더 선택 창. keyring 폴더는 늘 포함, 다른 폴더는 체크로 고른다(읽기 전용). 끝나면 {status: 'saved', message}
+ * 동기화할 Bitwarden 폴더 선택 창. keyring 폴더는 기본값, 다른 폴더는 체크로 고른다(읽기 전용). 끝나면 {status: 'saved', message}
  */
 async function foldersScreen(req, store, term) {
   const bw = require('./bitwarden');
@@ -936,7 +950,7 @@ async function foldersScreen(req, store, term) {
   const result = await runForm({
     title: `agent-keyring  ${tr('동기화할 Bitwarden 폴더')}`,
     items: checks,
-    info: [{ text: tr('{0} 폴더는 늘 포함하고 키링으로 저장 · 변경 · 삭제합니다. 다른 폴더는 읽기와 with 에만 쓰고, 이름은 대문자와 _ 로 바꾸며(github.com -> GITHUB_COM) 겹치면 _2, _3 을 붙입니다', choices.primary), style: 'dim' }],
+    info: [{ text: tr('{0} 폴더는 기본값이며 키링으로 저장 · 변경 · 삭제합니다. 다른 폴더는 읽기와 with 에만 쓰고, 이름은 대문자와 _ 로 바꾸며(github.com -> GITHUB_COM) 겹치면 _2, _3 을 붙입니다', choices.primary), style: 'dim' }],
     help: tr('Space 선택  Tab 다음  Enter 저장  Esc 취소'),
     buttons: [
       { label: tr('저장'), action: () => ({ done: { status: 'saved', message: bw.applyFolders(choices, choices.names.filter((n, i) => checks[i].value)) } }) },
