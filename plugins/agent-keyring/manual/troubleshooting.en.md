@@ -1,0 +1,32 @@
+# agent-keyring Troubleshooting
+
+[한국어](troubleshooting.md) | **English**
+
+[Back to README](../README.en.md)
+
+| Symptom | Action |
+|---|---|
+| A command exits with code 44 | The item does not exist, or the name or field spec is wrong<br>Check the name with "Show the keyring list" |
+| Sync stops with "잠금 해제가 필요합니다" (unlock required) or "사용자 키로 금고를 풀지 못했습니다" (could not unlock the vault with the user key) | The account encryption key was rotated<br>Enter the master password again in the setup window |
+| Sync stops with "Bitwarden 로그인에 실패했습니다" (Bitwarden login failed) | The API key changed or was entered incorrectly<br>Enter the new API key in the setup window |
+| Sync ends with "Bitwarden 서버에 연결하지 못했습니다" (could not connect to the Bitwarden server) (exit code 2) | Offline<br>Items can still be used from the OS store, and changes are applied when syncing after reconnecting |
+| Sync output shows "폴더에 접근할 수 없습니다" (cannot access the folder) | The sync folder path does not exist, or the USB drive or similar is not connected<br>Only folder sync is skipped; Bitwarden sync still runs<br>Connect the folder and sync again |
+| Sync output shows "다른 동기화 암호로 만든 파일을 건너뛰었습니다" (skipped a file made with a different sync password) | The PC that wrote that file is connected with a different folder key from this PC (it connected with a different sync password, or with the same password but an empty folder)<br>If it is an old file, delete it; otherwise disconnect that PC and reconnect it following the steps in [Connecting folder sync](sync.en.md#connecting-folder-sync) |
+| Sync output shows "값을 읽지 못해 동기화하지 않은 항목" (items not synced because their values could not be read) or "항목 목록을 읽지 못해 동기화하지 않았습니다" (not synced because the item list could not be read) | The OS store is locked or items cannot be accessed (locked macOS Keychain, locked Linux Secret Service collection, Windows SSH key logon session where Credential Manager is unavailable, etc.)<br>These items are not treated as deleted<br>Unlock or allow access, then sync again |
+| Sync output shows "Bitwarden 한도를 넘어 올리지 않았습니다" (not uploaded because it exceeds Bitwarden's limit) | The username exceeds the Bitwarden field limit or the password exceeds 60,000 bytes ([Known limitations and performance](sync.en.md#known-limitations-and-performance))<br>The item exists only in the OS store and the sync folder and does not reach the phone or other internet-connected PCs<br>Once the value is reduced to within the limit, it is sent at the next sync |
+| Sync output shows "오래된 파일을 건너뛰었습니다" (skipped an outdated file) | A file written before the one already merged was copied<br>Copy the latest file from that device again |
+| Sync fails with "폴더 키(keyring/KS_FOLDER_KEY)가 없어 폴더와 동기화하지 못했습니다" (could not sync with the folder because the folder key is missing) | The folder key in the OS store was deleted<br>Reconnect by entering the sync password on the Folder tab of the setup window |
+| Notice "같은 이름이 여럿이라 동기화하지 않은 항목" (items not synced because of duplicate names) | The user keeps only one item with that name in the `keyring` folder of the Bitwarden app |
+| The list shows "주소가 다른 후보" (candidates with a different address) | No item matches the target address<br>The agent asks whether to use a candidate item for that address<br>The user saves a matching item, or fixes the candidate item's website |
+| A Linux command exits with code 6 and shows "키링이 잠겨 있습니다" (the keyring is locked) | The keyring is locked by the PIN lock<br>Enter the PIN with `keyring.js unlock`, then run the command again<br>For a cron job, connect over SSH or similar and unlock |
+| A macOS command exits with code 6 and shows "Touch ID 로 잠금 해제를 승인한 뒤" (approve the unlock with Touch ID) | The keyring is locked by the Touch ID lock and the unlock was not granted<br>Approve the Touch ID window and run the same command again<br>An SSH session cannot show the Touch ID window; unlock with `scripts/lock.sh unlock` in a local terminal on the Mac, then run the same command again<br>This works only while the Mac's screen stays unlocked ([Protection and limits](macos.en.md#protection-and-limits)) |
+| The Lock tab or a command's output (exit code 1) shows "이 Mac 에서 잠금 키를 쓸 수 없습니다" (the lock key cannot be used on this Mac) | Lock settings moved from another Mac<br>Run [Reset keyring], then connect sync again ([Moving to a new Mac](macos.en.md#moving-to-a-new-mac)) |
+| The unlock screen shows "PIN 을 여러 번 틀려 N초 뒤에 다시 시도할 수 있습니다" (wrong PIN too many times, try again in N seconds) | The PIN was wrong 10 times in a row<br>Enter it again after the shown time |
+| Forgot the Linux PIN | If phone approval is registered, a new PIN can be set without resetting<br>Otherwise reset with [Forgot PIN] on the Lock tab of the setup window, then reconnect Bitwarden or the sync folder<br>Items never synced cannot be recovered ([Lost PIN](linux.en.md#lost-pin)) |
+| The Linux keyring locked earlier than expected | Check the reason on the "마지막 잠김:" (last locked) line of `keyring.js status`<br>If it says "상주 프로그램이 강제 종료됨" (the resident process was killed), run `termux-wake-lock` on Termux and exclude Termux from battery optimization |
+| A keychain permission dialog appears on macOS | The user chooses "Always Allow" |
+| On Linux, a "직접 실행:" (run directly:) command appears instead of the input window | No terminal was found to show the input window<br>The user runs the displayed command in their own terminal, then tells the agent it is done<br>If the agent runs inside tmux, the input window appears automatically |
+| The keyring input window appears even though the browser password manager has the value | The site address in the password manager differs from the visited address, or autofill failed<br>Check the address saved in the password manager |
+| The list shows "만료 지남" (expired) or "만료 임박" (expiring soon) | Issue a new value and save it under the same title, or delete the item if it is no longer used |
+| The save window or setup window appears in an unwanted language | The window language follows the system language ([Window and reply language](usage.en.md#window-and-reply-language))<br>Set the environment variable `AGENT_KEYRING_LANG` to `ko` or `en` and restart the agent |
+| Upgraded from 2.1.x or earlier | Ask the agent "Clean up the keyring shell load lines" (removes old load lines left in shell configuration) and "Migrate old items" (moves items with the old prefix) |

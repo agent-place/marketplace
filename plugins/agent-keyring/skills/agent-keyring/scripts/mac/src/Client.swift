@@ -212,14 +212,25 @@ enum Client {
         throw ClientError.locked
     }
 
+    /// 잠긴 상주 프로그램을 끝내고 이 클라이언트로 새로 띄울지. 화면이 있는 세션에서만(SSH 는 어차피 창을 띄울 수 없어 그대로 둔다).
+    /// 3.11.0 이전(exe 없음), 실행 파일이 바뀌었거나 사라짐 · 더 새 클라이언트가 요청함(stale), 이 클라이언트보다 낮은 VERSION
+    static func outdated(_ s: [String: Any]) -> Bool {
+        guard PhoneUnlock.hasGUI() else { return false }
+        guard s["exe"] is String else { return true }
+        if s["stale"] as? Bool == true { return true }
+        guard let theirs = s["version"] as? String, let mine = Agent.version(ofExe: Proc.selfPath()) else { return false }
+        return Agent.newer(mine, than: theirs)
+    }
+
     /// 풀린 상주 프로그램이 응답하게 한다. 잠금 해제를 새로 했으면 true.
-    /// 잠긴 상주 프로그램이 있으면 prompt 일 때만 그 상주 프로그램에 unlock 을 보내고, 아니면 잠김
+    /// 잠긴 상주 프로그램이 있으면 prompt 일 때만 그 상주 프로그램에 unlock 을 보내고, 아니면 잠김.
+    /// 잠긴 상주 프로그램이 낡았으면(outdated) 끝내고 Touch ID 로 새로 띄운다(창은 한 번)
     @discardableResult
     static func ensureOpen(prompt: Bool) throws -> Bool {
         if let s = ping() {
             if !isLocked(s) { return false }
             guard prompt else { throw ClientError.locked }
-            return try unlockAgent()
+            if !outdated(s) { return try unlockAgent() }
         }
         guard prompt else { throw ClientError.locked }
         let lock: LockFile
@@ -235,8 +246,9 @@ enum Client {
         while flock(lfd, LOCK_EX) != 0 && errno == EINTR {}
         // 기다리는 동안 다른 클라이언트가 열었으면 창을 띄우지 않는다(그사이 잠겼으면 그 상주 프로그램이 푼다)
         if let s = ping() {
-            if isLocked(s) { return try unlockAgent() }
-            return false
+            if !isLocked(s) { return false }
+            if !outdated(s) { return try unlockAgent() }
+            stopRunning()
         }
         let mk = try Wrap.unwrap(lock: lock)
         guard lock.macValid(mk: mk) else {

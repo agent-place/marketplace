@@ -10,8 +10,11 @@ import CryptoKit
 //  - 상태는 풀림(mk 보유)과 잠김(mk 를 0 으로 덮음) 두 가지다. 잠겨도 프로세스 · 소켓 · 메뉴 막대 아이콘은 남고, open · seal 은 locked 로 답한다.
 //  - 화면 없는 세션(SSH 등)에서 시작한 상주 프로그램은 잠그는 대신 종료한다(exitOnLock). 잠긴 채 남으면 Touch ID 창을 띄울 수 없어
 //    Mac 앞의 요청까지 창 없이 locked 가 되기 때문이다. 종료 원인은 잠금 원인과 같게 남긴다.
-//  - 잠금: lock 요청 · 메뉴 지금 잠그기 · 잠자기 · 사용자 전환 · 화면 잠금, 최대 시간이 있을 때의 유휴 만료.
-//  - 종료: 최대 시간 만료(마지막 잠금 해제 + maxSec, 없으면 30일. 잠겨 있어도), 최대 시간이 없을 때의 유휴 만료, 신호, quit 요청.
+//  - 잠금: lock 요청 · 메뉴 지금 잠그기 · 잠자기 · 사용자 전환 · 화면 잠금, 유휴 만료, 최대 시간 만료(마지막 잠금 해제 + maxSec, 없으면 30일).
+//    잠긴 뒤에는 시간 규칙을 보지 않고 남는다(메뉴 막대 아이콘 유지). 리눅스 상주 프로그램과 다른 점이다(메뉴 막대 없음).
+//  - 종료: 신호, quit 요청(메뉴 키링 끝내기 · 잠금 끄기 · 설정 저장의 재시작), 낡은 상주 프로그램의 잠금(아래).
+//  - 낡은 상주 프로그램(stale): 실행 파일이 바뀌었거나 사라짐(수동 설치 교체 · 캐시 삭제), 또는 더 새 버전(VERSION)의 다른 설치 경로
+//    클라이언트가 요청함. 잠그는 대신 종료해 다음 요청이 새 버전으로 시작하게 한다. 잠긴 낡은 상주 프로그램은 클라이언트가 끝내고 새로 띄운다.
 //  - 시간 규칙은 요청 직전과 최대 1분 간격으로 검사한다.
 //  - 잠금 해제(unlock 요청 · 메뉴): KS_LOCK 을 다시 읽어 Touch ID 로 푼다(설정도 새로 읽음). Touch ID 를 기다리는 동안 q 를 잡지 않고,
 //    동시에 들어온 해제는 진행 중인 해제 하나의 결과를 받는다. 요청자의 보안 세션(asid)이 다르면(SSH 등) 창 없이 locked.
@@ -29,6 +32,32 @@ enum Agent {
     static var startLock: String { Wrap.confDir() + "/agent.lock" }
 
     static func now() -> Int { Int(Date().timeIntervalSince1970) }
+
+    static let appSuffix = "/scripts/mac/AgentKeyring.app/Contents/MacOS/keyring"
+
+    /// 실행 파일(<스킬>/scripts/mac/AgentKeyring.app/Contents/MacOS/keyring)이 속한 스킬의 VERSION. 앱 묶음 밖이거나 읽지 못하면 nil
+    static func version(ofExe p: String) -> String? {
+        guard p.hasSuffix(appSuffix),
+              let d = FileManager.default.contents(atPath: String(p.dropLast(appSuffix.count)) + "/VERSION"),
+              let v = String(data: d, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines), !v.isEmpty else { return nil }
+        return v
+    }
+
+    /// 점으로 나눈 숫자 버전 비교(3.10.0 > 3.9.1). a 가 b 보다 새로우면 true
+    static func newer(_ a: String, than b: String) -> Bool {
+        let x = a.split(separator: ".").map { Int($0) ?? 0 }, y = b.split(separator: ".").map { Int($0) ?? 0 }
+        for i in 0..<max(x.count, y.count) {
+            let l = i < x.count ? x[i] : 0, r = i < y.count ? y[i] : 0
+            if l != r { return l > r }
+        }
+        return false
+    }
+
+    /// 파일의 inode. 없으면 0
+    static func inode(_ p: String) -> ino_t {
+        var st = stat()
+        return stat(p, &st) == 0 ? st.st_ino : 0
+    }
 
     static func ensureConfDir() {
         try? FileManager.default.createDirectory(atPath: Wrap.confDir(), withIntermediateDirectories: true,
@@ -246,6 +275,11 @@ final class AgentServer: NSObject {
     var menuBar: MenuBar?
     /// 화면 없는 세션(SSH 등)에서 시작했으면 잠그는 대신 종료한다. 시작할 때 한 번 정한다
     let exitOnLock = !PhoneUnlock.hasGUI()
+    /// 시작할 때의 VERSION 과 실행 파일 inode(낡음 판정)
+    let version: String?
+    let exeIno: ino_t
+    /// 더 새 버전의 클라이언트가 요청함(q). 다음 잠금 때 잠그는 대신 종료한다
+    var retire = false
 
     init(mk bytes: [UInt8], idleSec: Int, maxSec: Int, exempt: [String], nonce: String) {
         mk = UnsafeMutableRawBufferPointer.allocate(byteCount: 32, alignment: 16)
@@ -255,15 +289,18 @@ final class AgentServer: NSObject {
         self.maxSec = maxSec > 0 ? maxSec : 0
         self.exempt = Set(exempt.filter(Vault.exemptNameValid))
         self.nonce = nonce
+        let me = Proc.selfPath()
+        version = Agent.version(ofExe: me)
+        exeIno = Agent.inode(me)
     }
 
     // MARK: 시간 규칙
 
-    /// 마지막 잠금 해제부터 종료까지의 시간. 최대 시간이 없으면(0) 30일
+    /// 마지막 잠금 해제부터 최대 시간 잠금까지의 시간. 최대 시간이 없으면(0) 30일
     func limit() -> Int { min(maxSec > 0 ? maxSec : Vault.maxSec, Vault.maxSec) }
 
-    /// 최대 시간 없음(KS_LOCK settings.maxSec 0). 이때 유휴 만료는 잠금이 아니라 종료다
-    func noMax() -> Bool { maxSec == 0 }
+    /// 낡은 상주 프로그램인지(위 머리 설명). q 에서 부른다
+    func stale() -> Bool { retire || Agent.inode(selfPath) != exeIno }
 
     /// 다음 만료 시각. 잠겨 있으면 최대 시간만 본다
     func deadline() -> Int {
@@ -287,18 +324,22 @@ final class AgentServer: NSObject {
         schedule()
     }
 
-    /// 만료됐으면 원인과 종료 여부(max 가 먼저), 아니면 nil.
-    /// 최대 시간 만료는 잠겨 있어도 종료다. 유휴 만료는 풀려 있을 때만 보며, 최대 시간이 있으면 잠금, 없으면(또는 exitOnLock) 종료다
+    /// 풀려 있을 때 만료됐으면 원인과 종료 여부(max 가 먼저), 아니면 nil. 잠겨 있으면 nil(잠긴 채 남는다).
+    /// 만료는 잠금이다. 화면 없는 세션에서 시작했거나(exitOnLock) 낡은 상주 프로그램이면 종료다
     func expiry() -> (reason: String, exit: Bool)? {
+        if locked { return nil }
         let now = Agent.now()
-        if now - unlockedAt > limit() { return ("max", true) }
-        if !locked && idleSec > 0 && now - lastUsed > idleSec { return ("idle", noMax() || exitOnLock) }
+        let exit = exitOnLock || stale()
+        if now - unlockedAt > limit() { return ("max", exit) }
+        if idleSec > 0 && now - lastUsed > idleSec { return ("idle", exit) }
         return nil
     }
 
-    /// 만료 시각에 맞춰 깨어난다(최대 60초 간격). q 에서 부른다
+    /// 만료 시각에 맞춰 깨어난다(최대 60초 간격). 잠겨 있으면 타이머를 멈춘다. q 에서 부른다
     func schedule() {
         timer?.cancel()
+        timer = nil
+        if locked { return }
         let wait = max(0, min(60, deadline() - Agent.now() + 1))
         let t = DispatchSource.makeTimerSource(queue: q)
         t.schedule(deadline: .now() + .seconds(wait), leeway: .milliseconds(200))
@@ -316,10 +357,10 @@ final class AgentServer: NSObject {
     // MARK: 잠금
 
     /// mk 를 0 으로 덮고 잠김으로 바꾼다. 프로세스 · 소켓은 남는다. 이미 잠겨 있으면 원인을 덮지 않는다. q 에서 부른다.
-    /// exitOnLock 이면 잠그는 대신 그 원인으로 종료한다
+    /// exitOnLock 이거나 낡은 상주 프로그램이면 잠그는 대신 그 원인으로 종료한다
     func lockDown(_ reason: String) {
         if closing { return }
-        if exitOnLock { finish(reason) }
+        if exitOnLock || stale() { finish(reason) }
         lockSeq += 1
         if !locked {
             memset_s(mk.baseAddress!, 32, 0, 32)
@@ -429,7 +470,14 @@ final class AgentServer: NSObject {
     func status() -> [String: Any] {
         ["ok": true, "locked": locked, "unlockedAt": unlockedAt, "lastUsed": lastUsed, "idleSec": idleSec, "maxSec": limit(),
          "maxAt": unlockedAt + limit(), "expiresAt": deadline(), "nonce": nonce, "pid": Int(getpid()), "recent": recent,
-         "exempt": exempt.sorted()]
+         "exempt": exempt.sorted(), "exe": selfPath, "version": version ?? NSNull(), "stale": stale()]
+    }
+
+    /// 다른 설치 경로의 keyring 클라이언트가 더 새 버전이면 retire 를 켠다(다음 잠금 때 종료). q 밖에서 부른다
+    func checkPeer(_ fd: Int32) {
+        guard let pid = Proc.peerPid(fd), let p = Proc.path(pid), p != selfPath, p.hasSuffix(Agent.appSuffix),
+              let mine = version, let theirs = Agent.version(ofExe: p), Agent.newer(theirs, than: mine) else { return }
+        q.async { self.retire = true }
     }
 
     /// 사용 기록. touch 가 false 면(백그라운드 동기화의 bg 요청) 기록만 남기고 마지막 사용 시각은 그대로 둔다(유휴 잠금을 미루지 않음)
@@ -451,8 +499,8 @@ final class AgentServer: NSObject {
         case "status":
             return (status(), false)
         case "lock":
-            // exitOnLock 이면 응답을 쓰기 전에 mk 를 지우고 소켓을 치운 뒤, 응답 뒤 바로 끝낸다
-            if exitOnLock { shutdown("lock"); return (["ok": true], true) }
+            // exitOnLock · 낡은 상주 프로그램이면 응답을 쓰기 전에 mk 를 지우고 소켓을 치운 뒤, 응답 뒤 바로 끝낸다
+            if exitOnLock || stale() { shutdown("lock"); return (["ok": true], true) }
             lockDown("lock")
             return (["ok": true], false)
         case "quit":
@@ -508,6 +556,7 @@ final class AgentServer: NSObject {
             return
         }
         let proc = Proc.peerName(fd, selfPath: selfPath)
+        checkPeer(fd)
         let req = try? JSONSerialization.jsonObject(with: line)
         #if KS_TEST
         // 시험 빌드 전용: 메뉴 항목 제목. q 를 잡지 않고 메인 스레드에서 읽는다

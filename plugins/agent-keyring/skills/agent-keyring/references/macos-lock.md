@@ -21,7 +21,7 @@ Even when locked, the resident program and the menu bar icon stay, and only the 
   | Field | Rule |
   |---|---|
   | 마지막 사용 후 (After last use) | Locks once this time has passed since the last request. Background syncs such as the pull right after unlocking and automatic pulls do not count as requests. If all are empty, the lock does not use idle time |
-  | 최대 유지 (Maximum) | Ends the keyring once this time has passed since unlocking (see "Lifetime rules" below). If all are empty, there is no maximum time (it exits after the time since last use, with a 30-day cap since unlocking) |
+  | 최대 유지 (Maximum) | Locks once this time has passed since unlocking, even while in use (see "Lifetime rules" below). If all are empty, there is no maximum time (30-day cap since unlocking) |
   | Limit | Each group totals 30 days (2,592,000 seconds) or less. When turning the lock on, fill in at least one time field |
 
 - [저장] (Save) (toggle on): when the lock is not in use, turns it on (encrypts every plaintext item in the keychain as `ks1:`); when it is in use, changes only the times. Turning on and changing settings need Touch ID approval
@@ -75,16 +75,20 @@ Picks items to use without Touch ID while the lock is in use. For unattended bat
 - While locked, listing and `sync.sh --pull` (the background pull) do not open a Touch ID window. If sync is connected and auto sync is not turned off, only one line `잠겨 있어 동기화를 건너뜀` (skipped sync because locked) goes to standard error. A `sync` run directly has to open values, so the Touch ID window appears
 
 ## Lifetime rules
-What happens when time passes depends on whether a maximum time (the 최대 유지 field) is set.
+When time passes the keyring only locks; the resident program does not exit (3.11.0). The menu bar icon stays while locked, and the next request or the menu's `잠금 해제…` (Unlock…) unlocks it with Touch ID.
 
-| Setting | When the time after last use passes | When it ends |
-|---|---|---|
-| Maximum time set | Locks. The resident program and the icon stay | Once the maximum time since the last unlock passes, it exits even while locked. The icon disappears |
-| No maximum time (empty) | Exits. The icon disappears | Even with continued use, it exits 30 days after the last unlock |
+| Rule | When it passes |
+|---|---|
+| After last use | Locks |
+| Maximum | Locks even while in use. Counted from each unlock |
+| No maximum time (empty) | Locks 30 days (a real 30 days) after unlocking |
 
-- The maximum time is counted from each unlock. It is not cleared while locked, so a locked keyring also exits once the maximum time passes
-- A maximum of 30 days is a real 30 days
-- After it exits, the next request for a value shows the Touch ID window and starts the resident program again
+- While locked, the time rules are not checked (the timer stops)
+- The resident program exits on: `키링 끝내기` (Quit Keyring), turning the lock off or resetting the keyring, logout or restart, a lock of a resident program started from a session without a screen (SSH; see "Exit code 6" below), a lock of an outdated resident program (below)
+- After it exits, the next request for a value shows the Touch ID window and starts it again
+- Outdated resident program: its app was replaced or deleted by an update or reinstall, or a keyring command from another install path with a newer `VERSION` made a request
+  - While unlocked it keeps working, and at the next lock it exits instead of locking
+  - While locked, the next request from a session with a screen ends it and starts the new version. This takes the one Touch ID window the request needs anyway. Requests from SSH leave it alone
 
 ## Exit code 6
 When the unlock is not granted, the command ends with exit code 6 and standard error `키링이 잠겨 있습니다. Touch ID 로 잠금 해제를 승인한 뒤 다시 시도하십시오.` (the keyring is locked; approve the unlock with Touch ID, then try again). The command is not run.
@@ -178,7 +182,7 @@ Removing the registration
 
 ## Menu bar
 - While the resident program is running, the menu bar shows a key-ring icon: filled while unlocked, outline while locked. It does not appear in the Dock
-- The icon stays after locking. It disappears once the maximum time has passed or after `키링 끝내기` (Quit Keyring)
+- The icon stays after locking. It disappears when the resident program exits, for example after `키링 끝내기` (Quit Keyring) (see "Lifetime rules" above)
 - On a macOS without the key-ring symbol, the `key.fill` and `key` symbols are used instead
 - Menu while unlocked
   - First line: `잠금 해제됨 · N분 뒤 잠김` (Unlocked, locks in N minutes; `Unlocked · locks in Nm` on an English OS). The remaining time is whichever of the two time rules comes first

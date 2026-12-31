@@ -37,4 +37,4 @@ Codex 를 실행한 뒤 `/plugins` 메뉴에서 설치해 주시기 바랍니다
 
 | 스킬 | 설명 | 환경 |
 |---|---|---|
-| [agent-keyring](plugins/agent-keyring/README.md) (에이전트 키링) · [설치](plugins/agent-keyring/README.md#2-설치) | AI 가 로그인 자동화(터미널 · 브라우저 · 앱)에서 아이디 · 암호 · 토큰을 대화에 드러내지 않고 꺼내 쓰는 스킬<br>값은 OS 저장소(키체인 · 자격 증명 관리자 · Secret Service)에만 두고, 입력을 처리하는 명령 하나에만 넣음<br>입력창 저장, Bitwarden 동기화(PC · 폰), 내부망 PC 용 암호화 폴더 동기화, Touch ID · PIN 잠금과 폰 지문 승인 해제, `.env` 옮기기 포함 | macOS · Windows · 리눅스(Termux 포함) |
+| [agent-keyring](plugins/agent-keyring/README.md) (에이전트 키링) · [설치](plugins/agent-keyring/README.md#설치) | AI 가 로그인 자동화(터미널 · 브라우저 · 앱)에서 아이디 · 암호 · 토큰을 대화에 드러내지 않고 꺼내 쓰는 스킬<br>값은 OS 저장소(키체인 · 자격 증명 관리자 · Secret Service)에만 두고, 입력을 처리하는 명령 하나에만 넣음<br>입력창 저장, Bitwarden 동기화(PC · 폰), 내부망 PC 용 암호화 폴더 동기화, Touch ID · PIN 잠금과 폰 지문 승인 해제, `.env` 옮기기 포함 | macOS · Windows · 리눅스(Termux 포함) |
