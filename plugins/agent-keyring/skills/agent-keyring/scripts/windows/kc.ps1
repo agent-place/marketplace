@@ -16,6 +16,9 @@
 #                                            -Any: 그 뒤에 "== 주소가 다른 후보 ==" 줄과 요청 단어 · -Match 로만 찾은 항목. 최대 N개(-Query · -Site 를 줄 때 기본 10)
 #                                            주소가 맞는 항목(-Site 가 없으면 거른 항목)이 없으면 종료 코드 1(다른 후보는 출력함)
 #   powershell -File kc.ps1 get NAME FIELD   속성 하나 출력 (FIELD: user | site | memo). 항목이 없으면 종료 코드 44
+#   powershell -File kc.ps1 copy NAME[:PW|USER] [-Clear 초]
+#                                            암호(기본) 또는 사용자 이름을 클립보드에 넣고 값은 출력하지 않음(Invoke-KsCopy). -Clear 초 뒤(기본 30, 0 이면 비우지 않음, 최대 600)
+#                                            그 사이 다른 것을 복사하지 않았으면 비움. 클립보드 기록 · 클라우드 클립보드 제외. SSH 로 들어온 명령이면 종료 코드 1
 #   powershell -File kc.ps1 edit NAME [-EditUser U] [-EditSite S] [-EditMemo M]
 #                                            준 칸만 고침. 입력창 없이, 암호는 그대로(빈 문자열은 그 칸을 비움, 사용자 이름은 비울 수 없음).
 #                                            바뀐 칸이 없으면 "바뀐 칸 없음", 항목이 없으면 종료 코드 44
@@ -37,7 +40,7 @@
 # -Site · -Match 는 별칭. 이 파일을 점 소싱하면 param 변수가 부른 쪽 변수를 덮으므로(save.ps1 의 $Site 등) 겹치지 않는 이름을 쓴다
 param([string]$Command, [string]$Name, [string]$Arg, [switch]$DryRun, [Alias('Site')][string]$ListSite, [Alias('Match')][string]$ListMatch,
     [Alias('Any')][switch]$ListAny, [Alias('Query')][string]$ListQuery, [Alias('Top')][int]$ListTop = 0, [Alias('Save')][string]$SaveTitle, [string]$SaveUser = '', [string]$SaveSite = '', [string]$SaveMemo = '',
-    [string]$EditUser, [string]$EditSite, [string]$EditMemo)
+    [string]$EditUser, [string]$EditSite, [string]$EditMemo, [Alias('Clear')][int]$CopyClear = 30)
 
 # 2.0.0 이하의 KsCred(UTF-16 저장)가 같은 세션에 올라와 있어도 섞이지 않게 이름을 바꿈
 # 네이티브 코드(ks.cs: 자격 증명 관리자 · HTTPS · Argon2id · Bitwarden v2 암호화).
@@ -341,6 +344,72 @@ function Invoke-WithKeyring([string[]]$Names, [scriptblock]$ScriptBlock) {
     } finally {
         foreach ($k in @($saved.Keys)) { [Environment]::SetEnvironmentVariable($k, $saved[$k], 'Process') }
     }
+}
+
+# 클립보드 순번(GetClipboardSequenceNumber). 클립보드 내용이 바뀔 때마다 커진다
+$script:KsClipSeq = '[DllImport("user32.dll")] public static extern uint GetClipboardSequenceNumber();'
+
+# 항목의 암호(PW, 기본) 또는 사용자 이름(USER)을 클립보드에 넣고, $Clear 초 뒤(0 이면 비우지 않음) 그 사이 다른 것을 복사하지 않았으면 비운다. 값은 출력하지 않는다
+#   클립보드 기록(Win+V) · 클라우드 클립보드 · 클립보드 감시 앱 제외 표시를 붙인다
+#   (ExcludeClipboardContentFromMonitorProcessing, CanIncludeInClipboardHistory=0, CanUploadToCloudClipboard=0)
+#   비우기는 숨은 PowerShell 이 클립보드 순번을 비교해 한다. SSH 로 들어온 명령이면 복사하지 않는다(클립보드가 이 PC 의 것)
+#   반환: 종료 코드 0 복사함, 1 실패 · SSH, 2 사용법 오류, 44 없는 항목 · 쓸 수 없는 이름 · 모르는 칸
+function Invoke-KsCopy([string]$Spec, [int]$Clear = 30) {
+    if (-not $Spec) { [Console]::Error.WriteLine('사용: kc.ps1 copy NAME[:PW|USER] [-Clear 초]'); return 2 }
+    if ($Clear -lt 0 -or $Clear -gt 600) { [Console]::Error.WriteLine("-Clear 는 0~600 초: $Clear"); return 2 }
+    $parts = $Spec.Split(':', 2)
+    $n = $parts[0]
+    $field = if ($parts.Count -gt 1) { $parts[1].ToUpperInvariant() } else { 'PW' }
+    if (-not (Test-KsName $n) -or (Test-KsInternal $n)) { [Console]::Error.WriteLine("쓸 수 없는 이름: $n"); return 44 }
+    if (@('PW', 'USER') -notcontains $field) { [Console]::Error.WriteLine("모르는 칸: $field (PW · USER)"); return 44 }
+    if ($env:SSH_CONNECTION -or $env:SSH_TTY) {
+        [Console]::Error.WriteLine('SSH 접속에서는 복사하지 않습니다. 클립보드는 이 PC 의 것이라 원격에서 붙여 넣을 수 없습니다')
+        return 1
+    }
+    if ([Threading.Thread]::CurrentThread.GetApartmentState() -ne 'STA') {
+        [Console]::Error.WriteLine('클립보드에 넣지 못함: PowerShell 을 STA 로 실행하십시오(powershell.exe 기본값)')
+        return 1
+    }
+    $item = Get-KsItem $n -WithPassword:($field -eq 'PW')
+    if (-not $item -and $env:KS_NOTICE -ne '0') {
+        $pulled = 0
+        try { $pulled = Invoke-KsAutoPull 'miss' -ToError } catch { }
+        if ($pulled -eq 3) { $item = Get-KsItem $n -WithPassword:($field -eq 'PW') }
+    }
+    if (-not $item) { [Console]::Error.WriteLine("없음: keyring/$n"); return 44 }
+    $value = if ($field -eq 'PW') { [string]$item.Password } else { [string]$item.User }
+    $item.Password = $null
+    try {
+        Add-Type -AssemblyName System.Windows.Forms
+        if (-not ('KsClip.Native' -as [type])) { Add-Type -Namespace KsClip -Name Native -MemberDefinition $script:KsClipSeq }
+        $data = New-Object System.Windows.Forms.DataObject
+        $data.SetData([System.Windows.Forms.DataFormats]::UnicodeText, $value)
+        foreach ($f in 'ExcludeClipboardContentFromMonitorProcessing', 'CanIncludeInClipboardHistory', 'CanUploadToCloudClipboard') {
+            $data.SetData($f, (New-Object IO.MemoryStream (, [byte[]](0, 0, 0, 0))))
+        }
+        # copy=$true: 이 프로세스가 끝나도 남게. 다른 앱이 클립보드를 잡고 있으면 0.1초 간격으로 5번 다시 시도
+        [System.Windows.Forms.Clipboard]::SetDataObject($data, $true, 5, 100)
+        $seq = [KsClip.Native]::GetClipboardSequenceNumber()
+    } catch {
+        [Console]::Error.WriteLine("클립보드에 넣지 못함: $($_.Exception.Message)")
+        return 1
+    } finally {
+        $value = $null
+        $data = $null
+    }
+    $label = if ($field -eq 'PW') { '암호를' } else { '사용자 이름을' }
+    if (-not $Clear) {
+        "keyring/$n 의 $label 클립보드에 복사했습니다. 자동으로 지우지 않습니다."
+        return 0
+    }
+    # 이 명령이 끝나도 남는 숨은 PowerShell 로 비운다(순번이 그대로일 때만). 값은 넘기지 않는다
+    $cmd = "Start-Sleep -Seconds $Clear; Add-Type -Namespace KsClip -Name Native -MemberDefinition '$($script:KsClipSeq)'; " +
+        "if ([KsClip.Native]::GetClipboardSequenceNumber() -eq $seq) { Add-Type -AssemblyName System.Windows.Forms; [System.Windows.Forms.Clipboard]::Clear() }"
+    $enc = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($cmd))
+    $exe = (Get-Process -Id $PID).Path
+    Start-Process $exe -WindowStyle Hidden -ArgumentList '-NoProfile', '-STA', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', $enc | Out-Null
+    "keyring/$n 의 $label 클립보드에 복사했습니다. ${Clear}초 뒤 지웁니다."
+    return 0
 }
 
 # 자동 받기를 지금 시작할지(Invoke-KsAutoPull 의 판정). macOS sync.sh --pull 과 같은 규칙
@@ -759,6 +828,12 @@ switch ($Command) {
         "변경됨: keyring/$Name -> keyring/$Arg"
         Invoke-KsAutoSync
     }
+    'copy' {
+        # 함수의 출력 중 문자열은 결과 줄, 정수는 종료 코드
+        $code = 0
+        Invoke-KsCopy $Name $CopyClear | ForEach-Object { if ($_ -is [int]) { $code = $_ } else { $_ } }
+        exit $code
+    }
     'delete' {
         if ((Test-KsInternal "$Name") -or -not (Get-KsItem $Name)) { exit 44 }
         [void](Remove-KsItem $Name)
@@ -844,7 +919,7 @@ switch ($Command) {
         Get-KsFolderStatus
     }
     default {
-        Write-Error '사용: kc.ps1 list [-Query 요청 [-Top N]] [-Site 주소] [-Match 단어] [-Any] [-Save keyring/NAME -SaveUser U -SaveSite S -SaveMemo M] | get NAME user|site|memo | edit NAME [-EditUser U] [-EditSite S] [-EditMemo M] | rename OLD NEW | delete NAME | migrate [-DryRun] | put | setup | unlock | status | disconnect | folders [폴더,폴더] | folder-connect | folder-disconnect [--remove-file] | folder-status [--fresh]'
+        Write-Error '사용: kc.ps1 list [-Query 요청 [-Top N]] [-Site 주소] [-Match 단어] [-Any] [-Save keyring/NAME -SaveUser U -SaveSite S -SaveMemo M] | get NAME user|site|memo | copy NAME[:PW|USER] [-Clear 초] | edit NAME [-EditUser U] [-EditSite S] [-EditMemo M] | rename OLD NEW | delete NAME | migrate [-DryRun] | put | setup | unlock | status | disconnect | folders [폴더,폴더] | folder-connect | folder-disconnect [--remove-file] | folder-status [--fresh]'
         exit 2
     }
 }

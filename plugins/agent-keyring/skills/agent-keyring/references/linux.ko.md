@@ -12,6 +12,7 @@ SKILL.ko.md 와 다른 문서의 macOS 명령은 아래 표로 바꿔 읽는다.
 | `$D/edit.sh NAME [--user U] [--site S] [--memo M]` | `$K edit NAME [--user U] [--site S] [--memo M]` |
 | `$D/rename.sh OLD NEW` · `$D/delete.sh NAME` | `$K rename OLD NEW` · `$K delete NAME` |
 | `$D/with-keyring.sh NAME[:칸+칸] 명령 ...` | `$K with NAME[:칸+칸] 명령 ...` |
+| `$D/copy.sh NAME[:PW\|USER] [--clear 초]` | `$K copy NAME[:PW\|USER] [--clear 초]` (클립보드 도구 필요, SKILL.ko.md "클립보드 복사") |
 | `$D/sync.sh` | `$K sync` |
 | `osascript -l JavaScript $D/bw.js setup` | `$K setup` |
 | `osascript -l JavaScript $D/bw.js folders` · `status` · `disconnect` | `$K bitwarden folders` · `status` · `disconnect` |

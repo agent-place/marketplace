@@ -17,6 +17,7 @@ agent-keyring supports macOS, Windows and Linux. It applies to:
 - **OS store**: values live in the macOS Keychain, Windows Credential Manager or Linux Secret Service. Linux without Secret Service (including Termux) uses an encrypted file store
 - **Sync (optional)**: Bitwarden keeps items in two-way sync across PCs and phones. Internal PCs without internet access exchange items through an encrypted sync folder
 - **Lock (optional)**: stored values are locked with Touch ID on macOS and a PIN on Linux. When you are away from the screen, unlock with fingerprint approval on your phone. Items used by batch jobs can be marked lock-exempt
+- **Copy to clipboard**: a value you paste yourself goes to the clipboard instead of the conversation. The clipboard is cleared after 30 seconds
 - **Import plaintext files**: moves secrets written in plaintext in `.env`, `.netrc`, `.pgpass` and similar files into the keyring. The user chooses whether to remove the originals and keep a backup
 - **Supported agents**: Claude Code, Codex, Gemini CLI, Antigravity
 
@@ -713,6 +714,19 @@ All item management is done by asking the agent.
 | "Rename GITHUB to GITHUB_WORK" | Changes only the name and keeps the other fields |
 | "Edit the GITHUB notes" | Opens the input window again with the same title |
 | "Delete GITHUB" | Shows the item to delete and deletes it after your confirmation. If Bitwarden is connected, the Bitwarden item moves to the trash |
+| "Copy the Naver password" | Puts the password on the clipboard. The value is not shown in the conversation. The clipboard is cleared after 30 seconds |
+| "Copy the Naver ID" | Puts the username on the clipboard |
+
+**Copy to clipboard**
+
+Use this when you paste a value into another app or your phone yourself. Even if you ask "show me the password", the value goes to the clipboard and is not shown in the conversation.
+
+- The value goes straight from the store to the clipboard and does not remain in the AI's conversation or output
+- The clipboard is cleared after 30 seconds. If you copied something else in the meantime, it is not cleared. You can name a time, as in "clear it after 1 minute" (up to 10 minutes, 0 = never clear)
+- If the keyring is locked, Touch ID (PIN on Linux) approval is needed before copying. Lock-exempt items are copied without approval
+- Sessions connected over SSH do not copy, because the clipboard is on the remote device where you cannot paste from it
+- Run directly: macOS `scripts/copy.sh NAME[:PW|USER] [--clear seconds]`, Linux `keyring.js copy NAME[:PW|USER] [--clear seconds]`, Windows `kc.ps1 copy NAME[:PW|USER] [-Clear seconds]`
+- Linux needs a clipboard tool. On Termux install `pkg install termux-api` and the Termux:API app; on desktops install `wl-clipboard` (Wayland) or `xclip` or `xsel` (X11)
 
 ## 6. Using It for Login Automation
 
@@ -783,6 +797,7 @@ If the item does not exist or the spec is invalid, the script exits with code 44
 - A PC connected to a sync folder keeps the folder key in the OS store. That PC's OS store therefore becomes a means of access to all folder files
 - The Linux encrypted file store keeps its encryption key file in the same user folder. Programs running with the same user's privileges can read items; only store files copied without the key file are protected
 - On Linux, with the PIN lock set up, copying the store together with the key file while locked yields only encrypted values. Its effect and limits are described under the PIN lock in section 2 "Linux"
+- A value copied to the clipboard can be read by other apps of the same user until it is cleared. macOS keeps it on this Mac only (not Universal Clipboard) and adds the exclusion marker for clipboard history apps (`org.nspasteboard.ConcealedType`). Windows keeps it out of clipboard history (Win+V) and cloud clipboard. On Android it may stay in the keyboard app's clipboard history (Samsung Keyboard, Gboard) (not checked on a device)
 - On macOS, with the Touch ID lock set up, copying keychain items while locked yields only encrypted values. While unlocked, programs of the same user can request values. Its effect and limits are described under "macOS Touch ID lock" in section 2
 
 **Limitations**
@@ -827,6 +842,7 @@ Detailed changes for each version and the actions needed when upgrading are reco
 
 | Version | Main changes |
 |---|---|
+| 3.10.0 | Copy to clipboard (macOS, Windows, Linux and Termux): "Copy the Naver password" puts the value on the clipboard without showing it in the conversation and clears it after 30 seconds |
 | 3.9.1 | Fixed enabling the lock stopping with "value too long" because of the long Bitwarden access token (macOS, long internal items are stored in parts), `Sync folders` [Choose...] on the setup window's Bitwarden tab, folder selection window now says "default" |
 | 3.9.0 | "Use lock" toggle on the setup Lock tab (turning it on fills 15 minutes and 4 hours; turning it off and saving turns the lock off), macOS temporary lock (use block): "키링 잠가줘" (lock the keyring) blocks keyring commands when the lock is not in use and Touch ID releases it, lock-exempt items (for batch jobs, macOS and Linux): items usable without approval while locked, picked per device, conversation examples and remote unlock steps |
 | 3.8.0 | Change lock times with phone approval (macOS): `lock.sh settings --phone`, the approval page shows the new values, a fingerprint approval per change. The phone link output now says to pass the link first and run phone wait in the background |

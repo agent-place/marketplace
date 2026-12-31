@@ -23,6 +23,8 @@
 //   rename OLD NEW · delete NAME               이름 변경 · 삭제
 //                                               save · edit · rename · delete · import 뒤에는 자동 동기화(Bitwarden 또는 폴더 연결 · autoSync 가 false 가 아닐 때)
 //   with NAME[:칸+칸][,NAME...] 명령 [인자...]  고른 칸만 환경 변수(<NAME>_USER · _PW · _URL · _MEMO)로 넣고 명령 하나 실행
+//   copy NAME[:PW|USER] [--clear 초]           암호(기본) 또는 사용자 이름을 클립보드에 넣고 값은 출력하지 않는다(lib/clip.js). --clear 초 뒤(기본 30, 0 이면 비우지 않음, 최대 600)
+//                                               그 사이 다른 것을 복사하지 않았으면 비운다. SSH 로 들어온 명령 · 클립보드 도구가 없으면 종료 코드 1
 //   sync | sync --notice                        폴더 받기 -> Bitwarden 양방향 동기화 -> 폴더 쓰기 · 마지막 동기화 실패 알림
 //   setup                                       셋업 화면(키링 동기화): Bitwarden 탭(서버 주소 · API 키 · 마스터 암호) · 폴더 탭(폴더 · 기기 이름 · 동기화 암호) ·
 //                                               잠금 탭(PIN · 마지막 사용 후 시간 · 최대 유지 시간, [끄기]는 잠금 끄기).
@@ -38,7 +40,7 @@
 //                                               터미널 없는 SSH 명령 · 띄울 터미널 없음 1
 //   phone remove                                폰 승인 등록 삭제(인증 없음)
 //   phone wait [초]                             마지막 폰 요청(해제 · 등록)의 결과를 기다린다. 0 성공, 6 거부 · 시간 초과, 1 기다리는 요청 없음
-//                                               잠긴 상태에서 값이 필요한 명령(get · with · save · edit · rename · delete · sync · import, bitwarden sync)은
+//                                               잠긴 상태에서 값이 필요한 명령(get · with · copy · save · edit · rename · delete · sync · import, bitwarden sync)은
 //                                               표준 입력 · 출력이 모두 터미널이면 같은 잠금 해제 화면을 띄우고 풀리면 한 번 다시 실행한다(main).
 //                                               터미널이 아니면(에이전트 · cron) 화면 없이 종료 코드 6. 화면을 취소해도 6
 //   lock · status                               지금 잠금 · 잠금 상태 줄
@@ -665,6 +667,109 @@ async function cmdWith(args) {
   return r.status === null ? 128 + (os.constants.signals[r.signal] || 1) : r.status;
 }
 
+// ── 클립보드 복사 ─────────────────────────────────────────
+
+const COPY_USAGE = '사용: keyring.js copy NAME[:PW|USER] [--clear 초]';
+
+/**
+ * 항목의 암호(또는 사용자 이름)를 클립보드에 넣고, 정해진 시간 뒤(기본 30초, 0 이면 비우지 않음) 그 사이 다른 것을 복사하지 않았으면 비운다.
+ * 값은 출력하지 않는다. SSH 로 들어온 명령이면 복사하지 않는다(클립보드가 이 기기의 것). 잠김은 with 와 같게 LockError(종료 코드 6)
+ */
+async function cmdCopy(args) {
+  let spec = '';
+  let secs = 30;
+  for (let i = 0; i < args.length; i++) {
+    if (args[i] === '--clear') {
+      if (i + 1 >= args.length) {
+        err(COPY_USAGE);
+        return 2;
+      }
+      secs = args[++i];
+    } else if (args[i].startsWith('-')) {
+      err(`모르는 옵션: ${args[i]}`);
+      return 2;
+    } else if (spec) {
+      err(COPY_USAGE);
+      return 2;
+    } else {
+      spec = args[i];
+    }
+  }
+  if (!spec) {
+    err(COPY_USAGE);
+    return 2;
+  }
+  if (!/^[0-9]+$/.test(String(secs)) || Number(secs) > 600) {
+    err(`--clear 는 0~600 초: ${secs}`);
+    return 2;
+  }
+  secs = Number(secs);
+  const [name, f] = spec.split(':');
+  const field = f === undefined ? 'PW' : f.toUpperCase();
+  if (!C.NAME_RE.test(name) || name.startsWith('KS_')) {
+    err(`쓸 수 없는 이름: ${name}`);
+    return 44;
+  }
+  if (!['PW', 'USER'].includes(field)) {
+    err(`모르는 칸: ${field} (PW · USER)`);
+    return 44;
+  }
+  if (process.env.SSH_CONNECTION || process.env.SSH_TTY) {
+    err('SSH 접속에서는 복사하지 않습니다. 클립보드는 이 기기의 것이라 원격에서 붙여 넣을 수 없습니다');
+    return 1;
+  }
+  const clip = require('./lib/clip');
+  const pick = clip.pickTool();
+  if (pick.error) {
+    err(pick.error);
+    return 1;
+  }
+  const store = openStore();
+  let it = store.get(name, field === 'PW');
+  if (!it && process.env.KS_NOTICE !== '0' && (await autoPull('miss')) === 3) {
+    it = store.get(name, field === 'PW');
+  }
+  if (!it) {
+    err(`없음: keyring/${name}`);
+    return 44;
+  }
+  const value = field === 'PW' ? it.pw : it.user;
+  it.pw = null;
+  try {
+    clip.set(pick.tool, value);
+  } catch (e) {
+    err(`클립보드에 넣지 못함: ${e.message}`);
+    return 1;
+  }
+  const label = field === 'PW' ? '암호를' : '사용자 이름을';
+  if (!secs) {
+    out(`keyring/${name} 의 ${label} 클립보드에 복사했습니다. 자동으로 지우지 않습니다.`);
+    return 0;
+  }
+  // 이 명령이 끝나도 남는 뒤 프로세스로 비운다. 확인값(솔트 해시)은 환경 변수로 넘긴다(값 자체는 넘기지 않음)
+  const env = Object.assign({}, process.env, { KS_CLIP_CHECK: clip.checkOf(value) });
+  spawn(NODE, [SELF, 'clip-clear', pick.tool, String(secs)], { detached: true, stdio: 'ignore', env, cwd: '/' }).unref();
+  out(`keyring/${name} 의 ${label} 클립보드에 복사했습니다. ${secs}초 뒤 지웁니다.`);
+  return 0;
+}
+
+/** (내부) clip-clear 도구 초: 기다린 뒤 클립보드가 복사한 그 값이면 비운다 */
+async function cmdClipClear(args) {
+  const clip = require('./lib/clip');
+  const check = process.env.KS_CLIP_CHECK;
+  delete process.env.KS_CLIP_CHECK;
+  const [tool, secs] = args;
+  if (!clip.TOOLS[tool] || !/^[0-9]+$/.test(secs || '') || !check) {
+    return 2;
+  }
+  await new Promise((r) => setTimeout(r, Number(secs) * 1000));
+  try {
+    return clip.clearIfSame(tool, check) ? 0 : 1;
+  } catch (e) {
+    return 1;
+  }
+}
+
 // ── 동기화 ────────────────────────────────────────────────
 
 function syncLogFile() {
@@ -1152,7 +1257,7 @@ function cmdMigrate(args) {
 }
 
 /** 잠긴 상태를 만나면 잠금 해제 화면을 띄울 수 있는 명령(값을 읽거나 쓰는 사용자 명령, 표준 입력을 읽지 않는 것) */
-const LOCK_PROMPT = ['get', 'with', 'save', 'edit', 'rename', 'delete', 'sync', 'import'];
+const LOCK_PROMPT = ['get', 'with', 'copy', 'save', 'edit', 'rename', 'delete', 'sync', 'import'];
 
 /** 동기화 명령(잠기면 종료 코드 6 을 돌려줌. 예외가 아님) */
 function isSyncCmd(cmd, args) {
@@ -1212,6 +1317,8 @@ async function dispatch(cmd, args) {
     case 'edit': return cmdEdit(args);
     case 'delete': return cmdDelete(args);
     case 'with': return cmdWith(args);
+    case 'copy': return cmdCopy(args);
+    case 'clip-clear': return cmdClipClear(args);
     case 'sync': return cmdSync(args);
     case 'lock': return cmdLock();
     case 'unlock': return cmdUnlock(args);
@@ -1227,7 +1334,7 @@ async function dispatch(cmd, args) {
     case 'bitwarden': return cmdBitwarden(args);
     case 'folder': return cmdFolder(args);
     default:
-      out('사용: keyring.js list | get | save | edit | rename | delete | with | sync | lock | unlock | phone | status | setup | store | import | migrate | update | bitwarden | folder');
+      out('사용: keyring.js list | get | save | edit | rename | delete | with | copy | sync | lock | unlock | phone | status | setup | store | import | migrate | update | bitwarden | folder');
       return 2;
   }
 }

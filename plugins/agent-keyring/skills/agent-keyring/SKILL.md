@@ -1,6 +1,6 @@
 ---
 name: agent-keyring
-description: Agent keyring. When login automation (terminal DB/API/git, browser login fields, app logins) lacks working default auth (password manager autofill, logged-in session, SSO, gh auth, git credentials, SSH keys), or the user asks for the keyring, use IDs, passwords and tokens without exposing them in chat. Also save, look up, rename and delete them in the OS store (macOS Keychain, Windows Credential Manager, Linux Secret Service), sync with Bitwarden (optional, PCs and phones) or with offline internal PCs via an encrypted sync folder (optional), and import secrets from plaintext files (.env, .netrc). Triggers: "에이전트 키링", "키링", "키링에 저장해줘", "토큰 저장해줘", "키링 목록", "비밀 값 지워줘", ".env 비밀 값 옮겨줘", "키링 동기화해줘", "폴더 동기화 연결해줘", "내부망 PC 에서 키링 쓰기", "키링 잠금 켜줘", "키링 잠금 해제" (agent keyring, keyring, save to keyring, save token, list keyring, delete secret, move .env secrets, sync keyring, connect folder sync, keyring on internal PC, lock keyring, unlock keyring); also Jira, GitHub, DB, internal-system work when other auth fails
+description: Agent keyring. When login automation (terminal DB/API/git, browser login fields, app logins) lacks working default auth (autofill, logged-in session, SSO, gh auth, git credentials, SSH keys), or the user asks for the keyring, use IDs, passwords and tokens without exposing them in chat. Also save, look up, rename, delete and copy them to the clipboard in the OS store (macOS Keychain, Windows Credential Manager, Linux Secret Service), sync with Bitwarden (optional) or with offline PCs via an encrypted sync folder (optional), and import secrets from plaintext files (.env, .netrc). Triggers: "에이전트 키링", "키링", "키링에 저장해줘", "토큰 저장해줘", "키링 목록", "비밀 값 지워줘", ".env 비밀 값 옮겨줘", "키링 동기화해줘", "폴더 동기화 연결해줘", "내부망 PC 에서 키링 쓰기", "키링 잠금 켜줘", "키링 잠금 해제", "키링 암호 복사해줘" (agent keyring, keyring, save to keyring, save token, list keyring, delete secret, move .env secrets, sync keyring, connect folder sync, keyring on internal PC, lock keyring, unlock keyring); also Jira, GitHub, DB, internal-system work when other auth fails
 ---
 <!-- Translated from SKILL.ko.md (source). Edit the Korean file first, then update this file. -->
 
@@ -71,7 +71,7 @@ A `keyring/<NAME>` item can be passed to a command by name alone, without regist
 - Example: `keyring/GITHUB` → `GITHUB_USER`, `GITHUB_PW`; `keyring/DEV_DB` → `DEV_DB_USER`, `DEV_DB_PW`, `DEV_DB_URL`
 - Nothing is registered at shell startup. Load lines that 2.1.x and earlier added to `~/.zshrc` or the PowerShell profile do nothing (cleanup: `references/maintenance.md`)
 
-Never print, write to files, log or put in the conversation the value (password). If you need to check it, look only at its length or the exit code.
+Never print, write to files, log or put in the conversation the value (password). If you need to check it, look only at its length or the exit code. If the user wants to see a value, use Copy to clipboard below.
 
 ## Other tasks (documents to read when needed)
 For the requests and situations below, read the matching document in the skill folder first and follow it.
@@ -300,6 +300,35 @@ The AI never writes values directly as tool call arguments or characters to type
 - Send values only to the host of the item's website (`<NAME>_URL`). If the website is empty, use the value only when its purpose is clear from the memo or request
 - Do not echo or print variables. Only reference them inside the command. Do not run commands that print all environment variables, such as `env`, `set` or `printenv`, in the same scope
 - Do not write export lines or values to shell config files or script files
+
+## Copy to clipboard
+When the user wants to paste a value themselves and asks, for example, "copy the Naver password" or "put the GITHUB token on the clipboard", put the value on the clipboard.
+The value goes straight from the store to the clipboard and never enters the AI's conversation or output.
+```bash
+$D/copy.sh NAVER                                # macOS (password)
+$D/copy.sh NAVER:USER                           # macOS (user name)
+node $D/linux/keyring.js copy NAVER             # Linux · Termux
+$PS $D/windows/kc.ps1 copy NAVER                # Windows
+```
+- Run it only when the user asks to copy. Do not use it for login automation (Use section above)
+- If the user asks to "show" or "tell" a value, do not write it in the conversation; copy it with this command and say it is on the clipboard
+- The AI picks the item from the filtered list as in the List section. The only fields are the password (`PW`, default) and the user name (`:USER`)
+- The clipboard is cleared after 30 seconds. If something else was copied in the meantime, it is left alone.
+  Change the time with `--clear SECONDS` (Windows `-Clear SECONDS`, 0-600, 0 = never clear) only when the user names a time
+- The AI never reads the clipboard (`pbpaste`, `Get-Clipboard`, `termux-clipboard-get`, `wl-paste`, `xclip -o` and the like). Judge the result only by the exit code and the result line
+- Relay the result line (`keyring/NAVER 의 암호를 클립보드에 복사했습니다. 30초 뒤 지웁니다.`, "Copied the password of keyring/NAVER to the clipboard. It will be cleared in 30 seconds.") and tell the user to paste within that time
+- Exit codes
+  - 0: copied
+  - 6: locked. Handle it as in the lock steps of the Use section. Lock-exempt items are copied even while locked
+  - 44: missing item, invalid name or unknown field. 2: usage error
+  - 1: any other failure. Relay standard error as is
+- A command that came in over SSH does not copy (exit code 1). The clipboard belongs to the device that ran the command, so a remote user cannot paste from it
+- Linux needs a clipboard tool: on Termux the `termux-api` package and the Termux:API app; on desktops Wayland `wl-clipboard` or X11 `xclip` · `xsel`.
+  If none is present, relay the install hint from standard error. The AI does not install it
+- While the value is on the clipboard, other apps can read it too. Per-platform protection:
+  - macOS: kept on this Mac only (not handed to Universal Clipboard). Marked with `org.nspasteboard.ConcealedType` so clipboard history apps do not store it (only apps that honor the marker)
+  - Windows: marked to stay out of clipboard history (Win+V), cloud clipboard and clipboard monitor apps
+  - Android (Termux): it may stay in the keyboard app's clipboard history (Samsung Keyboard, Gboard), and Android 13 and later briefly show a copy preview (not checked on a device)
 
 ## Rename
 Changes only the name and keeps the other fields. If the new name exists, it stops, and it deletes the old item only after confirming the new item was saved.

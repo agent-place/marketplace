@@ -13,6 +13,7 @@ Read the macOS commands in SKILL.md and the other documents through the table be
 | `$D/edit.sh NAME [--user U] [--site S] [--memo M]` | `$K edit NAME [--user U] [--site S] [--memo M]` |
 | `$D/rename.sh OLD NEW`, `$D/delete.sh NAME` | `$K rename OLD NEW`, `$K delete NAME` |
 | `$D/with-keyring.sh NAME[:field+field] command ...` | `$K with NAME[:field+field] command ...` |
+| `$D/copy.sh NAME[:PW\|USER] [--clear SECONDS]` | `$K copy NAME[:PW\|USER] [--clear SECONDS]` (needs a clipboard tool, SKILL.md "Copy to clipboard") |
 | `$D/sync.sh` | `$K sync` |
 | `osascript -l JavaScript $D/bw.js setup` | `$K setup` |
 | `osascript -l JavaScript $D/bw.js folders`, `status`, `disconnect` | `$K bitwarden folders`, `status`, `disconnect` |
