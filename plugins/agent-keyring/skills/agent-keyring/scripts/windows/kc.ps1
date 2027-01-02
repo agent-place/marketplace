@@ -32,7 +32,8 @@
 #   powershell -File kc.ps1 lock             지금 잠근다. 잠금을 쓰지 않으면 임시 잠금(사용 차단, 값은 암호화하지 않음)을 건다(lock.ps1)
 #   powershell -File kc.ps1 unlock           승인 창(Windows Hello · 키링 PIN)을 띄워 잠금이나 임시 잠금을 푼다. SSH 터미널이면 그 터미널에서 PIN 을 받는다. 받지 못하면 6
 #   powershell -File kc.ps1 lock-status      잠금 상태 줄(비밀 값 없음). 켜기 · 끄기 · 설정은 셋업 창 잠금 탭(환경 변수 KS_SETUP_TAB=lock 이면 그 탭으로 엶)
-#   powershell -File kc.ps1 lock-sweep       (내부용) 상주 프로그램이 해제 뒤 한 번 부른다
+#   powershell -File kc.ps1 locale           Windows 표시 언어 이름(예: ko-KR). 창 언어 · 응답 언어 판정에 쓰는 값(AGENT_KEYRING_LANG 은 반영하지 않음)
+#   powershell -File kc.ps1 lock-sweep     (내부용) 상주 프로그램이 해제 뒤 한 번 부른다
 #   powershell -File kc.ps1 bw-unlock        표준 입력의 Bitwarden 마스터 암호로 금고 잠금 해제(셋업을 마친 뒤 · 시험용)
 #   powershell -File kc.ps1 status           서버 · 계정 · 잠금 해제 여부 · 동기화한 항목 수 · 마지막으로 받은 시각
 #   powershell -File kc.ps1 disconnect       Bitwarden 연결 해지(내부 항목 · 로컬 사본 · 기준 상태 · 설정을 지움, 자격 증명 관리자 항목과 금고는 그대로)
@@ -96,9 +97,19 @@ $script:KsPrefix = 'keyring/'
 # 창에 보이는 글만 바꾼다. 표준 출력 줄과 오류 메시지 원문은 한글 그대로 둔다(SKILL.md · 시험이 그 문구로 판단).
 # bw.ps1 이 불러올 때 칸 이름 표를 만들므로 bw.ps1 보다 먼저 정의한다
 
-# 창 언어(ko | en). AGENT_KEYRING_LANG 이 ko · en 이면(대소문자 무시) 그 값, 아니면 UI 문화 이름으로 판정한다.
+# Windows 표시 언어 이름(예: ko-KR). 사용자 기본 UI 언어(GetUserDefaultUILanguage, 설정 > 시간 및 언어 > Windows 표시 언어)를 쓴다.
+#   CurrentUICulture(Get-UICulture) 는 프로세스마다 다를 수 있어 쓰지 않는다(실측: 한국어 Windows 의 powershell.exe 5.1 에서 en-US).
+#   네이티브 함수를 부를 수 없을 때만 CurrentUICulture
+function Get-KsOsUiCulture {
+    $n = ''
+    if ('KsWin' -as [type]) { try { $n = [KsWin]::UiLanguage() } catch { $n = '' } }
+    if ($n) { return $n }
+    return [Globalization.CultureInfo]::CurrentUICulture.Name
+}
+
+# 창 언어(ko | en). AGENT_KEYRING_LANG 이 ko · en 이면(대소문자 무시) 그 값, 아니면 Windows 표시 언어 이름으로 판정한다.
 #   ko 로 시작하거나 비었거나(불변 문화) C · POSIX · C.* 이면 ko(지금 동작, 시험 환경), 그 밖에는 en. 시험은 문화 이름 · 환경 변수 값을 직접 준다
-function Get-KsUiLang([string]$Culture = [Globalization.CultureInfo]::CurrentUICulture.Name, [string]$Override = $env:AGENT_KEYRING_LANG) {
+function Get-KsUiLang([string]$Culture = (Get-KsOsUiCulture), [string]$Override = $env:AGENT_KEYRING_LANG) {
     $o = "$Override".Trim().ToLowerInvariant()
     if ($o -eq 'ko' -or $o -eq 'en') { return $o }
     $c = "$Culture".Trim()
@@ -873,6 +884,7 @@ switch ($Command) {
     'lock' { try { Lock-KsNow } catch { [Console]::Error.WriteLine((Get-KsInnerMessage $_)); exit (Get-KsErrorCode $_) } }
     'unlock' { try { Invoke-KsUnlockCommand } catch { [Console]::Error.WriteLine((Get-KsInnerMessage $_)); exit (Get-KsErrorCode $_) } }
     'lock-status' { try { Get-KsLockStatus } catch { [Console]::Error.WriteLine((Get-KsInnerMessage $_)); exit (Get-KsErrorCode $_) } }
+    'locale' { Get-KsOsUiCulture }
     'lock-sweep' { try { Invoke-KsLockSweep } catch { Write-Output (Get-KsInnerMessage $_); exit (Get-KsErrorCode $_) } }
     'bw-unlock' {
         try { Invoke-KsBwUnlock ((Read-KsStdin) -replace '\r?\n$', '') } catch { [Console]::Error.WriteLine($_.Exception.Message); exit (Get-KsErrorCode $_) }
@@ -946,7 +958,7 @@ switch ($Command) {
         Get-KsFolderStatus
     }
     default {
-        Write-Error '사용: kc.ps1 list [-Query 요청 [-Top N]] [-Site 주소] [-Match 단어] [-Any] [-Save keyring/NAME -SaveUser U -SaveSite S -SaveMemo M] | get NAME user|site|memo | copy NAME[:PW|USER] [-Clear 초] | edit NAME [-EditUser U] [-EditSite S] [-EditMemo M] | rename OLD NEW | delete NAME | migrate [-DryRun] | put | setup | lock | unlock | lock-status | bw-unlock | status | disconnect | folders [폴더,폴더] | folder-connect | folder-disconnect [--remove-file] | folder-status [--fresh] | uninstall'
+        Write-Error '사용: kc.ps1 list [-Query 요청 [-Top N]] [-Site 주소] [-Match 단어] [-Any] [-Save keyring/NAME -SaveUser U -SaveSite S -SaveMemo M] | get NAME user|site|memo | copy NAME[:PW|USER] [-Clear 초] | edit NAME [-EditUser U] [-EditSite S] [-EditMemo M] | rename OLD NEW | delete NAME | migrate [-DryRun] | put | setup | lock | unlock | lock-status | locale | bw-unlock | status | disconnect | folders [폴더,폴더] | folder-connect | folder-disconnect [--remove-file] | folder-status [--fresh] | uninstall'
         exit 2
     }
 }

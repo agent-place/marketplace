@@ -16,7 +16,7 @@ If the user asks for a reply language in the conversation (e.g. "reply in Englis
 Decide the locale-based language once per session, with the same rule as the save window and setup window.
 - Locale value
   - macOS: the first preferred language (first value of `defaults read -g AppleLanguages`)
-  - Windows: the display language (PowerShell `(Get-UICulture).Name`)
+  - Windows: the Windows display language (output of `$PS $D/windows/kc.ps1 locale`, the user's default UI language). Do not use PowerShell `Get-UICulture` (Windows PowerShell 5.1 can return `en-US` even on Korean Windows)
   - Linux and Termux: the first non-empty value of `LC_ALL`, `LC_MESSAGES`, `LANG`
 - If the environment variable `AGENT_KEYRING_LANG` is `ko` or `en`, use that language (Korean or English) instead of the locale value
 - If the locale value is `ko` (`ko-KR`, `ko_KR.UTF-8`, etc.), empty, `C` or `POSIX`, or starts with `C.` (e.g. `C.UTF-8`), reply in Korean. Otherwise reply in the language of the locale value (e.g. English for `en-US`)
