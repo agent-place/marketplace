@@ -17,6 +17,8 @@
 - 키링 삭제 준비: "키링 삭제해줘" 라고 하면 플러그인을 지우기 전에 정리 명령을 실행한다. 확인 창에서 동의하면 잠금을 끄고 모든 값을 되돌린 뒤 git 연결을 해지하고 상주 프로그램을 끝낸다. 하나라도 되돌리지 못하면 멈추고 지우지 말라고 알린다
   - 명령: macOS `bw.js uninstall`, 리눅스 `keyring.js uninstall`, Windows `kc.ps1 uninstall`. 저장한 항목은 남기고, 동기화 연결 정보와 설정은 고른 경우에만 지운다
   - 정리하지 않고 잠근 채 지웠으면 같은 기기에 다시 설치한 뒤 정리 명령을 실행한다
+- Windows: 한국어 Windows 에서 저장 창 · 셋업 창이 영문으로 뜨던 문제. 창 언어를 PowerShell 의 UI 문화(`Get-UICulture`)로 정했는데, Windows PowerShell 5.1 은 표시 언어가 한국어여도 `en-US` 를 돌려줄 수 있었다. 이제 Windows 표시 언어(사용자 기본 UI 언어, 설정 > 시간 및 언어 > Windows 표시 언어)를 따른다. `AGENT_KEYRING_LANG` 우선은 그대로
+  - 새 명령 `kc.ps1 locale`: 판정에 쓰는 Windows 표시 언어 이름(예: `ko-KR`). 에이전트의 응답 언어도 이 값으로 정한다
 - 올릴 때: Windows 의 `kc.ps1 unlock` 은 이제 키링 잠금 해제다. Bitwarden 마스터 암호를 넣던 예전 `unlock` 은 `kc.ps1 bw-unlock` 으로 바뀌었다
 - 올릴 때: 3.10.0 이하 상주 프로그램은 잠긴 뒤 다음 요청 때 새 버전으로 바뀐다(열려 있는 동안은 예전 규칙대로 최대 시간이 지나면 끝남). 바로 바꾸려면 메뉴 막대의 `키링 끝내기`
 

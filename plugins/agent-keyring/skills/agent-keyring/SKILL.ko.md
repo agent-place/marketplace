@@ -15,7 +15,7 @@ description: 에이전트 키링. 로그인 자동화(터미널 DB 접속 · API
 로케일에 따른 언어는 세션마다 한 번, 저장 창 · 셋업 창과 같은 규칙으로 정한다.
 - 로케일 값
   - macOS: 첫 번째 선호 언어(`defaults read -g AppleLanguages` 의 첫 값)
-  - Windows: 표시 언어(PowerShell `(Get-UICulture).Name`)
+  - Windows: Windows 표시 언어(`$PS $D/windows/kc.ps1 locale` 의 출력, 사용자 기본 UI 언어). PowerShell `Get-UICulture` 는 쓰지 않는다(Windows PowerShell 5.1 은 한국어 Windows 에서도 `en-US` 를 돌려줄 수 있음)
   - 리눅스 · Termux: `LC_ALL` · `LC_MESSAGES` · `LANG` 중 처음 비어 있지 않은 값
 - 환경 변수 `AGENT_KEYRING_LANG` 이 `ko` 또는 `en` 이면 로케일 값 대신 그 언어(한국어 · 영어)로 정한다
 - 로케일 값이 `ko`(`ko-KR` · `ko_KR.UTF-8` 등)이거나, 비었거나, `C` · `POSIX` 이거나, `C.`(예: `C.UTF-8`)로 시작하면 한국어로 답한다. 그 밖에는 로케일 값의 언어로 답한다(예: `en-US` 는 영어)

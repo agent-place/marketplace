@@ -1112,4 +1112,24 @@ public static class KsWin
     }
 
     public static void FreeIcon(IntPtr h) { try { DestroyIcon(h); } catch (Exception) { } }
+
+    [DllImport("kernel32.dll")] private static extern ushort GetUserDefaultUILanguage();
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] private static extern int LCIDToLocaleName(uint lcid, StringBuilder name, int size, uint flags);
+
+    /// <summary>
+    /// 사용자의 Windows 표시 언어 이름(예: ko-KR). 알 수 없으면 빈 문자열.
+    /// CurrentUICulture · GetUserPreferredUILanguages 는 프로세스마다 다를 수 있다
+    /// (실측: 한국어 Windows 의 powershell.exe 5.1 에서 en-US, pwsh 7 에서는 ko-KR). GetUserDefaultUILanguage 는 둘 다 ko-KR
+    /// </summary>
+    public static string UiLanguage()
+    {
+        try
+        {
+            ushort id = GetUserDefaultUILanguage();
+            if (id == 0) return "";
+            StringBuilder b = new StringBuilder(85);
+            return LCIDToLocaleName(id, b, b.Capacity, 0) > 0 ? b.ToString() : "";
+        }
+        catch (Exception) { return ""; }
+    }
 }
