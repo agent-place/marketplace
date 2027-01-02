@@ -98,7 +98,19 @@
     "잠금 제외": "Lock exempt",
     "{0}개": "{0} item(s)",
     "잠금 제외 항목": "Lock-exempt items",
-    "고른 항목은 암호화하지 않고, 잠겨 있어도 승인 없이 사용합니다.": "Selected items are not encrypted and can be used without approval even when locked."
+    "고른 항목은 암호화하지 않고, 잠겨 있어도 승인 없이 사용합니다.": "Selected items are not encrypted and can be used without approval even when locked.",
+    "키링 폰 승인": "Keyring Phone Approval",
+    "키링 폰 승인 등록": "Register Keyring Phone Approval",
+    "이 PC 에 키링 폰 승인을 등록합니다": "Registering keyring phone approval on this PC",
+    "이 PC 에 키링 폰 승인을 등록할까요?": "Register keyring phone approval on this PC?",
+    "폰 카메라로 QR 을 찍거나 [링크 복사]로 링크를 폰에 보내 여십시오. 지문으로 승인하면 풀립니다. 직접 요청하지 않았으면 취소하십시오.": "Scan the QR code with the phone camera, or send the link to the phone with [Copy link] and open it. Approving with the fingerprint releases it. If you did not request this, cancel.",
+    "폰 카메라로 QR 을 찍거나 [링크 복사]로 링크를 폰에 보내 여십시오. 패스키를 고르거나 만든 뒤 지문으로 승인하면 등록됩니다.": "Scan the QR code with the phone camera, or send the link to the phone with [Copy link] and open it. Pick or create the passkey, then approve with the fingerprint to register.",
+    "링크 복사": "Copy link",
+    "링크를 복사했습니다": "Copied the link",
+    "링크를 복사하지 못했습니다. 칸에서 직접 복사하십시오": "Could not copy the link. Copy it from the box",
+    "남은 시간 {0}": "Time left {0}",
+    "나중에": "Later",
+    "Windows Hello (설정 필요)": "Windows Hello (setup needed)"
   },
   "patterns": [
     [
@@ -444,6 +456,70 @@
     [
       "^키링이 잠겨 있습니다\\. kc\\.ps1 unlock 으로 승인한 뒤 다시 시도하십시오\\.$",
       "The keyring is locked. Approve with kc.ps1 unlock, then try again."
+    ],
+    [
+      "^폰 승인: 등록됨 \\(패스키 ([A-Za-z0-9_-]+)\\)$",
+      "Phone approval: registered (passkey $1)"
+    ],
+    [
+      "^폰 승인: 등록됨 \\(패스키 ([A-Za-z0-9_-]+), 임시 잠금용\\)$",
+      "Phone approval: registered (passkey $1, for the temporary lock)"
+    ],
+    [
+      "^폰 승인: 등록 안 됨 · 저장하면 등록 화면이 이어집니다$",
+      "Phone approval: not registered · saving continues to registration"
+    ],
+    [
+      "^폰 승인: 등록 안 됨 · 잠금을 켜고 저장하면 등록 화면이 이어집니다 \\(임시 잠금용: kc\\.ps1 phone add\\)$",
+      "Phone approval: not registered · turn the lock on and save to continue to registration (for the temporary lock: kc.ps1 phone add)"
+    ],
+    [
+      "^폰 승인을 등록했습니다 \\(패스키 ([A-Za-z0-9_-]+)\\)$",
+      "Registered phone approval (passkey $1)"
+    ],
+    [
+      "^폰 승인을 등록했습니다 \\(패스키 ([A-Za-z0-9_-]+), 임시 잠금용\\)$",
+      "Registered phone approval (passkey $1, for the temporary lock)"
+    ],
+    [
+      "^폰 승인을 등록하지 않았습니다 \\(나중에 등록: kc\\.ps1 phone add\\)$",
+      "Phone approval was not registered (register later: kc.ps1 phone add)"
+    ],
+    [
+      "^폰 승인으로 임시 잠금을 풀었습니다$",
+      "Released the temporary lock with phone approval"
+    ],
+    [
+      "^폰 승인으로 키링 잠금을 해제했습니다$",
+      "Unlocked the keyring with phone approval"
+    ],
+    [
+      "^폰 응답을 시간 안에 받지 못했습니다$",
+      "No phone response arrived in time"
+    ],
+    [
+      "^폰 승인 요청이 취소됐습니다$",
+      "The phone approval request was cancelled"
+    ],
+    [
+      "^폰 승인 요청이 다른 요청으로 바뀌었습니다$",
+      "The phone approval request was replaced by another request"
+    ],
+    [
+      "^폰 승인 값을 확인하지 못했습니다$",
+      "Could not verify the phone approval"
+    ],
+    [
+      "^폰 승인 등록이 그 사이 바뀌었습니다$",
+      "The phone approval registration changed in the meantime"
+    ],
+    [
+      "^폰 승인을 저장하지 못했습니다: (.+)$",
+      "Could not save phone approval: $1"
+    ],
+    [
+      "^Windows Hello 가 설정돼 있지 않습니다\\. Windows 설정의 로그인 옵션을 열었습니다\\. Hello PIN\\(또는 지문 · 얼굴\\)을 설정한 뒤 다시 \\[저장\\]하십시오\\. Hello 없이 쓰려면 키링 PIN 을 고르십시오$",
+      "Windows Hello is not set up. Opened the sign-in options in Windows Settings. Set up a Hello PIN (or fingerprint, face), then press [Save] again. To go without Hello, choose the keyring PIN"
     ]
   ]
 }

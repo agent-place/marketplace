@@ -2408,11 +2408,18 @@ function phoneForget() {
   removePath(`${CONF_DIR}/phone-qr.png`);
 }
 
-/** 폰 승인 상태 줄(등록 여부 · 마지막 요청). 비밀 값 없음 */
+/** 임시 잠금용 폰 승인 등록(설정 폴더 phone-hold.json, keyring 이 씀)의 패스키 ID 앞 8자. 없으면 빈 문자열 */
+function holdPhoneCred() {
+  const ph = readJsonSafe(`${CONF_DIR}/phone-hold.json`);
+  return ph && typeof ph.cred === 'string' ? ph.cred.slice(0, 8) : '';
+}
+
+/** 폰 승인 상태 줄(등록 여부 · 마지막 요청). 비밀 값 없음. 잠금을 쓰지 않으면 임시 잠금용 등록을 보인다 */
 function phoneLines() {
   const lines = [];
-  const cred = lockPhoneCred();
-  lines.push(cred ? `폰 승인: 등록됨 (패스키 ${cred}, lock.sh unlock --phone)` : '폰 승인: 등록 안 됨 (lock.sh phone add)');
+  const hold = !lockOn();
+  const cred = hold ? holdPhoneCred() : lockPhoneCred();
+  lines.push(cred ? `폰 승인: 등록됨 (패스키 ${cred}${hold ? ', 임시 잠금용' : ''}, lock.sh unlock --phone)` : '폰 승인: 등록 안 됨 (lock.sh phone add)');
   const st = readJsonSafe(`${CONF_DIR}/phone.json`);
   if (st && st.state === 'waiting' && typeof st.exp === 'number' && st.exp > Math.floor(Date.now() / 1000)) {
     lines.push(`폰 응답 기다리는 중: ${shortTime(st.exp * 1000)}까지 (lock.sh phone wait)`);
@@ -2449,9 +2456,9 @@ function lockStatus() {
     if (holdOn()) {
       const h = readJsonSafe(`${CONF_DIR}/hold.json`);
       const at = h && typeof h.at === 'number' ? ` (${shortTime(h.at * 1000)})` : '';
-      return `잠금: 사용 안 함, 임시 잠금(사용 차단) 걸림${at} (lock.sh unlock)`;
+      return [`잠금: 사용 안 함, 임시 잠금(사용 차단) 걸림${at} (lock.sh unlock)`].concat(phoneLines()).join('\n');
     }
-    return '잠금: 사용 안 함';
+    return ['잠금: 사용 안 함'].concat(phoneLines()).join('\n');
   }
   // 잠금 제외 항목(잠겨 있어도 승인 없이 쓰임)
   const ex = lockExemptNames();
@@ -5707,9 +5714,7 @@ function confirmPhoneReplace(app, cred) {
  * 이미 등록돼 있으면 재등록 확인 창 뒤 --replace. 등록하면 0, [나중에] · 거부 · 시간 초과 6, 화면 없는 세션 · 그 밖의 실패는 keyring 의 종료 코드
  */
 function cmdPhoneAdd(args) {
-  if (!kcExists(LOCK_ITEM)) {
-    throw new KsError('키링 잠금이 켜져 있지 않습니다. 셋업 창 잠금 탭에서 잠금을 켜고 저장하면 폰 승인 등록 화면이 이어집니다', 1);
-  }
+  // 잠금을 쓰지 않으면 keyring phone-add 가 임시 잠금용으로 등록한다(Touch ID 승인 뒤, 등록은 설정 폴더 phone-hold.json)
   ObjC.import('Cocoa');
   const app = $.NSApplication.sharedApplication;
   app.setActivationPolicy($.NSApplicationActivationPolicyAccessory);
@@ -5761,7 +5766,7 @@ function installEditMenu(app) {
 
 // 동기화 · 설정을 지울 때 지우는 설정 폴더의 이름. 모르는 파일과 2.x 가 남긴 파일(sync-repo 등)은 지우지 않고 알린다
 const UNINSTALL_FILES = ['config.json', 'bitwarden', 'folder', 'orig.json', 'last-sync.log', 'last-sync.started', 'pull.out', 'pull.out.done',
-  'phone.json', 'phone-qr.png', 'agent.sock', 'agent-exit.json', 'unlock.lock'];
+  'phone.json', 'phone-qr.png', 'phone-hold.json', 'agent.sock', 'agent-exit.json', 'unlock.lock'];
 
 /**
  * 삭제 준비 확인 창. 할 일을 보이고, 체크 상자(기본 해제)로 동기화 연결 정보와 설정도 지울지 고른다.

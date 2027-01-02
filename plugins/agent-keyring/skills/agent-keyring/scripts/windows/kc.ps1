@@ -31,6 +31,12 @@
 #                                            결과 줄(연결 · 첫 동기화 · 해지)을 출력한다. 닫으면 종료 코드 1
 #   powershell -File kc.ps1 lock             지금 잠근다. 잠금을 쓰지 않으면 임시 잠금(사용 차단, 값은 암호화하지 않음)을 건다(lock.ps1)
 #   powershell -File kc.ps1 unlock           승인 창(Windows Hello · 키링 PIN)을 띄워 잠금이나 임시 잠금을 푼다. SSH 터미널이면 그 터미널에서 PIN 을 받는다. 받지 못하면 6
+#                                            SSH 등 창을 띄울 수 없는 곳이고 폰 승인을 등록했으면 폰 승인 링크를 낸다(-Phone 과 같음)
+#   powershell -File kc.ps1 unlock -Phone    폰 승인 링크를 출력하고 바로 끝난다(phone.ps1). 결과는 phone wait. 등록하지 않았으면 3, 이미 열려 있거나 잠금을 쓰지 않으면 링크 없이 0
+#   powershell -File kc.ps1 phone add [-Replace] [-Page URL]  폰 승인 등록(이 PC 앞에서): 승인 창 뒤 등록 창(QR · 링크). 잠금을 쓰지 않으면 임시 잠금용.
+#                                            등록 0, [나중에] · 거부 · 시간 초과 6, 이미 등록됨 3(-Replace 로 다시 등록), SSH 1, 주소 형식 오류 2
+#   powershell -File kc.ps1 phone remove     폰 승인 등록 삭제(인증 없음: 보안을 낮추지 않음)
+#   powershell -File kc.ps1 phone wait [초]  마지막 폰 요청(해제 · 등록)의 결과를 기다린다. 0 성공, 6 거부 · 시간 초과(표준 오류에 이유), 1 기다리는 요청 없음. 초를 주지 않으면 310초
 #   powershell -File kc.ps1 lock-status      잠금 상태 줄(비밀 값 없음). 켜기 · 끄기 · 설정은 셋업 창 잠금 탭(환경 변수 KS_SETUP_TAB=lock 이면 그 탭으로 엶)
 #   powershell -File kc.ps1 locale           Windows 표시 언어 이름(예: ko-KR). 창 언어 · 응답 언어 판정에 쓰는 값(AGENT_KEYRING_LANG 은 반영하지 않음)
 #   powershell -File kc.ps1 lock-sweep     (내부용) 상주 프로그램이 해제 뒤 한 번 부른다
@@ -46,7 +52,8 @@
 # -Site · -Match 는 별칭. 이 파일을 점 소싱하면 param 변수가 부른 쪽 변수를 덮으므로(save.ps1 의 $Site 등) 겹치지 않는 이름을 쓴다
 param([string]$Command, [string]$Name, [string]$Arg, [switch]$DryRun, [Alias('Site')][string]$ListSite, [Alias('Match')][string]$ListMatch,
     [Alias('Any')][switch]$ListAny, [Alias('Query')][string]$ListQuery, [Alias('Top')][int]$ListTop = 0, [Alias('Save')][string]$SaveTitle, [string]$SaveUser = '', [string]$SaveSite = '', [string]$SaveMemo = '',
-    [string]$EditUser, [string]$EditSite, [string]$EditMemo, [Alias('Clear')][int]$CopyClear = 30)
+    [string]$EditUser, [string]$EditSite, [string]$EditMemo, [Alias('Clear')][int]$CopyClear = 30,
+    [Alias('Phone')][switch]$UnlockPhone, [Alias('Replace')][switch]$PhoneReplace, [Alias('Page')][string]$PhonePage)
 
 # 2.0.0 이하의 KsCred(UTF-16 저장)가 같은 세션에 올라와 있어도 섞이지 않게 이름을 바꿈
 # 네이티브 코드(ks.cs: 자격 증명 관리자 · HTTPS · Argon2id · Bitwarden v2 암호화).
@@ -65,12 +72,12 @@ function Import-KsNative {
         $refs = @([Net.Http.HttpClient], [Security.Cryptography.X509Certificates.X509Certificate2], [Security.Cryptography.X509Certificates.X509Chain],
             [Net.Security.SslPolicyErrors], [Net.ServicePointManager], [Net.SecurityProtocolType], [Collections.CollectionBase],
             [Security.Cryptography.Aes], [Security.Cryptography.SHA256], [Security.Cryptography.CryptographicException],
-            [Collections.Generic.List[byte]], [Runtime.InteropServices.Marshal], [Uri], [Text.Encoding], [Object]) |
+            [Collections.Generic.List[byte]], [Runtime.InteropServices.Marshal], [Uri], [Text.Encoding], [Object], [Numerics.BigInteger]) |
             ForEach-Object { $_.Assembly.Location } | Select-Object -Unique
         # 참조를 지정하면 기본 참조 일부가 빠지므로 컬렉션 · 상호 운용 어셈블리를 이름으로 더한다
-        $refs = @($refs) + @('System.Collections', 'System.Runtime.InteropServices', 'System.Security.Cryptography', 'Microsoft.Win32.Primitives', 'System.Text.Encoding.Extensions')
+        $refs = @($refs) + @('System.Collections', 'System.Runtime.InteropServices', 'System.Security.Cryptography', 'Microsoft.Win32.Primitives', 'System.Text.Encoding.Extensions', 'System.Threading', 'System.Threading.Tasks')
     } else {
-        $refs = @('System.Net.Http', 'System.Core')
+        $refs = @('System.Net.Http', 'System.Core', 'System.Numerics')
     }
     $root = $env:LOCALAPPDATA
     if (-not $root) { $root = [IO.Path]::GetTempPath() }
@@ -162,6 +169,8 @@ function Get-KsText([string]$Text) {
 . (Join-Path $PSScriptRoot 'folder.ps1')
 # 잠금(값 암호화 · 승인 · 상주 프로그램 연결)과 임시 잠금
 . (Join-Path $PSScriptRoot 'lock.ps1')
+# 폰 승인(폰 패스키 지문으로 잠금 · 임시 잠금 풀기)
+. (Join-Path $PSScriptRoot 'phone.ps1')
 
 # 설정 폴더(%APPDATA%\agent-keyring, 시험용 KS_CONF_DIR)
 function Get-KsConfDir {
@@ -882,7 +891,30 @@ switch ($Command) {
         $r
     }
     'lock' { try { Lock-KsNow } catch { [Console]::Error.WriteLine((Get-KsInnerMessage $_)); exit (Get-KsErrorCode $_) } }
-    'unlock' { try { Invoke-KsUnlockCommand } catch { [Console]::Error.WriteLine((Get-KsInnerMessage $_)); exit (Get-KsErrorCode $_) } }
+    'unlock' {
+        if ($Name -or $args.Count) { [Console]::Error.WriteLine('사용: kc.ps1 unlock [-Phone]'); exit 2 }
+        try { if ($UnlockPhone) { Invoke-KsPhoneUnlock } else { Invoke-KsUnlockCommand } } catch { [Console]::Error.WriteLine((Get-KsInnerMessage $_)); exit (Get-KsErrorCode $_) }
+    }
+    'phone' {
+        $usage = '사용: kc.ps1 phone add [-Replace] [-Page URL] | phone remove | phone wait [초]'
+        $rest = @(@($Arg) + @($args) | Where-Object { $_ })
+        if ($Name -ceq 'wait' -and ($rest.Count -eq 0 -or ($rest.Count -eq 1 -and $rest[0] -cmatch '^[0-9]{1,5}$')) -and -not $PhoneReplace -and -not $PhonePage) {
+            $r = Wait-KsPhoneResult $(if ($rest.Count) { [int]$rest[0] } else { -1 })
+            if ($r.Code -eq 0) { $r.Msg } else { [Console]::Error.WriteLine($r.Msg) }
+            exit $r.Code
+        }
+        if ($Name -ceq 'remove' -and -not $rest.Count -and -not $PhoneReplace -and -not $PhonePage) {
+            try { if (Remove-KsPhoneReg) { '폰 승인 등록을 지웠습니다' } else { '폰 승인이 등록돼 있지 않습니다' } } catch { [Console]::Error.WriteLine((Get-KsInnerMessage $_)); exit 1 }
+            exit 0
+        }
+        if ($Name -ceq 'add' -and -not $rest.Count) {
+            try { $r = Invoke-KsPhoneAdd ([bool]$PhoneReplace) $PhonePage } catch { Write-Output (Get-KsInnerMessage $_); exit 1 }
+            $r.Lines
+            exit $r.Code
+        }
+        Write-Output $usage
+        exit 2
+    }
     'lock-status' { try { Get-KsLockStatus } catch { [Console]::Error.WriteLine((Get-KsInnerMessage $_)); exit (Get-KsErrorCode $_) } }
     'locale' { Get-KsOsUiCulture }
     'lock-sweep' { try { Invoke-KsLockSweep } catch { Write-Output (Get-KsInnerMessage $_); exit (Get-KsErrorCode $_) } }
@@ -958,7 +990,7 @@ switch ($Command) {
         Get-KsFolderStatus
     }
     default {
-        Write-Error '사용: kc.ps1 list [-Query 요청 [-Top N]] [-Site 주소] [-Match 단어] [-Any] [-Save keyring/NAME -SaveUser U -SaveSite S -SaveMemo M] | get NAME user|site|memo | copy NAME[:PW|USER] [-Clear 초] | edit NAME [-EditUser U] [-EditSite S] [-EditMemo M] | rename OLD NEW | delete NAME | migrate [-DryRun] | put | setup | lock | unlock | lock-status | locale | bw-unlock | status | disconnect | folders [폴더,폴더] | folder-connect | folder-disconnect [--remove-file] | folder-status [--fresh] | uninstall'
+        Write-Error '사용: kc.ps1 list [-Query 요청 [-Top N]] [-Site 주소] [-Match 단어] [-Any] [-Save keyring/NAME -SaveUser U -SaveSite S -SaveMemo M] | get NAME user|site|memo | copy NAME[:PW|USER] [-Clear 초] | edit NAME [-EditUser U] [-EditSite S] [-EditMemo M] | rename OLD NEW | delete NAME | migrate [-DryRun] | put | setup | lock | unlock [-Phone] | phone add [-Replace] | phone remove | phone wait [초] | lock-status | locale | bw-unlock | status | disconnect | folders [폴더,폴더] | folder-connect | folder-disconnect [--remove-file] | folder-status [--fresh] | uninstall'
         exit 2
     }
 }

@@ -1,12 +1,15 @@
 ﻿# agent-keyring 잠금 상주 프로그램 (Windows). 승인(Windows Hello 또는 키링 PIN)을 받아 마스터 키를 이 프로세스의 메모리에만 두고, 명령의 요청으로 값을 풀고 암호화한다.
 # lock.ps1 의 Start-KsAgent 가 숨은 Windows PowerShell 5.1(-STA)로 띄운다. 별도 실행 파일 없음. 직접 실행하지 않는다
 #   agent.ps1 -ConfDir 폴더                 상주. 알림 영역에 아이콘(잠금 해제 · 지금 잠그기 · 설정 · 종료)
-#   agent.ps1 -ConfDir 폴더 -HoldRelease    임시 잠금 풀기 승인만 받고 끝낸다. 승인하면 hold.json 을 지우고 0, 아니면 6
+#   agent.ps1 -ConfDir 폴더 -HoldRelease    임시 잠금 풀기 승인만 받고 끝낸다. 승인하면 hold.json 을 지우고 0, 아니면 6.
+#                                          Windows Hello 를 쓸 수 없고 폰 승인을 등록했으면 확인 창 대신 폰 승인 창(phone.ps1 Show-KsPhoneForm)
+#   agent.ps1 -ConfDir 폴더 -HoldRelease -Purpose register   임시 잠금용 폰 승인 등록 전 본인 확인(Windows Hello, 쓸 수 없으면 확인 창). hold.json 은 그대로. 승인 0, 아니면 6
+#   agent.ps1 -ConfDir 폴더 -PhoneServe 작업ID -PhoneOp reg|unlock [-PhonePage 주소]   폰 응답 대기 프로세스(phone.ps1 Invoke-KsPhoneServe)
 # 잠그는 때: 마지막 사용 후 시간 · 최대 유지 시간(상한 30일) · 화면 잠금 · 사용자 전환 · 절전 · 잠금 요청 · KS_LOCK 이 바뀜. 잠가도 상주 프로그램과 아이콘은 남는다
-# 요청(JSON 한 줄, 이 사용자만 여는 이름 있는 파이프): status · unlock · open · seal · lock · auth · enable · settings · forget · quit
+# 요청(JSON 한 줄, 이 사용자만 여는 이름 있는 파이프): status · unlock · open · seal · lock · auth · enable · settings · forget · quit · phone-open · phone-wrap
 #   마스터 키는 응답에 넣지 않는다. 값 · PIN 은 로그 · 파일에 남기지 않는다
 # 창(Windows Forms)이 없는 곳(시험용 리눅스 컨테이너)에서는 아이콘 없이 돌고, 승인 창이 필요한 요청은 종료 코드 6 으로 답한다
-param([string]$ConfDir, [switch]$HoldRelease)
+param([string]$ConfDir, [switch]$HoldRelease, [string]$Purpose, [string]$PhoneServe, [string]$PhoneOp, [string]$PhonePage)
 
 $ErrorActionPreference = 'Stop'
 $script:KsAgentHold = [bool]$HoldRelease
@@ -17,7 +20,12 @@ $env:SSH_CONNECTION = $null
 $env:SSH_TTY = $null
 . (Join-Path $PSScriptRoot 'kc.ps1')
 
-$script:A = @{ Mk = $null; Text = ''; Next = ''; Method = ''; Idle = 0L; Max = 0L; UnlockedAt = $null; LastUse = $null; Declined = 0L; Act = ''; Quit = $false; Ui = $false; Icon = $null; Menu = $null; Shown = '' }
+if ($PhoneServe) {
+    try { Invoke-KsPhoneServe $PhoneServe $PhoneOp $PhonePage } catch { }
+    exit 0
+}
+
+$script:A = @{ Mk = $null; Text = ''; Next = ''; Method = ''; Idle = 0L; Max = 0L; UnlockedAt = $null; LastUse = $null; Declined = 0L; RegAllow = $null; Act = ''; Quit = $false; Ui = $false; Icon = $null; Menu = $null; Shown = '' }
 $script:KsAskSec = 60
 
 try {
@@ -256,7 +264,7 @@ function New-KsLockConf([byte[]]$Mk, [string]$Method, [string]$Pin) {
         $wrap['salt'] = [Convert]::ToBase64String((Get-KsRandom 16))
         $kek = Get-KsPinKek $Pin $kdf $wrap['salt']
     } else {
-        if (-not (Test-KsHello)) { throw (New-KsSetupError '이 PC 에서 Windows Hello 를 쓸 수 없습니다. Windows 설정에서 Hello 를 등록하거나 키링 PIN 을 고르십시오' 'method') }
+        if (-not (Test-KsHello)) { throw (New-KsHelloSetupError) }
         $c['key'] = 'agent-keyring-' + (-join ((Get-KsRandom 8) | ForEach-Object { $_.ToString('x2') }))
         $c['challenge'] = -join ((Get-KsRandom 32) | ForEach-Object { $_.ToString('x2') })
         try {
@@ -296,8 +304,12 @@ function Lock-KsAgent([string]$Reason) {
     $script:A.Mk = $null
     $script:A.Text = ''
     $script:A.Next = ''
+    $script:A.RegAllow = $null
     Write-KsExit $Reason
 }
+
+# 폰 승인 등록(phone-wrap)을 받을 수 있는 때: 승인(auth · enable · settings) 뒤 폰 응답을 기다리는 시간 + 1분 안, 한 번
+function Set-KsRegAllow { $script:A.RegAllow = [DateTime]::UtcNow.AddSeconds((Get-KsPhoneWaitSec) + 60) }
 
 function Open-KsAgent([byte[]]$Mk, [string]$Text) {
     $conf = ConvertFrom-KsLockText $Text
@@ -400,6 +412,29 @@ function Invoke-KsAgentRequest($Req) {
             $conf = ConvertFrom-KsLockText $text
             if ($null -eq $conf) { throw (New-KsBwError '잠금을 쓰지 않습니다' 1) }
             Open-KsAgent (Get-KsApprovedKey $conf ([string]$Req['pin']) $noPrompt) $text
+            Set-KsRegAllow
+        }
+        'phone-open' {
+            # 폰 승인 잠금 해제: 대기 프로세스가 넘긴 PRF 값으로 이 프로세스 안에서 마스터 키를 연다(마스터 키는 밖으로 나가지 않음)
+            $text = Read-KsLockText
+            $conf = ConvertFrom-KsLockText $text
+            if ($null -eq $conf) { throw (New-KsBwError '잠금을 쓰지 않습니다' 1) }
+            $k = Open-KsPhoneKey $Req $conf
+            if ($null -ne $script:A.Mk) {
+                Clear-KsBytes $k.Mk
+                $out['msg'] = "이미 잠금을 해제했습니다$($k.Note)"
+            } else {
+                Open-KsAgent $k.Mk $text
+                Start-KsSweep
+                $out['msg'] = "폰 승인으로 키링 잠금을 해제했습니다$($k.Note)"
+            }
+        }
+        'phone-wrap' {
+            # 폰 승인 등록(잠금): 방금 받은 승인(auth · enable · settings) 뒤 한 번만 마스터 키를 감싼다
+            if ($null -eq $script:A.Mk) { throw (New-KsLocked '키링이 잠겨 폰 승인을 등록하지 못했습니다. 다시 시도하십시오') }
+            if ($null -eq $script:A.RegAllow -or [DateTime]::UtcNow -gt $script:A.RegAllow) { throw (New-KsBwError '폰 승인 등록 전 승인이 없거나 시간이 지났습니다. kc.ps1 phone add 로 다시 등록하십시오' 1) }
+            $script:A.RegAllow = $null
+            $out['box'] = Protect-KsPhoneKey $script:A.Mk $Req
         }
         'enable' {
             if (Read-KsLockText) { throw (New-KsBwError '이미 잠금을 쓰고 있습니다' 1) }
@@ -415,6 +450,7 @@ function Invoke-KsAgentRequest($Req) {
             $script:A.Next = $text
             $out['conf'] = $text
             $out['key'] = [string]$conf['key']
+            Set-KsRegAllow
         }
         'settings' {
             $text = Read-KsLockText
@@ -435,6 +471,7 @@ function Invoke-KsAgentRequest($Req) {
             $script:A.Next = $new
             $out['conf'] = $new
             $out['oldKey'] = $old
+            Set-KsRegAllow
         }
         default { throw (New-KsBwError "모르는 요청: $op" 2) }
     }
@@ -448,6 +485,7 @@ function New-KsAgentError($ErrorRecord) {
     $o['code'] = [long](Get-KsErrorCode $ErrorRecord)
     $f = Get-KsErrorField $ErrorRecord
     if ($f) { $o['field'] = $f }
+    if (Test-KsHelloSetupError $ErrorRecord) { $o['hello'] = 'setup' }
     return , $o
 }
 
@@ -479,30 +517,51 @@ function New-KsAgentPipe {
 
 # ── 임시 잠금 풀기 승인 ─────────────────────────────────────
 
-# Windows Hello(지문 · 얼굴 · PIN)로 본인 확인. 쓸 수 없으면 확인 창. 승인하면 $true
-function Request-KsHoldRelease {
+# 임시 잠금을 푸는 방법의 순서. 앞의 방법을 쓸 수 있으면 그 결과로 정하고 다음으로 넘어가지 않는다(취소해도).
+#   hello: Windows Hello(지문 · 얼굴 · Hello PIN). phone: 폰 승인 창(등록했을 때). confirm: 확인 창
+#   확인 창은 같은 사용자 권한의 프로그램이 눌러 넘길 수 있어 약하다. 확인 창 대신 키링 PIN 을 받으려면 여기서 'confirm' 을 'pin' 으로 바꾸고
+#   Request-KsHoldRelease 에 그 경우(PIN 창 · PIN 저장 위치)를 더한다. 임시 잠금용 폰 승인 등록(Purpose register) 전 확인에는 폰 승인을 쓰지 않는다
+function Get-KsHoldMethods([string]$Purpose) {
+    if ($Purpose -ceq 'register') { return @('hello', 'confirm') }
+    return @('hello', 'phone', 'confirm')
+}
+
+# 임시 잠금 풀기(또는 Purpose register: 임시 잠금용 폰 승인 등록) 본인 확인. 승인하면 $true
+function Request-KsHoldRelease([string]$Purpose) {
     if (-not $script:A.Ui) { return $false }
-    $msg = Get-KsText '임시 잠금을 풀고 키링을 사용합니다'
-    try {
-        Import-KsWinRt
-        [void][Windows.Security.Credentials.UI.UserConsentVerifierAvailability,Windows.Security.Credentials.UI,ContentType=WindowsRuntime]
-        [void][Windows.Security.Credentials.UI.UserConsentVerificationResult,Windows.Security.Credentials.UI,ContentType=WindowsRuntime]
-        $can = [string](Wait-KsWinRt ([Windows.Security.Credentials.UI.UserConsentVerifier]::CheckAvailabilityAsync()) ([Windows.Security.Credentials.UI.UserConsentVerifierAvailability]))
-        if ($can -eq 'Available') {
-            return [string](Wait-KsWinRt ([Windows.Security.Credentials.UI.UserConsentVerifier]::RequestVerificationAsync($msg)) ([Windows.Security.Credentials.UI.UserConsentVerificationResult]) -Focus) -eq 'Verified'
+    $reg = $Purpose -ceq 'register'
+    foreach ($m in @(Get-KsHoldMethods $Purpose)) {
+        if ($m -ceq 'hello') {
+            $msg = $(if ($reg) { Get-KsText '이 PC 에 키링 폰 승인을 등록합니다' } else { Get-KsText '임시 잠금을 풀고 키링을 사용합니다' })
+            try {
+                Import-KsWinRt
+                [void][Windows.Security.Credentials.UI.UserConsentVerifierAvailability,Windows.Security.Credentials.UI,ContentType=WindowsRuntime]
+                [void][Windows.Security.Credentials.UI.UserConsentVerificationResult,Windows.Security.Credentials.UI,ContentType=WindowsRuntime]
+                $can = [string](Wait-KsWinRt ([Windows.Security.Credentials.UI.UserConsentVerifier]::CheckAvailabilityAsync()) ([Windows.Security.Credentials.UI.UserConsentVerifierAvailability]))
+                if ($can -eq 'Available') {
+                    return [string](Wait-KsWinRt ([Windows.Security.Credentials.UI.UserConsentVerifier]::RequestVerificationAsync($msg)) ([Windows.Security.Credentials.UI.UserConsentVerificationResult]) -Focus) -eq 'Verified'
+                }
+            } catch { if ((Get-KsErrorCode $_) -eq 6) { return $false } }
+        } elseif ($m -ceq 'phone') {
+            if ($null -eq (Get-KsPhoneReg)) { continue }
+            # 폰 승인 대기 프로세스가 응답을 확인하고 hold.json 을 지운다
+            return [bool](Show-KsPhoneForm 'unlock' '').Ok
+        } elseif ($m -ceq 'confirm') {
+            $q = $(if ($reg) { Get-KsText '이 PC 에 키링 폰 승인을 등록할까요?' } else { Get-KsText '키링 임시 잠금(사용 차단)을 풀까요?' })
+            $owner = New-Object System.Windows.Forms.Form
+            $owner.TopMost = $true
+            try { $r = [System.Windows.Forms.MessageBox]::Show($owner, $q, (Get-KsText '키링'), 'OKCancel', 'Question', 'Button2') } finally { $owner.Dispose() }
+            return $r -eq [System.Windows.Forms.DialogResult]::OK
         }
-    } catch { if ((Get-KsErrorCode $_) -eq 6) { return $false } }
-    $owner = New-Object System.Windows.Forms.Form
-    $owner.TopMost = $true
-    try { $r = [System.Windows.Forms.MessageBox]::Show($owner, (Get-KsText '키링 임시 잠금(사용 차단)을 풀까요?'), (Get-KsText '키링'), 'OKCancel', 'Question', 'Button2') } finally { $owner.Dispose() }
-    return $r -eq [System.Windows.Forms.DialogResult]::OK
+    }
+    return $false
 }
 
 if ($script:KsAgentHold) {
     $ok = $false
-    try { $ok = [bool](Request-KsHoldRelease) } catch { $ok = $false }
+    try { $ok = [bool](Request-KsHoldRelease $Purpose) } catch { $ok = $false }
     if (-not $ok) { exit 6 }
-    Remove-Item -LiteralPath (Get-KsHoldFile) -Force -ErrorAction SilentlyContinue
+    if ($Purpose -cne 'register') { Remove-Item -LiteralPath (Get-KsHoldFile) -Force -ErrorAction SilentlyContinue }
     exit 0
 }
 

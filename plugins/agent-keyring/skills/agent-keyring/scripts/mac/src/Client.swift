@@ -400,7 +400,8 @@ enum Client {
         if case .absent = readLock() {
             do { try Hold.set() } catch { finish(error) }
             print(L("키링을 임시 잠금(사용 차단)했습니다. 값은 암호화하지 않고 키링 명령만 막습니다. 풀려면: lock.sh unlock (Touch ID)",
-                    "Put the keyring on hold (temporary lock). Values are not encrypted; only keyring commands are blocked. To release: lock.sh unlock (Touch ID)"))
+                    "Put the keyring on hold (temporary lock). Values are not encrypted; only keyring commands are blocked. To release: lock.sh unlock (Touch ID)")
+                  + (HoldPhone.load() != nil ? L(" 또는 lock.sh unlock --phone (폰 승인)", " or lock.sh unlock --phone (phone approval)") : ""))
         }
         exit(0)
     }
@@ -474,8 +475,9 @@ enum Client {
             if o["phoneReg"] as? Bool == true, let raw = String(data: data, encoding: .utf8) {
                 PhoneUnlock.startRegAfterSave(mk: mk, raw: raw)
             }
-            // 잠금을 켜면 임시 잠금(사용 차단)은 필요 없다(같은 Touch ID 로 승인함)
+            // 잠금을 켜면 임시 잠금(사용 차단)과 임시 잠금용 폰 승인 등록은 필요 없다(같은 Touch ID 로 승인함, 폰 승인은 잠금용으로 다시 등록)
             Hold.clear()
+            HoldPhone.remove()
             var d = data; d.append(10)
             FileHandle.standardOutput.write(d)
             exit(0)
