@@ -43,9 +43,10 @@ A light lock set by "키링 잠가줘" (lock the keyring, `lock.sh lock`) while 
 - Setting it needs no approval. It only writes a marker file (`hold.json` in the config folder, with the time it was set) and does not start the resident program. It survives restarts
 - While it is on, commands that need a value (`with-keyring.sh`, `save.sh`, `edit.sh`, `rename.sh`, `sync.sh` and so on) open a Touch ID (or Apple Watch, or login password) window; if approved, the temporary lock is released and the command continues. If not granted, exit code 6 with `키링이 임시 잠금(사용 차단) 상태입니다. Touch ID 로 승인한 뒤 다시 시도하십시오.` (`The keyring is on hold (temporary lock). Approve with Touch ID, then try again.` on an English OS)
 - Releasing: `lock.sh unlock` (Touch ID window) or the window of a command that needs a value. When approved, `임시 잠금을 풀었습니다` (released the hold). If it is not on, 0 without a window
-- It cannot be released from a session without a screen (SSH) or by phone approval (phone approval is registered when the lock is turned on). Release it at the Mac
+- Phone approval: with phone approval registered for the temporary lock ("Registration for the temporary lock" under "Phone approval" below), `lock.sh unlock --phone` also releases it. From a session without a screen (SSH) only phone approval can release it. Without a registration, release it at the Mac
+  - With a registration, the exit code 6 reason of commands that need values gets the next line `폰 승인으로 풀려면: lock.sh unlock --phone` (to release with phone approval: ...)
 - Listing and opening the setup window still work (they do not read values). Automatic pulls and automatic syncs are skipped with `잠겨 있어 동기화를 건너뜀` (skipped sync because locked)
-- `lock.sh status` shows `잠금: 사용 안 함, 임시 잠금(사용 차단) 걸림 (MM-DD HH:MM) (lock.sh unlock)` (lock not in use, temporary lock on)
+- `lock.sh status` shows `잠금: 사용 안 함, 임시 잠금(사용 차단) 걸림 (MM-DD HH:MM) (lock.sh unlock)` (lock not in use, temporary lock on) and the phone approval line (`폰 승인: 등록됨 (패스키 XXXXXXXX, 임시 잠금용, lock.sh unlock --phone)` (registered, for the temporary lock) or `폰 승인: 등록 안 됨 (lock.sh phone add)` (not registered))
 - The AI does not delete `hold.json`. Releasing goes through the user's approval (Touch ID)
 
 ## Lock-exempt items
@@ -114,10 +115,10 @@ If phone approval is registered, the line `To unlock with phone approval: lock.s
 | `$D/lock.sh status` | State lines (no secret values). `잠금: 사용 안 함` (lock not in use; with `, 임시 잠금(사용 차단) 걸림` (temporary lock on) appended when the temporary lock is on), `잠금: 잠김 (lock.sh unlock)` (locked), `잠금: 열림, ... 최대 MM-DD HH:MM까지` (unlocked, ... until MM-DD HH:MM at most; unlock time + maximum time). With lock-exempt items, a `잠금 제외: N개 (A, B)` (lock exempt: N (A, B)) line |
 | `$D/lock.sh lock` | Locks now. Exit code 0 even if already locked. When the lock is not in use, sets the temporary lock (use block, above) |
 | `$D/lock.sh unlock` | Opens the Touch ID window and unlocks (or releases the temporary lock). If already unlocked or not on hold, 0 without a window. 6 if not granted |
-| `$D/lock.sh unlock --phone` | Prints a phone approval link and exits at once (see "Phone approval" below). If already unlocked, 0 without a link |
-| `$D/lock.sh phone add [--page URL]` | Registers phone approval (at the Mac). After Touch ID, opens the `Register Phone Approval` window and waits for the result. Registered 0, [Later], denied or timed out 6, a session without a screen (SSH and so on) 1 |
+| `$D/lock.sh unlock --phone` | Prints a phone approval link and exits at once (see "Phone approval" below). If already unlocked, 0 without a link. If the lock is not in use, the link releases the temporary lock (if it is not on: `키링이 임시 잠금 상태가 아닙니다` (the keyring is not on hold) and 0). Phone approval not registered: 1 |
+| `$D/lock.sh phone add [--page URL]` | Registers phone approval (at the Mac). After Touch ID, opens the `Register Phone Approval` window and waits for the result. Registered 0, [Later], denied or timed out 6, a session without a screen (SSH and so on) 1. If the lock is not in use, registers for the temporary lock |
 | `$D/lock.sh settings --phone [--idle TIME] [--max TIME]` | Prints a phone approval link for a time settings change and exits at once ("Settings change" below). TIME is `1d2h30m` · `6h` · `45m` · `0` (off), at most 30 days. A field not given keeps its current value. Same values: 0 without a link; bad format or both 0: 2; phone approval not registered: 1 |
-| `$D/lock.sh phone remove` | Removes the phone approval registration. It does not lower security, so it is removed without authentication |
+| `$D/lock.sh phone remove` | Removes the phone approval registration (the temporary lock registration if the lock is not in use). It does not lower security, so it is removed without authentication |
 | `$D/lock.sh phone wait [SEC]` | Waits for the result of the last phone request (registration or approval). 0 on success, 6 if denied or timed out |
 
 - While locked, `status` shows the last lock reason as `마지막 잠김: <reason> (time)` (last locked: reason). The reasons are `미사용 시간 초과` (idle time exceeded), `최대 시간 도달` (maximum time reached), `지금 잠그기` (Lock Now), `잠자기` (sleep), `화면 잠금` (screen lock), `사용자 전환` (user switch), `종료 신호` (termination signal), `키링 끝내기` (Quit Keyring) and `강제 종료됨` (killed)
@@ -179,6 +180,14 @@ Removing the registration
 - "폰 승인 지워줘" (remove phone approval; phone lost, replaced and so on): `lock.sh phone remove`. Result: `Removed the phone approval registration`. The passkey stays on the phone, but it cannot be used without this Mac's key share
 - Removal also cancels a pending phone request (registration or unlock). If the registration was removed or replaced after a request, a late approval for that request does not unlock the keyring
 - Turning the lock off (turn off [잠금 사용] (Use lock) on the Lock tab and [Save]) and [Reset keyring] also remove the registration. After turning the lock back on, register again following the save on the Lock tab. The passkey left on the phone can be reused with [Approve with the existing passkey fingerprint]
+
+Registration for the temporary lock (lock not in use)
+- Even without the lock, "폰 승인 등록해줘" (register phone approval) runs `lock.sh phone add`. After Touch ID (or the login password) the same registration window opens. Result line `폰 승인을 등록했습니다 (패스키 XXXXXXXX, 임시 잠금용)` (registered, for the temporary lock)
+- Then the temporary lock can also be released by phone approval (`lock.sh unlock --phone`; passing the link and `phone wait` work as in "Unlock (from outside)" above). Result line `폰 승인으로 임시 잠금을 풀었습니다` (released the temporary lock with phone approval)
+- The temporary lock has no master key. At registration a random value is wrapped with the Mac key share and the phone PRF value and kept in `phone-hold.json` in the settings folder. On release, whether the phone response opens this value confirms that the registered passkey approved this request made by this Mac. Each request has a new one-time key and expiry, and every release rotates the salt and wraps a new value, so replaying an old response or bringing the response to another request does not release it
+- Why the settings folder and not the keychain: a user who can change this file can also delete `hold.json`. It is the same protection level as the temporary lock, and values are plaintext anyway
+- Turning the lock on removes the temporary lock registration. Register again for the lock following the save on the Lock tab (the same phone passkey can be reused)
+- The temporary lock registration does not change lock times (`settings --phone`), because the lock is not in use
 
 ## Menu bar
 - While the resident program is running, the menu bar shows a key-ring icon: filled while unlocked, outline while locked. It does not appear in the Dock

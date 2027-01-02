@@ -20,8 +20,13 @@ $script:KsBwDeviceType = '23'
 $script:KsBwClientVersion = '2026.11.1'
 $script:KsBwToken = $null
 
-# 종료 코드를 담은 오류 (1 실패, 2 네트워크 · 사용법, 4 잠금 해제 필요, 5 마스터 암호 틀림, 44 항목 없음)
+# 종료 코드를 담은 오류 (1 실패, 2 네트워크 · 사용법, 4 잠금 해제 필요, 5 마스터 암호 틀림, 6 키링이 잠겨 있음, 44 항목 없음)
+#   6 이고 폰 승인으로 지금 열 수 있으면(phone.ps1 Get-KsPhoneHint) 다음 줄에 "폰 승인으로 열려면: kc.ps1 unlock -Phone" 을 붙인다(표준 오류로 나감)
 function New-KsBwError([string]$Message, [int]$Code) {
+    if ($Code -eq 6 -and $Message -and (Get-Command Get-KsPhoneHint -ErrorAction SilentlyContinue)) {
+        $hint = Get-KsPhoneHint
+        if ($hint -and -not $Message.Contains($hint)) { $Message = "$Message`n$hint" }
+    }
     $e = New-Object Exception $Message
     $e.Data['KsCode'] = $Code
     return $e
@@ -1301,7 +1306,16 @@ function Get-KsLockTabState {
         $status = '잠금 사용 중 (잠김)'
         try { if ((Get-KsLockState) -eq 'open') { $status = '잠금 사용 중 (열림)' } } catch { }
     } elseif ($broken) { $status = '잠금 설정을 읽을 수 없음' }
-    return @{ Connected = $on; Method = $v.method; Status = $status; Values = $v }
+    # 폰 승인 상태 줄(phone.ps1). 잠금용 등록이 없으면 잠금 탭 [저장]에 이어 등록 창이 뜬다
+    $phone = ''
+    $reg = $null
+    try { $reg = Get-KsPhoneReg } catch { $reg = $null }
+    if ($reg) { $phone = "폰 승인: 등록됨 (패스키 $(Get-KsPhoneCredShort $reg)$(if (-not $on) { ', 임시 잠금용' }))" }
+    elseif ($on) { $phone = '폰 승인: 등록 안 됨 · 저장하면 등록 화면이 이어집니다' }
+    else { $phone = '폰 승인: 등록 안 됨 · 잠금을 켜고 저장하면 등록 화면이 이어집니다 (임시 잠금용: kc.ps1 phone add)' }
+    # Windows Hello 를 쓸 수 없으면 선택지는 그대로 두고 "설정 필요" 로 보인다($false). 알 수 없으면 $null
+    $hello = Test-KsHelloReady
+    return @{ Connected = $on; Method = $v.method; Status = $status; Values = $v; Phone = $phone; HelloReady = $hello }
 }
 
 # 잠금 탭 [저장]. 켜기 · 설정 변경은 상주 프로그램이 승인(Windows Hello · 키링 PIN)을 받는다. 끄기는 확인 창(ConfirmOff)을 거친다. 결과 줄, 확인 창에서 취소하면 $null
@@ -1315,7 +1329,13 @@ function Save-KsSyncLock($State, [scriptblock]$ConfirmOff) {
     }
     $o = @{ method = $v.method; pin = $v.pin; exempt = @($v.exempt)
         idleSec = (ConvertTo-KsLockSeconds $v.idle.D $v.idle.H $v.idle.M 'idle'); maxSec = (ConvertTo-KsLockSeconds $v.max.D $v.max.H $v.max.M 'max') }
-    if ($v.method -cne 'pin') { $o.pin = '' }
+    if ($v.method -cne 'pin') {
+        $o.pin = ''
+        # Windows Hello 를 새로 쓰려는데 이 PC 에 설정돼 있지 않으면 상주 프로그램을 띄우기 전에 알린다(셋업 창이 Windows 설정을 연다)
+        $was = $(if ($on) { [string](Read-KsLockConf)['method'] } else { '' })
+        #   한 번 알린 뒤 다시 [저장]하면 확인을 건너뛰고 상주 프로그램이 Hello 키를 만들어 본다(판정이 틀려도 막히지 않게)
+        if ($was -cne 'hello' -and -not $State.Lock.HelloAsked -and (Test-KsHelloReady) -eq $false) { $State.Lock.HelloAsked = $true; throw (New-KsHelloSetupError) }
+    }
     elseif ([string]$v.pin -cne [string]$v.pin2) { throw (New-KsSetupError 'PIN 확인이 PIN 과 다릅니다' 'pin2') }
     if ($on) { return (@(Set-KsLock $o) -join "`n") }
     return (@(Enable-KsLock $o) -join "`n")
@@ -1470,7 +1490,9 @@ function Get-KsDisconnectPrompt([string]$Tab) {
 #   ConfirmFolder: -> $null(취소) | @{ RemoveFile }, ConfirmBitwarden: -> $true | $false, ChooseFolders: -> 결과 한 줄
 #   [저장]이 실패하면 이유를 창에 보여 주고(칸이 정해진 실패는 그 칸) 다시 받는다. 다시 받을 암호 칸은 비운다(마스터 암호는 늘, 동기화 암호 · 암호 확인은 그 칸이 틀렸을 때).
 #   확인 창에서 취소하면 셋업 창으로 돌아온다. 결과 줄, 닫으면 $null
-function Invoke-KsSyncSetup([scriptblock]$Ask, [scriptblock]$ConfirmFolder, [scriptblock]$ConfirmBitwarden, [scriptblock]$ChooseFolders, [scriptblock]$ConfirmLockOff = { $false }, [scriptblock]$ConfirmReset = { $false }) {
+#   RegisterPhone: 잠금을 켜거나 바꿔 저장한 뒤 잠금용 폰 승인이 없으면 부른다 -> 결과 한 줄. OpenHelloSettings: Windows Hello 가 설정돼 있지 않을 때 Windows 설정을 연다
+function Invoke-KsSyncSetup([scriptblock]$Ask, [scriptblock]$ConfirmFolder, [scriptblock]$ConfirmBitwarden, [scriptblock]$ChooseFolders, [scriptblock]$ConfirmLockOff = { $false }, [scriptblock]$ConfirmReset = { $false },
+    [scriptblock]$RegisterPhone = { $null }, [scriptblock]$OpenHelloSettings = { }) {
     $state = Get-KsSyncState
     $err = @{ Text = ''; Field = ''; Tab = '' }
     while ($true) {
@@ -1500,6 +1522,11 @@ function Invoke-KsSyncSetup([scriptblock]$Ask, [scriptblock]$ConfirmFolder, [scr
                 }
                 $out = Save-KsSyncLock $state $ConfirmLockOff
                 if ($null -eq $out) { continue }
+                # 잠금용 폰 승인이 없으면 등록 창을 잇는다(방금 받은 승인으로 마스터 키를 감쌈, 승인을 다시 받지 않음)
+                if ($state.Lock.Values.use -and (Test-KsLockOn) -and $null -eq (Get-KsPhoneReg)) {
+                    $ph = @(& $RegisterPhone)[-1]
+                    if ($ph) { $out = "$out`n$ph" }
+                }
                 return $out
             }
             # 연결 정보도 잠금으로 암호화하므로 저장 전에 승인을 받는다
@@ -1508,6 +1535,7 @@ function Invoke-KsSyncSetup([scriptblock]$Ask, [scriptblock]$ConfirmFolder, [scr
             return (Save-KsSyncBitwarden $state $ChooseFolders)
         } catch {
             $err = @{ Text = (Get-KsInnerMessage $_); Field = (Get-KsErrorField $_); Tab = $r.Tab }
+            if (Test-KsHelloSetupError $_) { try { & $OpenHelloSettings } catch { } }
             if ($r.Tab -eq 'lock') { if ($err.Field -like 'pin*') { $state.Lock.Values.pin = ''; $state.Lock.Values.pin2 = '' } }
             elseif ($r.Tab -eq 'bitwarden') { $state.Bitwarden.Values.pw = '' }
             elseif ($err.Field -eq 'pass') { $state.Folder.Values.pass = ''; $state.Folder.Values.confirm = '' }
@@ -1623,7 +1651,8 @@ function Add-KsLockRows($Ui, $Page, [int]$Y, $View) {
     }
     & $label (Get-KsText '승인 방식') 'method' $Y
     $hello = New-Object System.Windows.Forms.RadioButton
-    $hello.Text = 'Windows Hello'
+    # Hello 가 설정돼 있지 않아도 고를 수 있게 두고 "설정 필요" 를 붙인다([저장]하면 Windows 설정을 연다)
+    $hello.Text = $(if ($Ui.State.Lock.HelloReady -eq $false) { Get-KsText 'Windows Hello (설정 필요)' } else { 'Windows Hello' })
     $hello.Checked = $v.method -cne 'pin'
     $hello.SetBounds($x, $Y, 130, 22)
     $byPin = New-Object System.Windows.Forms.RadioButton
@@ -1674,6 +1703,13 @@ function Add-KsLockRows($Ui, $Page, [int]$Y, $View) {
     $Page.Controls.Add($n)
     $k.exempt = $b
     $Y += 30
+    # 폰 승인 상태 줄(칸 없음. 등록은 [저장]에 이어 뜨는 창에서)
+    $ph = New-Object System.Windows.Forms.Label
+    $ph.Text = Get-KsText ([string]$Ui.State.Lock.Phone)
+    $ph.ForeColor = [System.Drawing.SystemColors]::GrayText
+    $ph.SetBounds(8, $Y + 3, (452 + $lw - 100), 20)
+    $Page.Controls.Add($ph)
+    $Y += 26
     $use.Add_CheckedChanged({
         param($s, $e)
         $u = $s.Tag
@@ -2047,5 +2083,6 @@ function Invoke-KsUninstall([scriptblock]$Ask) {
 function Show-KsSyncSetup {
     return Invoke-KsSyncSetup -Ask { param($s, $e) Show-KsSyncSetupForm $s $e } -ConfirmFolder { Show-KsFolderDisconnectConfirm } `
         -ConfirmBitwarden { Show-KsBwDisconnectConfirm } -ChooseFolders { Show-KsBwFolders } `
-        -ConfirmLockOff { Show-KsLockConfirm 'lock-off' } -ConfirmReset { Show-KsLockConfirm 'lock-reset' }
+        -ConfirmLockOff { Show-KsLockConfirm 'lock-off' } -ConfirmReset { Show-KsLockConfirm 'lock-reset' } `
+        -RegisterPhone { (Show-KsPhoneForm 'reg' '').Msg } -OpenHelloSettings { Start-Process 'ms-settings:signinoptions' }
 }

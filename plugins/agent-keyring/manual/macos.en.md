@@ -90,7 +90,7 @@ To stop agents and scripts from taking values out through the keyring while the 
 - While it is on, a command that needs a value shows a Touch ID window; if approved, the temporary lock is released and the command continues
   - If not approved, shows "키링이 임시 잠금(사용 차단) 상태입니다. Touch ID 로 승인한 뒤 다시 시도하십시오." (the keyring is on hold; approve with Touch ID, then try again) and exits with code 6
 - `lock.sh unlock` also releases it
-  - An SSH session or phone approval cannot release it
+  - With phone approval registered (without the lock, `lock.sh phone add` registers it for the temporary lock), `lock.sh unlock --phone` also releases it. From an SSH session only phone approval can release it
 - Listing and the setup window still work
   - Automatic pulls and automatic syncs are skipped
 - Turning the lock on clears the temporary lock
@@ -128,7 +128,7 @@ Items used by unattended batch, cron and SSH jobs can be marked lock-exempt, so 
 
 ### Remote unlock example (away from the Mac)
 
-Phone approval must be registered once at the Mac after turning the lock on.
+Phone approval must be registered once at the Mac: right after turning the lock on, or for the temporary lock when the lock is not in use.
 
 1. From the phone or a remote session, the user asks "폰으로 키링 잠금 해제해줘" (unlock the keyring with my phone)
 2. The agent passes the approval link and ends its reply

@@ -1085,6 +1085,448 @@ public static class KsLock
         t[i.Length] = 1;
         using (HMACSHA256 h = new HMACSHA256(prk)) return h.ComputeHash(t);
     }
+
+    /// <summary>HKDF-SHA256(소금 있음, 빈 소금은 0 32바이트와 같음), 32바이트. 폰 응답 키(소금 = 요청 ID)에 쓴다</summary>
+    public static byte[] Hkdf(byte[] ikm, byte[] salt, string info)
+    {
+        byte[] prk, i = Encoding.UTF8.GetBytes(info), t = new byte[i.Length + 1];
+        using (HMACSHA256 h = new HMACSHA256(salt != null && salt.Length > 0 ? salt : new byte[32])) prk = h.ComputeHash(ikm);
+        Buffer.BlockCopy(i, 0, t, 0, i.Length);
+        t[i.Length] = 1;
+        try { using (HMACSHA256 h = new HMACSHA256(prk)) return h.ComputeHash(t); }
+        finally { Array.Clear(prk, 0, prk.Length); }
+    }
+
+    /// <summary>AES-256-GCM 암호문(끝 16바이트가 태그)을 푼다. 검증에 실패하면 null</summary>
+    public static byte[] GcmOpen(byte[] key, byte[] iv12, byte[] aad, byte[] ctTag)
+    {
+        if (key == null || key.Length != 32 || iv12 == null || iv12.Length != 12 || ctTag == null || ctTag.Length < 16) return null;
+        byte[] ct = new byte[ctTag.Length - 16], tag = new byte[16];
+        Buffer.BlockCopy(ctTag, 0, ct, 0, ct.Length);
+        Buffer.BlockCopy(ctTag, ct.Length, tag, 0, 16);
+        try { return KsCose.GcmDecrypt(key, iv12, aad ?? new byte[0], ct, tag); } catch (CryptographicException) { return null; }
+    }
+}
+
+/// <summary>
+/// 폰 승인의 일회용 키 교환(ECDH P-256). 승인 페이지(docs/keyring/crypto.js, WebCrypto)와 macOS · 리눅스와 같다.
+/// .NET Framework 4.8 에는 원시 공유 비밀을 내는 ECDH API 가 없어 System.Numerics.BigInteger 로 직접 계산한다(요청마다 한 번, 수십 ms).
+/// 비밀 키는 32바이트 빅 엔디언, 공개 키는 압축하지 않은 65바이트(04 | X | Y)
+/// </summary>
+public static class KsP256
+{
+    private static readonly System.Numerics.BigInteger P = Hex("FFFFFFFF00000001000000000000000000000000FFFFFFFFFFFFFFFFFFFFFFFF");
+    private static readonly System.Numerics.BigInteger N = Hex("FFFFFFFF00000000FFFFFFFFFFFFFFFFBCE6FAADA7179E84F3B9CAC2FC632551");
+    private static readonly System.Numerics.BigInteger B = Hex("5AC635D8AA3A93E7B3EBBD55769886BC651D06B0CC53B0F63BCE3C3E27D2604B");
+    private static readonly System.Numerics.BigInteger Gx = Hex("6B17D1F2E12C4247F8BCE6E563A440F277037D812DEB33A0F4A13945D898C296");
+    private static readonly System.Numerics.BigInteger Gy = Hex("4FE342E2FE1A7F9B8EE7EB4A7C0F9E162BCE33576B315ECECBB6406837BF51F5");
+
+    private static System.Numerics.BigInteger Hex(string h) { return System.Numerics.BigInteger.Parse("0" + h, System.Globalization.NumberStyles.HexNumber); }
+
+    private static System.Numerics.BigInteger FromBytes(byte[] b, int off, int len)
+    {
+        byte[] le = new byte[len + 1];
+        for (int i = 0; i < len; i++) le[i] = b[off + len - 1 - i];
+        try { return new System.Numerics.BigInteger(le); } finally { Array.Clear(le, 0, le.Length); }
+    }
+
+    private static byte[] ToBytes(System.Numerics.BigInteger v)
+    {
+        byte[] le = v.ToByteArray();
+        byte[] o = new byte[32];
+        for (int i = 0; i < 32 && i < le.Length; i++) o[31 - i] = le[i];
+        Array.Clear(le, 0, le.Length);
+        return o;
+    }
+
+    private static System.Numerics.BigInteger Mod(System.Numerics.BigInteger a) { a %= P; return a.Sign < 0 ? a + P : a; }
+    private static System.Numerics.BigInteger Inv(System.Numerics.BigInteger a) { return System.Numerics.BigInteger.ModPow(Mod(a), P - 2, P); }
+
+    // 아핀 좌표 점 더하기 · 두 배. 무한원점은 inf = true
+    private static void Add(ref System.Numerics.BigInteger x1, ref System.Numerics.BigInteger y1, ref bool inf1, System.Numerics.BigInteger x2, System.Numerics.BigInteger y2, bool inf2)
+    {
+        if (inf2) return;
+        if (inf1) { x1 = x2; y1 = y2; inf1 = false; return; }
+        System.Numerics.BigInteger l;
+        if (x1 == x2)
+        {
+            if (Mod(y1 + y2).IsZero) { inf1 = true; return; }
+            l = Mod((3 * x1 * x1 - 3) * Inv(2 * y1));
+        }
+        else l = Mod((y2 - y1) * Inv(x2 - x1));
+        System.Numerics.BigInteger x3 = Mod(l * l - x1 - x2);
+        y1 = Mod(l * (x1 - x3) - y1);
+        x1 = x3;
+    }
+
+    private static void Mul(System.Numerics.BigInteger k, System.Numerics.BigInteger px, System.Numerics.BigInteger py, out System.Numerics.BigInteger rx, out System.Numerics.BigInteger ry, out bool rinf)
+    {
+        rx = 0; ry = 0; rinf = true;
+        System.Numerics.BigInteger ax = px, ay = py;
+        bool ainf = false;
+        while (!k.IsZero)
+        {
+            if (!k.IsEven) Add(ref rx, ref ry, ref rinf, ax, ay, ainf);
+            System.Numerics.BigInteger dx = ax, dy = ay;
+            Add(ref ax, ref ay, ref ainf, dx, dy, ainf);
+            k >>= 1;
+        }
+    }
+
+    private static bool OnCurve(System.Numerics.BigInteger x, System.Numerics.BigInteger y)
+    {
+        if (x.Sign < 0 || x >= P || y.Sign < 0 || y >= P) return false;
+        return Mod(y * y) == Mod(x * x * x - 3 * x + B);
+    }
+
+    /// <summary>새 일회용 키. d: 비밀 키 32바이트, pub: 공개 키 65바이트</summary>
+    public static void NewKey(out byte[] d, out byte[] pub)
+    {
+        using (RandomNumberGenerator r = RandomNumberGenerator.Create())
+        {
+            while (true)
+            {
+                byte[] b = new byte[32];
+                r.GetBytes(b);
+                System.Numerics.BigInteger k = FromBytes(b, 0, 32);
+                if (k.Sign > 0 && k < N) { d = b; pub = Public(d); return; }
+                Array.Clear(b, 0, b.Length);
+            }
+        }
+    }
+
+    /// <summary>비밀 키의 공개 키(65바이트). 비밀 키가 범위를 벗어나면 예외</summary>
+    public static byte[] Public(byte[] d)
+    {
+        if (d == null || d.Length != 32) throw new CryptographicException("P-256 비밀 키 길이 오류");
+        System.Numerics.BigInteger k = FromBytes(d, 0, 32), x, y;
+        bool inf;
+        if (k.Sign <= 0 || k >= N) throw new CryptographicException("P-256 비밀 키 범위 오류");
+        Mul(k, Gx, Gy, out x, out y, out inf);
+        byte[] o = new byte[65];
+        o[0] = 4;
+        Buffer.BlockCopy(ToBytes(x), 0, o, 1, 32);
+        Buffer.BlockCopy(ToBytes(y), 0, o, 33, 32);
+        return o;
+    }
+
+    /// <summary>공유 비밀(X 좌표 32바이트, WebCrypto deriveBits 256 과 같음). 상대 공개 키가 곡선 위의 점이 아니면 null</summary>
+    public static byte[] Shared(byte[] d, byte[] peer)
+    {
+        if (d == null || d.Length != 32 || peer == null || peer.Length != 65 || peer[0] != 4) return null;
+        System.Numerics.BigInteger px = FromBytes(peer, 1, 32), py = FromBytes(peer, 33, 32);
+        if (!OnCurve(px, py)) return null;
+        System.Numerics.BigInteger k = FromBytes(d, 0, 32), x, y;
+        bool inf;
+        if (k.Sign <= 0 || k >= N) return null;
+        Mul(k, px, py, out x, out y, out inf);
+        if (inf) return null;
+        return ToBytes(x);
+    }
+}
+
+/// <summary>
+/// 폰 승인 중계(Piping Server) 받기. 받는 쪽 연결은 보내는 쪽이 올 때까지 기다리고, 중계가 얼마 뒤 끊으면 부르는 쪽이 다시 건다
+/// </summary>
+public static class KsRelay
+{
+    private static HttpClient client;
+
+    /// <summary>GET 한 번. 200 이고 본문이 1 ~ max 바이트면 본문, 아니면(시간 초과 · 연결 실패 포함) null</summary>
+    public static byte[] Get(string url, int timeoutSec, int max)
+    {
+        if (client == null)
+        {
+#pragma warning disable SYSLIB0014
+            try { ServicePointManager.SecurityProtocol |= SecurityProtocolType.Tls12 | (SecurityProtocolType)12288; }
+            catch { ServicePointManager.SecurityProtocol |= SecurityProtocolType.Tls12; }
+#pragma warning restore SYSLIB0014
+            var handler = new HttpClientHandler();
+            handler.UseCookies = false;
+            client = new HttpClient(handler);
+            client.Timeout = System.Threading.Timeout.InfiniteTimeSpan;
+        }
+        using (var cts = new System.Threading.CancellationTokenSource(TimeSpan.FromSeconds(Math.Max(1, timeoutSec))))
+        {
+            try
+            {
+                var res = client.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, cts.Token).GetAwaiter().GetResult();
+                if ((int)res.StatusCode != 200) return null;
+                var s = res.Content.ReadAsStreamAsync().GetAwaiter().GetResult();
+                var ms = new System.IO.MemoryStream();
+                byte[] buf = new byte[8192];
+                while (true)
+                {
+                    var t = s.ReadAsync(buf, 0, buf.Length, cts.Token);
+                    int n = t.GetAwaiter().GetResult();
+                    if (n <= 0) break;
+                    ms.Write(buf, 0, n);
+                    if (ms.Length > max) return null;
+                }
+                return ms.Length > 0 ? ms.ToArray() : null;
+            }
+            catch (Exception) { return null; }
+        }
+    }
+}
+
+/// <summary>
+/// QR 코드(바이트 방식, 오류 정정 L, 버전 1 ~ 20). 폰 승인 링크를 셋업 창 · 등록 창에 그리는 데 쓴다.
+/// Project Nayuki 의 QR 코드 생성기(MIT) 순서를 따른다. 마스크는 벌점이 가장 낮은 것
+/// </summary>
+public static class KsQr
+{
+    private static readonly int[] EccPerBlock = { -1, 7, 10, 15, 20, 26, 18, 20, 24, 30, 18, 20, 24, 26, 30, 22, 24, 28, 30, 28, 28 };
+    private static readonly int[] NumBlocks = { -1, 1, 1, 1, 1, 1, 2, 2, 2, 2, 4, 4, 4, 4, 4, 6, 6, 6, 6, 7, 8 };
+
+    private static int RawModules(int ver)
+    {
+        int r = (16 * ver + 128) * ver + 64;
+        if (ver >= 2)
+        {
+            int na = ver / 7 + 2;
+            r -= (25 * na - 10) * na - 55;
+            if (ver >= 7) r -= 36;
+        }
+        return r;
+    }
+
+    private static int DataCodewords(int ver) { return RawModules(ver) / 8 - EccPerBlock[ver] * NumBlocks[ver]; }
+
+    private static int RsMul(int x, int y)
+    {
+        int z = 0;
+        for (int i = 7; i >= 0; i--) { z = (z << 1) ^ ((z >> 7) * 0x11D); z ^= ((y >> i) & 1) * x; }
+        return z;
+    }
+
+    private static byte[] RsDivisor(int degree)
+    {
+        byte[] r = new byte[degree];
+        r[degree - 1] = 1;
+        int root = 1;
+        for (int i = 0; i < degree; i++)
+        {
+            for (int j = 0; j < r.Length; j++)
+            {
+                r[j] = (byte)RsMul(r[j], root);
+                if (j + 1 < r.Length) r[j] ^= r[j + 1];
+            }
+            root = RsMul(root, 2);
+        }
+        return r;
+    }
+
+    private static byte[] RsRemainder(byte[] data, byte[] div)
+    {
+        byte[] r = new byte[div.Length];
+        foreach (byte b in data)
+        {
+            int f = (b ^ r[0]) & 0xFF;
+            Buffer.BlockCopy(r, 1, r, 0, r.Length - 1);
+            r[r.Length - 1] = 0;
+            for (int i = 0; i < r.Length; i++) r[i] ^= (byte)RsMul(div[i], f);
+        }
+        return r;
+    }
+
+    private static int[] AlignPositions(int ver)
+    {
+        if (ver == 1) return new int[0];
+        int na = ver / 7 + 2;
+        int step = (ver * 4 + na * 2 + 1) / (na * 2 - 2) * 2;
+        int[] r = new int[na];
+        r[0] = 6;
+        for (int i = na - 1, pos = ver * 4 + 10; i >= 1; i--, pos -= step) r[i] = pos;
+        return r;
+    }
+
+    private sealed class Grid
+    {
+        public int Size;
+        public bool[,] M;
+        public bool[,] F;
+        public Grid(int size) { Size = size; M = new bool[size, size]; F = new bool[size, size]; }
+        public void Set(int x, int y, bool dark) { M[y, x] = dark; F[y, x] = true; }
+    }
+
+    private static void Finder(Grid g, int x, int y)
+    {
+        for (int dy = -4; dy <= 4; dy++)
+            for (int dx = -4; dx <= 4; dx++)
+            {
+                int d = Math.Max(Math.Abs(dx), Math.Abs(dy)), xx = x + dx, yy = y + dy;
+                if (xx >= 0 && xx < g.Size && yy >= 0 && yy < g.Size) g.Set(xx, yy, d != 2 && d != 4);
+            }
+    }
+
+    private static void Format(Grid g, int mask)
+    {
+        int data = (1 << 3) | mask; // 오류 정정 L 의 형식 비트는 01
+        int rem = data;
+        for (int i = 0; i < 10; i++) rem = (rem << 1) ^ ((rem >> 9) * 0x537);
+        int bits = ((data << 10) | rem) ^ 0x5412;
+        int s = g.Size;
+        for (int i = 0; i <= 5; i++) g.Set(8, i, ((bits >> i) & 1) != 0);
+        g.Set(8, 7, ((bits >> 6) & 1) != 0);
+        g.Set(8, 8, ((bits >> 7) & 1) != 0);
+        g.Set(7, 8, ((bits >> 8) & 1) != 0);
+        for (int i = 9; i < 15; i++) g.Set(14 - i, 8, ((bits >> i) & 1) != 0);
+        for (int i = 0; i < 8; i++) g.Set(s - 1 - i, 8, ((bits >> i) & 1) != 0);
+        for (int i = 8; i < 15; i++) g.Set(8, s - 15 + i, ((bits >> i) & 1) != 0);
+        g.Set(8, s - 8, true);
+    }
+
+    private static Grid Base(int ver)
+    {
+        Grid g = new Grid(ver * 4 + 17);
+        int s = g.Size;
+        for (int i = 0; i < s; i++) { g.Set(6, i, i % 2 == 0); g.Set(i, 6, i % 2 == 0); }
+        Finder(g, 3, 3);
+        Finder(g, s - 4, 3);
+        Finder(g, 3, s - 4);
+        int[] ap = AlignPositions(ver);
+        for (int i = 0; i < ap.Length; i++)
+            for (int j = 0; j < ap.Length; j++)
+            {
+                if ((i == 0 && j == 0) || (i == 0 && j == ap.Length - 1) || (i == ap.Length - 1 && j == 0)) continue;
+                for (int dy = -2; dy <= 2; dy++)
+                    for (int dx = -2; dx <= 2; dx++) g.Set(ap[i] + dx, ap[j] + dy, Math.Max(Math.Abs(dx), Math.Abs(dy)) != 1);
+            }
+        Format(g, 0);
+        if (ver >= 7)
+        {
+            int rem = ver;
+            for (int i = 0; i < 12; i++) rem = (rem << 1) ^ ((rem >> 11) * 0x1F25);
+            long bits = ((long)ver << 12) | (long)rem;
+            for (int i = 0; i < 18; i++)
+            {
+                bool bit = ((bits >> i) & 1) != 0;
+                int a = s - 11 + i % 3, b = i / 3;
+                g.Set(a, b, bit);
+                g.Set(b, a, bit);
+            }
+        }
+        return g;
+    }
+
+    private static bool MaskBit(int m, int x, int y)
+    {
+        switch (m)
+        {
+            case 0: return (x + y) % 2 == 0;
+            case 1: return y % 2 == 0;
+            case 2: return x % 3 == 0;
+            case 3: return (x + y) % 3 == 0;
+            case 4: return (x / 3 + y / 2) % 2 == 0;
+            case 5: return x * y % 2 + x * y % 3 == 0;
+            case 6: return (x * y % 2 + x * y % 3) % 2 == 0;
+            default: return ((x + y) % 2 + x * y % 3) % 2 == 0;
+        }
+    }
+
+    // 벌점(간이): 같은 색 5칸 이상 줄, 2x2 같은 색, 어두운 칸 비율
+    private static int Penalty(bool[,] m, int s)
+    {
+        int p = 0, dark = 0;
+        for (int y = 0; y < s; y++)
+        {
+            for (int pass = 0; pass < 2; pass++)
+            {
+                int run = 1;
+                for (int x = 1; x < s; x++)
+                {
+                    bool a = pass == 0 ? m[y, x] : m[x, y], b = pass == 0 ? m[y, x - 1] : m[x - 1, y];
+                    if (a == b) { run++; if (run == 5) p += 3; else if (run > 5) p++; }
+                    else run = 1;
+                }
+            }
+            for (int x = 0; x < s; x++)
+            {
+                if (m[y, x]) dark++;
+                if (x + 1 < s && y + 1 < s && m[y, x] == m[y, x + 1] && m[y, x] == m[y + 1, x] && m[y, x] == m[y + 1, x + 1]) p += 3;
+            }
+        }
+        int total = s * s;
+        int k = (Math.Abs(dark * 20 - total * 10) + total - 1) / total - 1;
+        if (k > 0) p += k * 10;
+        return p;
+    }
+
+    /// <summary>모듈 표(true = 어두운 칸, [행, 열]). 버전 20 에 들어가지 않으면 null</summary>
+    public static bool[,] Encode(string text)
+    {
+        byte[] data = Encoding.UTF8.GetBytes(text ?? "");
+        int ver = 1;
+        for (; ver <= 20; ver++)
+        {
+            int bits = 4 + (ver < 10 ? 8 : 16) + data.Length * 8;
+            if (bits <= DataCodewords(ver) * 8) break;
+        }
+        if (ver > 20) return null;
+        int cap = DataCodewords(ver);
+        List<bool> bb = new List<bool>();
+        Action<int, int> put = delegate(int v, int n) { for (int i = n - 1; i >= 0; i--) bb.Add(((v >> i) & 1) != 0); };
+        put(4, 4);
+        put(data.Length, ver < 10 ? 8 : 16);
+        foreach (byte b in data) put(b, 8);
+        put(0, Math.Min(4, cap * 8 - bb.Count));
+        put(0, (8 - bb.Count % 8) % 8);
+        for (int pad = 0xEC; bb.Count < cap * 8; pad ^= 0xEC ^ 0x11) put(pad, 8);
+        byte[] dc = new byte[cap];
+        for (int i = 0; i < bb.Count; i++) if (bb[i]) dc[i >> 3] |= (byte)(0x80 >> (i & 7));
+
+        int nb = NumBlocks[ver], ecl = EccPerBlock[ver], raw = RawModules(ver) / 8;
+        int nShort = nb - raw % nb, shortLen = raw / nb;
+        byte[] div = RsDivisor(ecl);
+        byte[][] blocks = new byte[nb][];
+        for (int i = 0, k = 0; i < nb; i++)
+        {
+            int len = shortLen - ecl + (i < nShort ? 0 : 1);
+            byte[] dat = new byte[len];
+            Buffer.BlockCopy(dc, k, dat, 0, len);
+            k += len;
+            byte[] blk = new byte[shortLen + 1];
+            Buffer.BlockCopy(dat, 0, blk, 0, len);
+            byte[] ecc = RsRemainder(dat, div);
+            Buffer.BlockCopy(ecc, 0, blk, blk.Length - ecl, ecl);
+            blocks[i] = blk;
+        }
+        byte[] all = new byte[raw];
+        for (int i = 0, k = 0; i < blocks[0].Length; i++)
+            for (int j = 0; j < nb; j++)
+                if (i != shortLen - ecl || j >= nShort) all[k++] = blocks[j][i];
+
+        Grid g = Base(ver);
+        int s = g.Size, bit = 0;
+        for (int right = s - 1; right >= 1; right -= 2)
+        {
+            if (right == 6) right = 5;
+            for (int vert = 0; vert < s; vert++)
+                for (int j = 0; j < 2; j++)
+                {
+                    int x = right - j;
+                    bool up = ((right + 1) & 2) == 0;
+                    int y = up ? s - 1 - vert : vert;
+                    if (!g.F[y, x] && bit < all.Length * 8) { g.M[y, x] = ((all[bit >> 3] >> (7 - (bit & 7))) & 1) != 0; bit++; }
+                }
+        }
+        bool[,] best = null;
+        int bestP = int.MaxValue;
+        for (int m = 0; m < 8; m++)
+        {
+            Grid t = new Grid(s);
+            Array.Copy(g.M, t.M, g.M.Length);
+            Array.Copy(g.F, t.F, g.F.Length);
+            for (int y = 0; y < s; y++)
+                for (int x = 0; x < s; x++)
+                    if (!t.F[y, x] && MaskBit(m, x, y)) t.M[y, x] = !t.M[y, x];
+            Format(t, m);
+            int p = Penalty(t.M, s);
+            if (p < bestP) { bestP = p; best = t.M; }
+        }
+        return best;
+    }
 }
 
 /// <summary>

@@ -7,6 +7,8 @@
 # 환경 변수 KS_NO_PROMPT=1 이면(자동 동기화 · 자동 받기) 승인 창을 띄우지 않고 종료 코드 6 으로 끝낸다. PIN 은 창 · 터미널 입력으로만 받는다(인자 · 환경 변수 없음)
 
 $script:KsLockItem = 'KS_LOCK'
+# 암호화하지 않는 내부 항목: 잠금 설정, 폰 승인 등록 · 키 조각(잠겨 있어도 읽어야 폰 승인으로 열 수 있음, phone.ps1)
+$script:KsLockKeep = @('KS_LOCK', 'KS_PHONE', 'KS_PHONE_KEY')
 $script:KsLockMax = 2592000
 $script:KsLockPinMin = 8
 $script:KsLockSkipSync = '잠겨 있어 동기화를 건너뜀'
@@ -102,6 +104,63 @@ function Get-KsPinError([string]$Pin) {
     return ''
 }
 
+# ── Windows Hello 준비 ──────────────────────────────────────
+
+# 승인 방식을 Windows Hello 로 골랐는데 이 PC 에 Hello 가 설정돼 있지 않을 때의 셋업 오류(칸 method). 셋업 창은 이 오류면
+# Windows 설정의 로그인 옵션(ms-settings:signinoptions)을 열고, 사용자가 Hello PIN 을 만든 뒤 다시 [저장]하면 이어서 켠다
+function New-KsHelloSetupError {
+    $e = New-KsSetupError 'Windows Hello 가 설정돼 있지 않습니다. Windows 설정의 로그인 옵션을 열었습니다. Hello PIN(또는 지문 · 얼굴)을 설정한 뒤 다시 [저장]하십시오. Hello 없이 쓰려면 키링 PIN 을 고르십시오' 'method'
+    $e.Data['KsHelloSetup'] = $true
+    return $e
+}
+
+function Test-KsHelloSetupError($ErrorRecord) {
+    $ex = $ErrorRecord
+    if ($ErrorRecord -is [Management.Automation.ErrorRecord]) { $ex = $ErrorRecord.Exception }
+    while ($ex) {
+        if ($ex.Data -and $ex.Data.Contains('KsHelloSetup')) { return $true }
+        $ex = $ex.InnerException
+    }
+    return $false
+}
+
+# Windows Hello 가 이 사용자에게 설정돼 있는지. 셋업 창의 "설정 필요" 표시와 [저장] 전 확인에만 쓴다(최종 판정은 상주 프로그램이 Hello 키를 만들 때)
+#   셋 중 하나라도 아니면 $false: dsregcmd /status 의 User State NgcSet 이 YES, KeyCredentialManager.IsSupportedAsync, UserConsentVerifier 가 Available.
+#   실측(이 PC, Hello PIN 없음): IsSupportedAsync 는 Hello 서비스(NgcSvc)가 멈춰 있으면 False, 떠 있으면 True 였고 UserConsentVerifier 도 따라 바뀌었다.
+#   NgcSet 은 늘 NO 였다. 그래서 NgcSet 을 함께 본다(dsregcmd 가 없거나 줄이 없으면 그 조건은 건너뜀)
+#   WinRT 는 PowerShell 7 에서 바로 부를 수 없어 Windows PowerShell 5.1 로 한 번 묻는다(약 1초). $true | $false | $null(Windows 가 아니거나 알 수 없음)
+#   시험은 KS_TEST_HELLO=ready|missing 으로 정한다
+function Test-KsHelloReady {
+    if ($env:KS_TEST_HELLO -eq 'ready') { return $true }
+    if ($env:KS_TEST_HELLO -eq 'missing') { return $false }
+    if (-not (Test-KsWindows)) { return $null }
+    try {
+        $o = @(& (Join-Path $env:SystemRoot 'System32\dsregcmd.exe') /status 2>$null)
+        $i = [Array]::FindIndex([string[]]$o, [Predicate[string]] { param($l) $l -match '\|\s*User State' })
+        if ($i -ge 0) {
+            foreach ($l in $o[$i..([Math]::Min($i + 8, $o.Count - 1))]) { if ($l -match '^\s*NgcSet\s*:\s*NO\s*$') { return $false } }
+        }
+    } catch { }
+    $code = @"
+`$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName System.Runtime.WindowsRuntime
+[void][Windows.Security.Credentials.KeyCredentialManager,Windows.Security.Credentials,ContentType=WindowsRuntime]
+[void][Windows.Security.Credentials.UI.UserConsentVerifier,Windows.Security.Credentials.UI,ContentType=WindowsRuntime]
+[void][Windows.Security.Credentials.UI.UserConsentVerifierAvailability,Windows.Security.Credentials.UI,ContentType=WindowsRuntime]
+`$m = @([WindowsRuntimeSystemExtensions].GetMethods() | Where-Object { `$_.Name -eq 'AsTask' -and `$_.IsGenericMethod -and `$_.GetParameters().Count -eq 1 -and `$_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation``1' })[0]
+`$a = `$m.MakeGenericMethod([bool]).Invoke(`$null, @([Windows.Security.Credentials.KeyCredentialManager]::IsSupportedAsync()))
+`$b = `$m.MakeGenericMethod([Windows.Security.Credentials.UI.UserConsentVerifierAvailability]).Invoke(`$null, @([Windows.Security.Credentials.UI.UserConsentVerifier]::CheckAvailabilityAsync()))
+if (`$a.Wait(10000) -and `$b.Wait(10000)) { [string](`$a.Result -and [string]`$b.Result -eq 'Available') } else { 'unknown' }
+"@
+    try {
+        $exe = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+        $enc = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($code))
+        $out = [string](& $exe -NoProfile -NonInteractive -EncodedCommand $enc 2>$null | Where-Object { $_ -is [string] -and $_ -match '^(True|False|unknown)$' } | Select-Object -Last 1)
+        if ($out -eq 'True') { return $true }
+        if ($out -eq 'False') { return $false }
+    } catch { }
+    return $null
+}
 # ── 상주 프로그램 연결(이름 있는 파이프) ────────────────────
 # 요청 · 응답은 JSON 한 줄씩. 파이프는 이 사용자만 열 수 있고, 명령 쪽은 파이프 소유자가 이 사용자인지 확인한 뒤 값을 보낸다.
 # 상주 프로그램은 켜져 있는 동안 설정 폴더의 agent.lock 을 잡고 있다(살아 있는지 판정 · 둘이 뜨는 것 방지)
@@ -126,7 +185,7 @@ function Test-KsAgentAlive {
 function Get-KsAgentStamp {
     if ($script:KsAgentStampCache) { return $script:KsAgentStampCache }
     $t = $PSScriptRoot
-    foreach ($n in @('agent.ps1', 'lock.ps1', 'ks.cs')) { $t += "`n" + [IO.File]::ReadAllText((Join-Path $PSScriptRoot $n), [Text.Encoding]::UTF8) }
+    foreach ($n in @('agent.ps1', 'lock.ps1', 'phone.ps1', 'ks.cs')) { $t += "`n" + [IO.File]::ReadAllText((Join-Path $PSScriptRoot $n), [Text.Encoding]::UTF8) }
     $script:KsAgentStampCache = Get-KsSha256Text $t
     return $script:KsAgentStampCache
 }
@@ -206,6 +265,7 @@ function Assert-KsAgentOk($R) {
     if ($R['ok'] -eq $true) { return }
     $e = New-KsBwError ([string]$R['error']) ([int]$R['code'])
     if ($R['field']) { $e.Data['KsField'] = [string]$R['field'] }
+    if ($R['hello'] -eq 'setup') { $e.Data['KsHelloSetup'] = $true }
     throw $e
 }
 
@@ -328,7 +388,7 @@ function Open-KsValue($Row) {
 
 # 저장할 값: 잠금을 쓰고 잠금 제외 항목이 아니면 암호화한 글, 아니면 그대로
 function Protect-KsValue([string]$Name, [string]$User, [string]$Site, [string]$Password) {
-    if ($Name -ceq $script:KsLockItem) { return $Password }
+    if ($script:KsLockKeep -ccontains $Name) { return $Password }
     $conf = Read-KsLockConf
     if ($null -eq $conf -or (Get-KsLockExempt $conf) -ccontains $Name) { return $Password }
     $v = (Invoke-KsAgentValues 'seal' @([pscustomobject]@{ Name = $Name; User = $User; Site = $Site; Password = $Password }))[0]
@@ -349,7 +409,7 @@ function Convert-KsStore([string]$Op, $Names, $Skip, [switch]$All) {
     $failed = New-Object Collections.Generic.List[string]
     $rows = New-Object Collections.Generic.List[object]
     foreach ($row in @(Get-KsLocalRows)) {
-        if (-not $row -or -not (Test-KsName $row.Name) -or $row.Name -ceq $script:KsLockItem) { continue }
+        if (-not $row -or -not (Test-KsName $row.Name) -or $script:KsLockKeep -ccontains $row.Name) { continue }
         if ($null -ne $Names -and @($Names) -cnotcontains $row.Name) { continue }
         if ($null -ne $Skip -and @($Skip) -ccontains $row.Name) { continue }
         $it = $null
@@ -457,10 +517,13 @@ function Enable-KsLock($O) {
             throw
         }
         Remove-Item -LiteralPath (Get-KsHoldFile) -Force -ErrorAction SilentlyContinue
+        # 임시 잠금용 폰 승인 등록은 마스터 키를 감싸지 않아 잠금에 쓸 수 없다. 지우고 셋업 창이 잠금용 등록 창을 이어서 띄운다
+        $phoneGone = Remove-KsPhoneReg
         $r = Convert-KsStore 'seal' $null @($O.exempt)
         $ex = @($O.exempt | Where-Object { $_ }).Count
         "잠금을 켰습니다: 항목 $($r.Count)개 암호화, $(Format-KsLockSettings $O.idleSec $O.maxSec)$(if ($ex) { ", 잠금 제외 ${ex}개" }), $(if ($O.method -ceq 'pin') { '키링 PIN' } else { 'Windows Hello' })"
         if ($r.Failed.Count) { Get-KsStoreFailLine $r.Failed '암호화하지'; '다음에 잠금을 해제하면 다시 암호화합니다' }
+        if ($phoneGone) { '임시 잠금용 폰 승인 등록을 지웠습니다(잠금용으로 다시 등록)' }
     }
 }
 
@@ -503,8 +566,10 @@ function Disable-KsLock {
         [void](Remove-KsLocal $script:KsLockItem)
         if (Test-KsLockOn) { throw (New-KsBwError "잠금 설정을 지우지 못했습니다: keyring/$($script:KsLockItem) (값은 암호화 전 값으로 저장됨, 다시 실행하십시오)" 1) }
         Stop-KsAgent ([string]$conf['key'])
+        $phoneGone = Remove-KsPhoneReg
         Remove-KsLockFiles
         "잠금을 껐습니다: 항목 $($r.Count)개를 암호화 전 값으로 저장"
+        if ($phoneGone) { '폰 승인 등록도 지웠습니다 (임시 잠금에 쓰려면 kc.ps1 phone add 로 다시 등록)' }
     }
 }
 
@@ -519,7 +584,7 @@ function Get-KsSealedNames {
 }
 
 function Remove-KsLockFiles {
-    foreach ($n in @('lock-fails.json', 'agent-exit.json', 'agent.lock', 'agent-test.out', 'agent-test.err')) {
+    foreach ($n in @('lock-fails.json', 'agent-exit.json', 'agent.lock', 'agent-test.out', 'agent-test.err', 'phone.json', 'phone-test.out', 'phone-test.err')) {
         Remove-Item -LiteralPath (Join-Path (Get-KsBwConfDir) $n) -Force -ErrorAction SilentlyContinue
     }
 }
@@ -548,9 +613,11 @@ function Reset-KsLock {
         if (Test-KsLockOn) { throw (New-KsBwError "잠금 설정을 지우지 못했습니다: keyring/$($script:KsLockItem) (다시 실행하십시오)" 1) }
         if ($key) { try { Start-KsAgent } catch { } }
         Stop-KsAgent $key
+        $phoneGone = Remove-KsPhoneReg
         Remove-KsLockFiles
         $users = @($names | Where-Object { -not (Test-KsInternal $_) })
         "키링 초기화: 암호화된 항목 $($users.Count)개를 지우고 잠금을 껐습니다$(if ($users.Count) { " ($($users -join ', '))" })"
+        if ($phoneGone) { '폰 승인 등록도 지웠습니다' }
         "연결 해지: $(if ($was.Count) { $was -join ' · ' } else { '연결된 동기화 없음' }) (내부 항목 · 기준 상태 · 설정)"
         'kc.ps1 setup 에서 Bitwarden 이나 동기화 폴더를 다시 연결해 항목을 받으십시오. 동기화하지 않은 항목은 복구할 수 없습니다.'
     }
@@ -606,14 +673,19 @@ function Lock-KsNow {
 }
 
 # 잠금 · 임시 잠금을 푼다. 결과 줄. PIN 방식이고 SSH 터미널이면 그 터미널에서 PIN 을 받는다(화면에 보이지 않음)
+#   승인 창을 띄울 수 없는 곳(SSH)에서 폰 승인을 등록했으면 폰 승인 링크를 내고 끝난다(키링 PIN 을 입력할 터미널이 있으면 PIN).
+#   배경 동기화(KS_NO_PROMPT=1)는 링크를 내지 않는다
 function Invoke-KsUnlockCommand {
+    $phone = -not (Test-KsCanPrompt) -and $env:KS_NO_PROMPT -ne '1' -and $null -ne (Get-KsPhoneReg)
     if (-not (Test-KsLockOn)) {
         if (-not (Test-KsHold)) { return '잠금을 쓰지 않습니다' }
+        if ($phone) { return (Write-KsPhoneLink) }
         Assert-KsHold
         return '임시 잠금을 풀었습니다'
     }
     if ((Get-KsLockState) -eq 'open') { return '이미 잠금을 해제했습니다' }
     if (Test-KsCanPrompt) { Unlock-KsLock; return '잠금을 해제했습니다' }
+    if ($phone -and ([string](Read-KsLockConf)['method'] -cne 'pin' -or [Console]::IsInputRedirected)) { return (Write-KsPhoneLink) }
     if ([string](Read-KsLockConf)['method'] -cne 'pin') {
         throw (New-KsBwError 'SSH 접속에서는 Windows Hello 창을 쓸 수 없습니다. 이 PC 앞에서 해제하거나, 셋업 창 잠금 탭에서 승인 방식을 키링 PIN 으로 바꾸십시오' 6)
     }
@@ -632,8 +704,9 @@ function Format-KsLockAt([long]$Ticks) { return (New-Object DateTime $Ticks, ([D
 function Get-KsLockStatus {
     $conf = Read-KsLockConf
     if ($null -eq $conf) {
-        if (Test-KsHold) { return '잠금: 사용 안 함, 임시 잠금(사용 차단) 걸림 (kc.ps1 unlock)' }
-        return '잠금: 사용 안 함'
+        if (Test-KsHold) { '잠금: 사용 안 함, 임시 잠금(사용 차단) 걸림 (kc.ps1 unlock)' } else { '잠금: 사용 안 함' }
+        Get-KsPhoneStatusLines
+        return
     }
     $s = Send-KsAgent @{ op = 'status' }
     if ($s -and $s['unlocked'] -eq $true) {
@@ -653,4 +726,5 @@ function Get-KsLockStatus {
     "설정: $(Format-KsLockSettings $conf['settings']['idleSec'] $conf['settings']['maxSec'])"
     $ex = @(Get-KsLockExempt $conf)
     if ($ex.Count) { "잠금 제외: $($ex.Count)개 ($($ex -join ', '))" }
+    Get-KsPhoneStatusLines
 }

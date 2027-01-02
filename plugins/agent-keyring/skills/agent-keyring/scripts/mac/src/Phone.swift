@@ -11,6 +11,8 @@ import ImageIO
 // 요청 명령(phone-add · phone-unlock)은 링크를 출력하고 바로 끝난다. 응답은 분리 실행한 대기 프로세스(phone-serve)가 받고
 // 결과를 설정 폴더 phone.json 에 쓴다. phone-wait 가 그 결과를 기다린다.
 // Swift 는 키체인에 쓰지 않는다. 바뀐 KS_LOCK 은 bw.js lock-phone-save 가 sync.lock 안에서 예전 값과 같을 때만 쓴다.
+// 잠금을 쓰지 않으면(KS_LOCK 없음) 같은 명령이 임시 잠금용으로 동작한다: 등록은 설정 폴더 phone-hold.json(HoldPhone, Hold.swift),
+// phone-unlock 은 임시 잠금(hold.json)을 푸는 링크. 마스터 키 대신 무작위 값을 감싸 두고 폰 PRF 로 열리는지로 승인을 확인한다.
 
 enum PhoneUnlock {
     static let defaultPage = "https://agent-place.github.io/marketplace/keyring/"
@@ -356,6 +358,8 @@ enum PhoneUnlock {
             fail(L("사용법: keyring phone-add [--replace] [--page URL]", "Usage: keyring phone-add [--replace] [--page URL]"), 2)
         }
         guard validPage(page) else { fail(L("승인 페이지 주소는 https:// 로 시작하고 # · ? 가 없어야 합니다", "The approval page URL must start with https:// and contain no # or ?"), 2) }
+        // 잠금을 쓰지 않으면 임시 잠금용으로 등록한다(HoldPhone)
+        if case .absent = Client.readLockRaw() { addHold(replace: replace, page: page) }
         let (raw, lock) = lockRaw()
         guard hasGUI() else {
             fail(L("화면이 없는 세션(SSH 등)에서는 등록할 수 없습니다. Mac 앞에서 실행하십시오.",
@@ -369,13 +373,123 @@ enum PhoneUnlock {
             let mk = try Wrap.unwrap(lock: lock, reason: L("에이전트 키링 폰 승인 등록", "Register phone approval for agent keyring"))
             guard lock.macValid(mk: mk) else { throw ClientError.failed(L("잠금 설정이 변조됨", "The lock settings were tampered with"), 1) }
             let r = try startReg(mk: mk, raw: raw, page: page)
-            print(L("폰 등록 링크(\(minutes(waitSec))분 안에 폰에서 열고 패스키를 고르거나 만든 뒤 지문으로 승인):",
-                    "Phone registration link (open it on the phone within \(minutes(waitSec)) min, pick or create the passkey, then approve with the fingerprint):"))
-            print(r.url)
-            if FileManager.default.fileExists(atPath: qrPath) { print("QR: \(qrPath)") }
-            print(L("링크를 사용자에게 먼저 전달하십시오. 결과 확인: lock.sh phone wait (백그라운드로 실행)", "Pass the link to the user first. Check the result: lock.sh phone wait (run in the background)"))
-            exit(0)
+            printRegLink(r)
         } catch { Client.finish(error) }
+    }
+
+    static func printRegLink(_ r: Request) -> Never {
+        print(L("폰 등록 링크(\(minutes(waitSec))분 안에 폰에서 열고 패스키를 고르거나 만든 뒤 지문으로 승인):",
+                "Phone registration link (open it on the phone within \(minutes(waitSec)) min, pick or create the passkey, then approve with the fingerprint):"))
+        print(r.url)
+        if FileManager.default.fileExists(atPath: qrPath) { print("QR: \(qrPath)") }
+        print(L("링크를 사용자에게 먼저 전달하십시오. 결과 확인: lock.sh phone wait (백그라운드로 실행)", "Pass the link to the user first. Check the result: lock.sh phone wait (run in the background)"))
+        exit(0)
+    }
+
+    static func printUnlockLink(_ r: Request) -> Never {
+        print(L("폰 승인 링크(\(minutes(waitSec))분 안에 폰에서 열고 지문으로 승인):",
+                "Phone approval link (open it on the phone within \(minutes(waitSec)) min and approve with the fingerprint):"))
+        print(r.url)
+        print(L("링크를 사용자에게 먼저 전달하십시오. 결과 확인: lock.sh phone wait (백그라운드로 실행)", "Pass the link to the user first. Check the result: lock.sh phone wait (run in the background)"))
+        exit(0)
+    }
+
+    // MARK: 임시 잠금용 (HoldPhone)
+
+    /// 잠금을 쓰지 않을 때의 phone-add: Mac 앞에서 Touch ID 로 승인받은 뒤 등록 요청을 시작한다(임시 잠금을 푸는 수단을 늘리므로 사람 확인을 먼저).
+    /// 걸려 있는 임시 잠금은 그대로 둔다(등록만 함). 결과는 phone-wait, 저장은 대기 프로세스가 phone-hold.json 에 한다
+    static func addHold(replace: Bool, page: String) -> Never {
+        guard hasGUI() else {
+            fail(L("화면이 없는 세션(SSH 등)에서는 등록할 수 없습니다. Mac 앞에서 실행하십시오.",
+                   "Cannot register from a session without a screen (SSH and so on). Run it at the Mac."), 1)
+        }
+        if let ph = HoldPhone.load(), !replace {
+            fail(L("폰 승인이 이미 등록돼 있습니다 (패스키 \(ph.cred.prefix(8))). 다시 등록하면 예전 등록은 지워집니다.",
+                   "Phone approval is already registered (passkey \(ph.cred.prefix(8))). Registering again removes the old registration."), 3)
+        }
+        guard Hold.approve(reason: L("에이전트 키링 폰 승인 등록(임시 잠금용)", "Register phone approval for the agent keyring hold")) else {
+            fail(L("승인을 받지 못해 등록하지 않았습니다", "Not approved; nothing was registered"), 6)
+        }
+        do {
+            let macKey = try newMacKey()
+            let s1 = rnd(32)
+            let r = try makeRequest(page: page, op: "reg", s1: s1, name: deviceName(macKey.publicKey))
+            try spawnServe(r, extra: ["hold": true, "s1": b64u(s1), "se": macKey.dataRepresentation.base64EncodedString(), "page": page])
+            _ = writeQR(r.url, to: qrPath)
+            printRegLink(r)
+        } catch { Client.finish(error) }
+    }
+
+    /// 잠금을 쓰지 않을 때의 phone-unlock: 임시 잠금을 푸는 승인 링크를 출력한다. 걸려 있지 않으면 아무것도 하지 않는다
+    static func unlockHold() -> Never {
+        guard Hold.active() else { print(L("키링이 임시 잠금 상태가 아닙니다", "The keyring is not on hold")); exit(0) }
+        guard let ph = HoldPhone.load() else {
+            fail(L("폰 승인이 등록돼 있지 않습니다. Mac 앞에서 lock.sh phone add 로 등록하십시오.",
+                   "Phone approval is not registered. Register it at the Mac with lock.sh phone add."), 1)
+        }
+        do {
+            let macKey = try loadMacKey(ph.se)
+            guard let s1 = fromB64u(ph.s1), s1.count == 32, validPage(ph.page) else {
+                throw ClientError.failed(L("폰 승인 설정 형식 오류", "Malformed phone approval settings"), 1)
+            }
+            let r = try makeRequest(page: ph.page, op: "unlock", s1: s1, name: deviceName(macKey.publicKey))
+            try spawnServe(r, extra: ["hold": true, "cred": ph.cred, "s1": ph.s1, "s2": b64u(s2(r.rid))])
+            printUnlockLink(r)
+        } catch { Client.finish(error) }
+    }
+
+    /// 임시 잠금용 등록 응답 처리. 기다리는 사이 잠금을 켰으면(KS_LOCK) 저장하지 않는다
+    static func finishHoldReg(_ o: [String: Any], body b: [String: String]) -> (Bool, String) {
+        guard let cred = b["cred"], fromB64u(cred) != nil, cred.count <= 1400,
+              let p1 = b["p1"].flatMap(fromB64u), p1.count == 32,
+              let s1 = o["s1"] as? String, let se = o["se"] as? String, let page = o["page"] as? String else {
+            return (false, L("폰 등록 응답 형식 오류", "Malformed phone registration response"))
+        }
+        guard case .absent = Client.readLockRaw() else {
+            return (false, L("요청 뒤 키링 잠금이 켜져 임시 잠금용 등록은 저장하지 않았습니다. 잠금용으로 다시 등록하십시오 (lock.sh phone add)",
+                             "The keyring lock was turned on after the request, so the hold registration was not saved. Register again for the lock (lock.sh phone add)"))
+        }
+        do {
+            let macKey = try loadMacKey(se)
+            // 감싸는 값은 무작위(비밀 값 아님). 풀 때 이 값이 열리는지로 등록한 패스키의 승인인지 확인한다
+            let w = try wrap(mk: SymmetricKey(data: rnd(32)), macPub: macKey.publicKey, prf: p1)
+            guard current(o["rid"] as? String ?? "") else { return (false, L("폰 승인을 등록하지 않았습니다", "Phone approval was not registered")) }
+            try HoldPhone.save(LockFile.Phone(cred: cred, s1: s1, se: se, wepk: w.wepk, box: w.box, page: page))
+            return (true, L("폰 승인을 등록했습니다 (패스키 \(cred.prefix(8)), 임시 잠금용)", "Registered phone approval (passkey \(cred.prefix(8)), for the hold)"))
+        } catch ClientError.failed(let m, _) {
+            return (false, m)
+        } catch {
+            return (false, L("폰 승인을 등록하지 못했습니다: ", "Could not register phone approval: ") + "\(error)")
+        }
+    }
+
+    /// 임시 잠금 풀기 응답 처리. 요청한 때의 등록(cred · s1)과 지금 등록이 같고, 폰 PRF 값으로 등록의 감싼 값이 열려야 푼다.
+    /// 풀기 전에 다음 salt(p2)로 새 무작위 값을 감싸 저장한다(저장하지 못하면 풀지 않음, 지난 PRF 값은 이후 쓸 수 없다)
+    static func finishHoldUnlock(_ o: [String: Any], body b: [String: String]) -> (Bool, String) {
+        guard let ph = HoldPhone.load(), o["cred"] as? String == ph.cred, o["s1"] as? String == ph.s1 else {
+            return (false, L("요청 뒤 폰 승인 등록이 바뀌어 이 승인은 쓸 수 없습니다", "The phone approval registration changed after the request; this approval cannot be used"))
+        }
+        guard b["cred"] == ph.cred,
+              let p1 = b["p1"].flatMap(fromB64u), let p2 = b["p2"].flatMap(fromB64u), p1.count == 32, p2.count == 32,
+              let s2 = o["s2"] as? String else {
+            return (false, L("폰 승인 응답 형식 오류", "Malformed phone approval response"))
+        }
+        guard let macKey = try? loadMacKey(ph.se), unwrap(ph, macKey: macKey, prf: p1) != nil else {
+            return (false, L("폰 승인 값으로 등록을 확인하지 못했습니다", "Could not verify the registration with the phone approval"))
+        }
+        guard case .absent = Client.readLockRaw() else {
+            return (false, L("요청 뒤 키링 잠금이 켜져 이 승인은 쓸 수 없습니다", "The keyring lock was turned on after the request; this approval cannot be used"))
+        }
+        do {
+            let w = try wrap(mk: SymmetricKey(data: rnd(32)), macPub: macKey.publicKey, prf: p2)
+            var next = ph
+            next.s1 = s2; next.wepk = w.wepk; next.box = w.box
+            try HoldPhone.save(next)
+        } catch {
+            return (false, L("폰 승인 등록을 갱신하지 못해 임시 잠금을 풀지 않았습니다", "Could not update the phone approval registration, so the hold was not released"))
+        }
+        Hold.clear()
+        return (true, L("폰 승인으로 임시 잠금을 풀었습니다", "Released the hold with phone approval"))
     }
 
     /// phone-cancel [id]: 기다리는 폰 요청을 취소한다(셋업 창 등록 창의 [나중에]). 대기 프로세스는 응답을 받아도 적용하지 않는다.
@@ -396,6 +510,8 @@ enum PhoneUnlock {
 
     /// phone-unlock: 승인 링크를 출력한다. 이미 열려 있으면 아무것도 하지 않는다. 결과는 phone-wait
     static func cmdUnlock() -> Never {
+        // 잠금을 쓰지 않으면 임시 잠금(사용 차단)을 푸는 링크
+        if case .absent = Client.readLockRaw() { unlockHold() }
         if let s = Client.ping(), !Client.isLocked(s) { print(L("키링이 이미 열려 있습니다", "The keyring is already unlocked")); exit(0) }
         let (raw, lock) = lockRaw()
         guard let ph = lock.phone else {
@@ -410,16 +526,19 @@ enum PhoneUnlock {
             let r = try makeRequest(page: ph.page, op: "unlock", s1: s1, name: deviceName(macKey.publicKey))
             let s2 = Self.s2(r.rid)
             try spawnServe(r, extra: ["lock": raw, "s2": b64u(s2)])
-            print(L("폰 승인 링크(\(minutes(waitSec))분 안에 폰에서 열고 지문으로 승인):",
-                    "Phone approval link (open it on the phone within \(minutes(waitSec)) min and approve with the fingerprint):"))
-            print(r.url)
-            print(L("링크를 사용자에게 먼저 전달하십시오. 결과 확인: lock.sh phone wait (백그라운드로 실행)", "Pass the link to the user first. Check the result: lock.sh phone wait (run in the background)"))
-            exit(0)
+            printUnlockLink(r)
         } catch { Client.finish(error) }
     }
 
-    /// phone-remove: KS_LOCK 에서 phone 항목(폰 승인 등록)을 뺀다(보안을 낮추지 않으므로 Touch ID 없음)
+    /// phone-remove: KS_LOCK 에서 phone 항목(폰 승인 등록)을 뺀다(보안을 낮추지 않으므로 Touch ID 없음).
+    /// 잠금을 쓰지 않으면 임시 잠금용 등록(phone-hold.json)을 지운다
     static func cmdRemove() -> Never {
+        if case .absent = Client.readLockRaw() {
+            cancelPending()
+            print(HoldPhone.remove() ? L("폰 승인 등록을 지웠습니다", "Removed the phone approval registration")
+                                     : L("폰 승인이 등록돼 있지 않습니다", "Phone approval is not registered"))
+            exit(0)
+        }
         let (raw, lock) = lockRaw()
         // 기다리는 요청(등록 · 잠금 해제)도 취소한다. 늦게 온 응답이 등록을 되살리거나 키링을 열지 않게
         cancelPending()
@@ -456,8 +575,12 @@ enum PhoneUnlock {
               let op = o["op"] as? String, let id = o["rid"] as? String, let rid = fromB64u(id),
               let relay = o["relay"] as? String, let exp = o["exp"] as? Int,
               let ephHex = o["eph"] as? String, let ephB = Vault.fromHex(ephHex),
-              let eph = try? P256.KeyAgreement.PrivateKey(rawRepresentation: ephB),
-              let raw = o["lock"] as? String, let lock = try? LockFile.decode(Data(raw.utf8)) else { exit(1) }
+              let eph = try? P256.KeyAgreement.PrivateKey(rawRepresentation: ephB) else { exit(1) }
+        // hold: 임시 잠금용(HoldPhone, KS_LOCK 없음). 아니면 요청 때의 KS_LOCK 원문이 있어야 한다
+        let hold = o["hold"] as? Bool == true
+        let raw = o["lock"] as? String ?? ""
+        let lock: LockFile? = hold ? nil : (try? LockFile.decode(Data(raw.utf8)))
+        guard hold || lock != nil, !(hold && op == "cfg") else { exit(1) }
         signal(SIGPIPE, SIG_IGN)
         var body: [String: String]?
         while body == nil && Agent.now() < exp {
@@ -476,10 +599,14 @@ enum PhoneUnlock {
         // 기다리는 사이 [나중에]로 취소했거나 새 요청이 왔으면 응답을 적용하지 않는다
         guard current(id) else { exit(0) }
         let (ok, msg): (Bool, String)
-        switch op {
-        case "reg": (ok, msg) = finishReg(o, lock: lock, raw: raw, body: b)
-        case "cfg": (ok, msg) = finishSettings(o, lock: lock, raw: raw, body: b)
-        default: (ok, msg) = finishUnlock(o, lock: lock, raw: raw, body: b)
+        if let lock = lock {
+            switch op {
+            case "reg": (ok, msg) = finishReg(o, lock: lock, raw: raw, body: b)
+            case "cfg": (ok, msg) = finishSettings(o, lock: lock, raw: raw, body: b)
+            default: (ok, msg) = finishUnlock(o, lock: lock, raw: raw, body: b)
+            }
+        } else {
+            (ok, msg) = op == "reg" ? finishHoldReg(o, body: b) : finishHoldUnlock(o, body: b)
         }
         finishState(id, op, ok: ok, msg)
         exit(0)
